@@ -853,10 +853,10 @@ describe("migration catalog", () => {
       "2000_800_alter_order_tax_rounding_rule_carrier",
       "2000_950_create_staff_dining_round_table_turn",
       "2000_980_create_order_change_mark_index",
-      "2000_984_create_order_header_dining_session_index",
       "2000_996_alter_order_price_reduction_bill_tax_share",
       "2000_997_alter_dining_staff_call_closure_paid",
       "2000_998_alter_order_price_reduction_comp_quantity",
+      "2001_001_create_order_header_dining_session_index",
     ]);
     expect(
       first.migrations.every((migration) => /^[0-9a-f]{64}$/u.test(migration.checksumSha256)),
@@ -2551,16 +2551,30 @@ $unsafe$;
         "migrations/0300-bop-governance/0300_011_create_permission_catalog_probe.sql",
       ),
     );
+    // Release 001 is closed at 2000_998, the last migration applied on the v15 pilot (2026-12-01).
     await writeFile(
       path.join(root, "migrations/2000-release-001/2000_999_create_permission_catalog_probe.sql"),
+      sql,
+    );
+    expect(
+      (await readMigrationCatalog(root)).diagnostics.map((item) => [item.code, item.file]),
+    ).toContainEqual([
+      "MIGRATION_NAMESPACE_CLOSED",
+      "migrations/2000-release-001/2000_999_create_permission_catalog_probe.sql",
+    ]);
+    await rm(
+      path.join(root, "migrations/2000-release-001/2000_999_create_permission_catalog_probe.sql"),
+    );
+    await writeFile(
+      path.join(root, "migrations/2001-release-002/2001_999_create_permission_catalog_probe.sql"),
       sql,
     );
     const catalog = await readMigrationCatalog(root);
     expect(catalog.diagnostics).toEqual([]);
     expect(catalog.migrations.map((migration) => migration.id)).toContain(
-      "2000_999_create_permission_catalog_probe",
+      "2001_999_create_permission_catalog_probe",
     );
-    expect(catalog.migrations.at(-1)?.id).toBe("2000_999_create_permission_catalog_probe");
+    expect(catalog.migrations.at(-1)?.id).toBe("2001_999_create_permission_catalog_probe");
   });
 
   it("rejects a symbolic namespace registry", async () => {

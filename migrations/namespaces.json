@@ -25,6 +25,7 @@
     { "namespace": "1700", "directory": "1700-rms-fulfillment" },
     { "namespace": "1800", "directory": "1800-rms-reporting" },
     { "namespace": "1900", "directory": "1900-rms-inventory" },
-    { "namespace": "2000", "directory": "2000-release-001" }
+    { "namespace": "2000", "directory": "2000-release-001" },
+    { "namespace": "2001", "directory": "2001-release-002" }
   ]
 }

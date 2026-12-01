@@ -33,6 +33,7 @@ const expectedNamespaces = [
   ["1800", "1800-rms-reporting"],
   ["1900", "1900-rms-inventory"],
   ["2000", "2000-release-001"],
+  ["2001", "2001-release-002"],
 ] as const;
 /**
  * DEC-MIGRATION-RELEASE-ORDER: the module namespaces are closed at their last pre-release sequence.
@@ -66,6 +67,8 @@ const closedModuleNamespaceCeilings = new Map<number, number>([
   [1700, 12],
   [1800, 6],
   [1900, 16],
+  // Release 001 is applied on the v15 pilot up to 2000_998 (2026-12-01): later migrations go to 2001.
+  [2000, 998],
 ]);
 const namespaceByDirectory = new Map<string, string>(
   expectedNamespaces.map(([namespace, directory]) => [directory, namespace]),

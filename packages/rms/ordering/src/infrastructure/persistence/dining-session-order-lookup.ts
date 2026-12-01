@@ -96,7 +96,7 @@ export async function listStoreDiningSessionOrders(
  * Batch 69 (inventory 2026-11-30): the Orders of these dining sessions of the Store that belong to
  * a business day before `beforeBusinessDate`, oldest day first. Orders lists a table still seated
  * from an earlier day with today's, whatever the page size. Through the Store's dining-session
- * index (2000_984). Caller authorizes and owns the transaction.
+ * index (2001_001). Caller authorizes and owns the transaction.
  */
 export async function listStoreEarlierDiningSessionOrders(
   transaction: ConsumerTransaction,
