@@ -1,6 +1,6 @@
 # b70 免单撤销与免单菜从账单取消（DEC-COMP-REVERSAL）
 
-状态：协调人按 Owner 常设指示（商业保真、技术选择自行决定、有问题直接改）决定，涉及钱的默认值 Owner 可推翻（见“Owner 可推翻的点”）。来源：运行手册缺口 [G15](../../runbooks/single-store-pilot.md#product-gaps-found-while-writing-this-procedure)、2026-11-30 剩余工作清单（`.local/integ-tools/b25/inventory-2026-11-30.json`）。执行工作包：[WP-2423](../work-packages/WP-2423.md)（第 70 批 comp-reversal）。分支 `codex/fix-comp-reversal`，基于 `62eeedb6e`。迁移 `2000_999`。
+状态：协调人按 Owner 常设指示（商业保真、技术选择自行决定、有问题直接改）决定，涉及钱的默认值 Owner 可推翻（见“Owner 可推翻的点”）。来源：运行手册缺口 [G15](../../runbooks/single-store-pilot.md#product-gaps-found-while-writing-this-procedure)、2026-11-30 剩余工作清单（`.local/integ-tools/b25/inventory-2026-11-30.json`）。执行工作包：[WP-2423](../work-packages/WP-2423.md)（第 70 批 comp-reversal）。分支 `codex/fix-comp-reversal`，基于 `62eeedb6e`。迁移 `2001_003`。
 
 ## 问题
 
