@@ -1,4 +1,5 @@
 import { createContractParsers } from "./contract-parsers.js";
+import { createStoreReportsClient } from "./store-reports-client.js";
 
 /** WP-2423 P1 (PAY-RECONCILIATION): the day-end settlement view and its strict reader. */
 export class SettlementClientError extends Error {
@@ -702,6 +703,43 @@ export function createSettlementClient(fetcher: typeof fetch = fetch) {
       }
     },
   });
+}
+
+/**
+ * b76 (v15 b69 live, TM2 Nov 30): the cash rounding inside Net cash. Payments rounded to 5 cents
+ * ($21.19 taken as $21.20: +$0.01) and so did the cash refunds ($7.06 given back as $7.05: the
+ * drawer gave $0.01 less), so Net cash holds +$0.02 of rounding where the payments alone say
+ * +$0.01. A day with no cash refund: the payments' rounding. Null while the refunds' rounding is
+ * not known (never a figure that leaves part out).
+ */
+export function netCashRoundingMinor(
+  cash: Pick<SettlementCash, "roundingMinor" | "refunded">,
+  /** The rounding the day's cash refunds handed back, signed as Reports says it (null: unknown). */
+  refundRoundingMinor: string | null,
+): string | null {
+  if (cash.refunded.count === 0) return cash.roundingMinor;
+  if (refundRoundingMinor === null) return null;
+  return (BigInt(cash.roundingMinor) - BigInt(refundRoundingMinor)).toString();
+}
+
+/**
+ * b76: the rounding the business day's cash refunds handed back, as Reports reads it for the day
+ * (the cash refunds there are Settlement's, to the cent). Null when Reports could not be read
+ * (an outage, or a role without Reports): the page then says the payments' rounding only.
+ */
+export async function loadCashRefundRoundingMinor(
+  fetcher: typeof fetch,
+  businessDate: string,
+  signal: AbortSignal,
+): Promise<string | null> {
+  try {
+    const report = await createStoreReportsClient(fetcher).load(businessDate, businessDate, signal);
+    return (
+      report.byChannel.find((entry) => entry.channel === "Cash")?.refunds.cashRoundingMinor ?? null
+    );
+  } catch {
+    return null;
+  }
 }
 
 /**

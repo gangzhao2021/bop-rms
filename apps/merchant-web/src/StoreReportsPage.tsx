@@ -183,7 +183,10 @@ function SummaryLines({ summary }: { readonly summary: StoreReportSummary }) {
       <>
         {(summary.paperSlipDifferenceMinor.startsWith("-") ? "−" : "+") +
           money(summary.paperSlipDifferenceMinor.replace(/^-/u, ""))}{" "}
-        {t("(on the card machine batch and in the drawer, not in Net taken)")}
+        {/* b76 (v15 b70 live, 390 en): the note wraps under the amount, never past the screen. */}
+        <span className="store-reports__aside">
+          {t("(on the card machine batch and in the drawer, not in Net taken)")}
+        </span>
       </>,
     ]);
   // v15 M45 (Owner rule 6): the headline is net sales after every refund, partial ones included;

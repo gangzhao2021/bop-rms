@@ -359,6 +359,10 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* b76 (v15 b70 live): a line's note after its amount wraps (a phone), the amount stays whole. */
+.workspace-page .store-card .store-reports__lines dd .store-reports__aside {
+  white-space: normal;
+}
 
 /* ---------------------------------------------------------------- 390: tables become label/value cards */
 @media (max-width: 767px) {

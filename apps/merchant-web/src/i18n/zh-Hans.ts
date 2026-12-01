@@ -10909,4 +10909,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   // b76 polish (payments, settlement, counter).
   "Paid in cash at the table. Its refunds are given back in cash from the drawer, in whole nickels (rounded to 5 cents), and recorded on the order; they count on the day they are given back.":
     "在餐桌边用现金付款。退款从钱箱以现金退还（按 5 分取整），并在订单上记录；按退还当天计入。",
+  "Cash rounding on payments {roundingMinor}": "付款的现金取整 {roundingMinor}",
+  "Not counting {amount} of paper slips that took another amount than their orders, which is in Card machine net and Net cash.":
+    "不含收款和订单不一样的纸单差额 {amount}，这笔钱算在刷卡机净实收和现金净实收里。",
 });

@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
   createSettlementClient,
+  loadCashRefundRoundingMinor,
+  netCashRoundingMinor,
   SettlementClientError,
   type SettlementCheck,
   type SettlementOutcome,
@@ -163,8 +165,11 @@ export function SettlementReport({
   view,
   timeZone,
   onShowDay,
+  cashRefundRoundingMinor = null,
 }: {
   readonly view: SettlementView;
+  /** b76: the rounding the day's cash refunds handed back (Reports' day; null: not known). */
+  readonly cashRefundRoundingMinor?: string | null;
   readonly timeZone?: string | undefined;
   /** WP-2423 Q19: open another business day (the current day's self-approved refunds). */
   readonly onShowDay?: (businessDate: string) => void;
@@ -412,9 +417,17 @@ export function SettlementReport({
                 {formatSettlementMoney(view.cash.netMinor)}
               </strong>
               <span className="overview-count__detail">
-                {t("Cash rounding {roundingMinor}", {
-                  roundingMinor: formatSettlementMoney(view.cash.roundingMinor),
-                })}
+                {(() => {
+                  // b76: the rounding inside Net cash, the cash refunds' with the payments'.
+                  const rounding = netCashRoundingMinor(view.cash, cashRefundRoundingMinor);
+                  return rounding === null
+                    ? t("Cash rounding on payments {roundingMinor}", {
+                        roundingMinor: formatSettlementMoney(view.cash.roundingMinor),
+                      })
+                    : t("Cash rounding {roundingMinor}", {
+                        roundingMinor: formatSettlementMoney(rounding),
+                      });
+                })()}
               </span>
             </li>
           </ul>
@@ -440,6 +453,9 @@ export function SettlementReport({
         const back =
           BigInt(view.cardMachine?.takenBack?.amountMinor ?? "0") +
           BigInt(view.cash?.takenBack?.amountMinor ?? "0");
+        const paper =
+          BigInt(view.cardMachine?.paperSlipDifference?.amountMinor ?? "0") +
+          BigInt(view.cash?.paperSlipDifference?.amountMinor ?? "0");
         return (
           <section
             className="store-card settlement__all-methods"
@@ -469,6 +485,14 @@ export function SettlementReport({
                   t(
                     "Not counting {amount} taken back after refunds made by mistake, which is in Card machine net and Net cash.",
                     { amount: formatSettlementMoney(back.toString()) },
+                  ),
+                // b76 (v15 b70 live, TM2 Nov 30): the paper slips' difference is in the card
+                // machine and cash nets above, not in Net taken (the orders' amounts).
+                net !== null &&
+                  paper !== 0n &&
+                  t(
+                    "Not counting {amount} of paper slips that took another amount than their orders, which is in Card machine net and Net cash.",
+                    { amount: signedSettlementMoney(paper.toString()) },
                   ),
               )}
             </p>
@@ -1166,6 +1190,24 @@ export function SettlementPage({
   }, [state.kind, busyRetries]);
   const refresh = () => setRevision((value) => value + 1);
   const view = state.kind === "Ready" ? state.view : null;
+  // b76: a day with cash refunds reads the rounding they handed back (from Reports' day).
+  const [cashRefundRounding, setCashRefundRounding] = useState<{
+    readonly businessDate: string;
+    readonly roundingMinor: string | null;
+  } | null>(null);
+  const refundRoundingDay =
+    view !== null && view.cash != null && view.cash.refunded.count > 0 ? view.businessDate : null;
+  useEffect(() => {
+    if (refundRoundingDay === null) return;
+    const controller = new AbortController();
+    void loadCashRefundRoundingMinor(fetcher ?? fetch, refundRoundingDay, controller.signal).then(
+      (roundingMinor) => {
+        if (!controller.signal.aborted)
+          setCashRefundRounding({ businessDate: refundRoundingDay, roundingMinor });
+      },
+    );
+    return () => controller.abort();
+  }, [fetcher, refundRoundingDay, view]);
   return (
     <WorkspacePage
       className="settlement-page"
@@ -1273,7 +1315,16 @@ export function SettlementPage({
           </p>
         </StatePanel>
       ) : view ? (
-        <SettlementReport view={view} timeZone={timeZone} onShowDay={showDay} />
+        <SettlementReport
+          view={view}
+          timeZone={timeZone}
+          onShowDay={showDay}
+          cashRefundRoundingMinor={
+            cashRefundRounding?.businessDate === view.businessDate
+              ? cashRefundRounding.roundingMinor
+              : null
+          }
+        />
       ) : null}
     </WorkspacePage>
   );

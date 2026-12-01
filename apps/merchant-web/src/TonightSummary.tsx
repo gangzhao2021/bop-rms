@@ -466,7 +466,17 @@ export function TonightSummaryView({
             />
             <Row
               label={t("Cash refunds")}
-              detail={countOf(cash.refundCount, "refund")}
+              // b76 (v15 b69 live, TM2 Nov 30): refunds given back in whole nickels say their
+              // rounding too, as the cash received does.
+              detail={
+                cash.refunds.cashRoundingMinor === "0"
+                  ? countOf(cash.refundCount, "refund")
+                  : countOf(cash.refundCount, "refund") +
+                    " · " +
+                    t("of which cash rounding {amount}", {
+                      amount: signedMoney(cash.refunds.cashRoundingMinor),
+                    })
+              }
               value={less(cash.refundsMinor)}
             />
             {cash.moneyTakenBackCount > 0 ? (
@@ -483,7 +493,23 @@ export function TonightSummaryView({
                 value={signedMoney(cash.paperSlipDifferenceMinor)}
               />
             ) : null}
-            <Row label={t("Net cash")} value={money(drawer)} strong />
+            <Row
+              label={t("Net cash")}
+              // b76: the rounding inside the net, the payments' less the refunds' (+$0.01 taken
+              // and $0.01 less given back: +$0.02), when refunds rounded too.
+              detail={(() => {
+                const rounding =
+                  BigInt(cash.cashRoundingMinor) - BigInt(cash.refunds.cashRoundingMinor);
+                // Said only when refunds rounded too (else it is Cash received's, said above).
+                return cash.refunds.cashRoundingMinor === "0" || rounding === 0n
+                  ? null
+                  : t("of which cash rounding {amount}", {
+                      amount: signedMoney(rounding.toString()),
+                    });
+              })()}
+              value={money(drawer)}
+              strong
+            />
           </dl>
         ) : null}
         {/* Owner addition (c): the drawer also holds the merchant's own register cash. */}
