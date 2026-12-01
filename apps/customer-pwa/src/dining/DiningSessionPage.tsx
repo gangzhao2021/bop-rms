@@ -957,25 +957,7 @@ export function TableSummary({
     >
       <h2 id="dining-summary-heading">{t("Table total")}</h2>
       {summary.bill !== undefined ? (
-        <>
-          <BillLines bill={summary.bill} totalLabel={t("Total")} />
-          {summary.tableTip !== undefined && nonZero(summary.tableTip) ? (
-            <dl className="order-status__money">
-              <div>
-                <dt>{t("Tip")}</dt>
-                <dd>{money(summary.tableTip)}</dd>
-              </div>
-            </dl>
-          ) : null}
-          {summary.cashRounding !== undefined && nonZero(summary.cashRounding) ? (
-            <dl className="order-status__money">
-              <div>
-                <dt>{t("Cash rounding")}</dt>
-                <dd>{signedMoney(summary.cashRounding)}</dd>
-              </div>
-            </dl>
-          ) : null}
-        </>
+        <BillLines bill={summary.bill} totalLabel={t("Total")} />
       ) : summary.ordered !== undefined ? (
         <dl className="order-status__money">
           <div>
@@ -994,7 +976,8 @@ export function TableSummary({
             <dt>{t("Tax")}</dt>
             <dd>{money(summary.ordered.tax)}</dd>
           </div>
-          <div>
+          {/* Batch 76 (polish 29): the table's total reads as a round's total does. */}
+          <div className="dining-session__total">
             <dt>{t("Total ordered")}</dt>
             <dd>{money(summary.ordered.total)}</dd>
           </div>
@@ -1034,6 +1017,25 @@ export function TableSummary({
         </dl>
       ) : null}
       <dl>
+        {/* Batch 76 (polish 29, v15 b67 live): on a paid bill, the tip and cash rounding lead up
+            to what was paid in one group, as a cash round's do ($14.13 + $0.02 = $14.15); each
+            sat in a group of its own, 47 px apart. */}
+        {summary.bill !== undefined &&
+        summary.tableTip !== undefined &&
+        nonZero(summary.tableTip) ? (
+          <div>
+            <dt>{t("Tip")}</dt>
+            <dd>{money(summary.tableTip)}</dd>
+          </div>
+        ) : null}
+        {summary.bill !== undefined &&
+        summary.cashRounding !== undefined &&
+        nonZero(summary.cashRounding) ? (
+          <div>
+            <dt>{t("Cash rounding")}</dt>
+            <dd>{signedMoney(summary.cashRounding)}</dd>
+          </div>
+        ) : null}
         {/* Batch 58 (v15 b57 live): once staff gave any of it back, what the table paid after
             refunds, said as that; never who was refunded or how much each one got back. */}
         {paidAfterRefunds === undefined ? (

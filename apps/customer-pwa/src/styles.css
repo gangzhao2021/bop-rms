@@ -2494,8 +2494,14 @@
       "state state"
       "merchant merchant"
       "history financial"
-      "actions support";
+      "actions support"
+      "privacy privacy";
     align-items: start;
+  }
+  /* Batch 76 (polish 26, b67 build): the Store's privacy notice line follows the sections; with
+     no place of its own the grid set it in the first free cell, above "Merchant and order". */
+  .receipt-page__privacy {
+    grid-area: privacy;
   }
   .receipt-page__state {
     grid-area: state;

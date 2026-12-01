@@ -917,6 +917,33 @@
   font-size: 16px;
   font-weight: 600;
 }
+/* Batch 76 (polish 29, v15 b67 live): the Table total reads like the Round block above it: 16 px
+   grey labels and regular amounts, a row step of the round's, and its groups (what was ordered,
+   then what was paid) apart by the round's step between its total and its cash lines. Its lines
+   were 14 px labels with 600 amounts, and Cash rounding and Paid each sat 47 px down. Only the
+   totals and what is still owed are 600. */
+.customer-page.customer-page .dining-session__summary dl {
+  margin: var(--bop-space-3) 0 0;
+  padding-top: var(--bop-space-2);
+  border-top: 0;
+}
+.customer-page.customer-page .dining-session__summary dl div {
+  padding: var(--bop-space-1) 0;
+  border-bottom: 0;
+}
+.customer-page.customer-page .dining-session__summary dt {
+  font-size: 16px;
+}
+.customer-page.customer-page .dining-session__summary dd {
+  font-weight: 400;
+}
+.customer-page.customer-page.customer-page
+  .dining-session__summary
+  .dining-session__total
+  :is(dt, dd) {
+  color: var(--bop-color-text-default);
+  font-weight: 600;
+}
 
 /* Batch 63 (F14): one left edge. The dish page starts where the header and the menu start (at
    1024 it began 150 px further in, as a centred sheet); text actions sit on that edge at their
@@ -1041,6 +1068,15 @@
   margin: 0 0 var(--bop-space-2);
   font-size: 16px;
   font-weight: 600;
+}
+/* Batch 76 (polish 28, v15 b67 live): Payment's figures start under their heading as the items
+   do under theirs. The totals' own 8 px and hairline above set off a version's totals from its
+   items; directly under the Payment heading they put "Paid" 16 px down where the first item sat
+   8 px down, about 9 px out of line side by side. */
+.customer-page.customer-page .receipt-page__financial > .receipt-page__totals {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 .customer-page .receipt-page__toolbar {
   align-items: center;
