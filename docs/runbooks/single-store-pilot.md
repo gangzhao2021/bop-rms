@@ -3279,27 +3279,85 @@ disk, or an alert that cleared, proves nothing about what the running services u
 | status `Applied`                               | Installed for the first time.                                                                                                                                                                                                                               |
 | status `AlreadyApplied`                        | The same `--operation` again: an exact replay.                                                                                                                                                                                                              |
 | status `AlreadyInstalled`                      | The Brand has it. The binding file is there now. Nothing else changed.                                                                                                                                                                                      |
-| status `AlreadyInstalledOlderDefinition`       | The Brand has it, from an earlier version of the repository. The binding file names the version the Store really uses. Moving the Brand to the newer definition: see "No upgrade tool yet".                                                                 |
+| status `AlreadyInstalledOlderDefinition`       | The Brand has it, from an earlier version of the repository. The binding file names the version the Store really uses. Moving the Brand to the newer definition: "Changed Workflow definitions" below.                                                      |
 | `WORKFLOW_RELEASE_OUTPUT_MISMATCH`             | `--output` is named for another release. Use the table above.                                                                                                                                                                                               |
 | `WORKFLOW_RELEASE_BINDING_CONFLICT`            | The file already there names another release, version or Store. Nothing was written. Find out why, then move it aside, rerun and restart as above.                                                                                                          |
 | `WORKFLOW_RELEASE_BINDING_UNREADABLE`          | The file already there cannot be read. Nothing was written. Move it aside, rerun and restart as above.                                                                                                                                                      |
 | `WORKFLOW_RELEASE_STORE_ON_OTHER_PURPOSE`      | This Store runs on Workflows from before this tool. Nothing was written. Do not rerun order releases there: restore the file as above.                                                                                                                      |
-| `WORKFLOW_RELEASE_ALREADY_INSTALLED_DIFFERENT` | The Brand's Workflow is withdrawn, expired, or one this Store cannot bind. See "No upgrade tool yet".                                                                                                                                                       |
+| `WORKFLOW_RELEASE_ALREADY_INSTALLED_DIFFERENT` | The Brand's Workflow is withdrawn, expired, or one this Store cannot bind. See "Changed Workflow definitions" below.                                                                                                                                        |
 | `WORKFLOW_RELEASE_DUPLICATE_FAMILIES`          | The Brand already holds two (only from before the 2026-11 guard). The resolver refuses it, the alert below shows. History cannot be edited: open the merchant under a new Brand.                                                                            |
 | `WORKFLOW_DEFINITION_UNAVAILABLE <rule>`       | A Workflow rule refused, and the word names which. `Dependency <code>`: what it depended on failed. A SQL code means the database: rerun. `PUBLISHING_...`: the release behind the Brand's Workflow cannot be read or is no longer current: a person looks. |
 
-**No upgrade tool yet.** Nothing in the repository moves a Brand to a changed definition or
-re-publishes a withdrawn or expired Workflow: this tool only installs and binds. Today BOP support has
-two ways forward, neither quick: escalate to a developer, who writes a new version of the same family
-through the owner store (`createPostgresWorkflowDefinitionStore`), after which each Store of the Brand
-moves its file aside, reruns and restarts; or open the merchant under a new Brand. Do the developer's
-write outside service hours, with the files and restarts straight after it: from that write until a
-Store restarts, its row reads "may not reach the kitchen" and its paid pickup orders refund
-themselves. This is a listed shortfall in WP-2423. Until that step exists the transitions in
-`platform-workflows.mjs` do not change
-(`platform-workflows.test.mjs` fails if they do): the guard refuses a new family, this tool refuses an
-older cancellation definition and the cancellation worker accepts only the current one, so a changed
-definition would leave every Brand with no way forward.
+#### Changed Workflow definitions (`workflow-definition-upgrade`)
+
+A release that changes a transition in `platform-workflows.mjs` (pickup, dine-in, further rounds or
+the cancellation of unpaid rounds) ships with this step, in the **same** planned update window as the
+restart that brings in the new image ([DEC-WORKFLOW-DEFINITION-UPGRADE](../spec/design/workflow-definition-upgrade.md)).
+Without it the Brand stays on its old version: the new cancellation worker accepts only the new
+definition, and each Store keeps what its binding files name. It also re-publishes a family that was
+withdrawn or has expired (`BrandVersionNotActive`). It writes nothing for a Brand already on the
+repository's definitions, so running it for every Brand after such a release is safe.
+
+What it does, per Brand: for each family whose definition differs, it writes the next version of the
+**same** family through the Workflow owner and a new Publishing release that supersedes the current
+one (approved by `--approved-by`, never the operator; history is only added to), then rewrites the
+binding files of every Store of that Brand this installation serves (its own directory and each one in
+`stores.json`). Orders are not tied to a version: once the services restart, paid, accepted and
+in-kitchen orders and open tables carry on under the new definition. A database part that fails rolls
+back whole.
+
+1. Before the window, with a fresh operation (`node --import … tooling/environment/workflow-definition-upgrade.mjs new-operation`,
+   keep it), print the plan; nothing is written:
+
+   ```bash
+   PILOT_UID=$(id -u) PILOT_GID=$(id -g) PILOT_RUNTIME_DIRECTORY=.local/pilot-v15 \
+     docker compose -f compose.pilot.yaml run --rm --no-deps -T -e NODE_ENV=development pilot \
+     node --import ./tooling/environment/register-workspace-typescript.mjs \
+     tooling/environment/workflow-definition-upgrade.mjs plan /app/.local/pilot-v15 \
+     --env-file <migration env> --confirm-target <environment>:<database> --tenant <tenant> \
+     --brand <brand> --operator <operator> --approved-by <approver> --approval-evidence <uuid> \
+     --operation <operation>
+   ```
+
+   It prints each family (`Upgraded` from → to version, `UpToDate`, `NotInstalled`) and each Store's
+   files (`Rewrite`, `Unchanged`). Use the image of the **new** release (the definitions come from it).
+   An operation is fresh for 15 minutes; take a new one if the window starts later.
+
+2. Owner or manager: pause pickup and phone ordering for the Store(s) in `Hours & ordering` a few
+   minutes before the window, and let the kitchen accept or close what is waiting. A pause does not reach
+   seated tables: ask tables that pay before each round to pay or cancel what they sent.
+3. Start the window (`maintenance start --reason "workflow upgrade"`), stop the pilot service
+   (`docker compose -f compose.pilot.yaml stop pilot`; `front` shows the update page), run the same
+   command with `apply` instead of `plan`, then `up -d --force-recreate pilot ops`, wait for `/ready`,
+   `maintenance end`, and resume ordering. With the service stopped nobody is between the change and
+   the restart; without stopping it, a paid pickup order in those minutes waits until the restart.
+4. Check: each Store's Home shows no order-rules row 3 minutes after the restart, and one test order
+   goes through.
+
+`apply` prints `Applied`, each file `Rewritten`, `restartRequired` and the record directory
+`workflow-upgrade-<time>/` (previous files as hard links, `record.json` with who approved, from → to
+and before/after SHA-256); one line goes to `workflow-upgrade-log.jsonl`. Interrupted: run the same
+command again; it reports `AlreadyApplied` and finishes the files. To put a Store's files back, copy
+them from the record directory and restart: only if the database part did not commit, because a file
+naming the old version is refused once the new one is in force.
+
+| Refusal (nothing written)                                   | Meaning and what to do                                                                                                                                                                                                                                        |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WORKFLOW_UPGRADE_ORDERS_IN_FLIGHT {"stores":[…]}`          | That many rounds were taken under the old rules in the last 48 hours and are not yet accepted, closed or cancelled; a guest who has not paid yet could not start payment after the change. Keep ordering paused, accept or close them in `Orders`, run again. |
+| `WORKFLOW_UPGRADE_WOULD_STRAND_ORDERS {"release","steps"}`  | The new definition drops a step an order could be waiting on. A developer changes the release; this is never forced.                                                                                                                                          |
+| `WORKFLOW_UPGRADE_BINDING_UNAVAILABLE`                      | The services could not bind the new order definition. A developer changes the release.                                                                                                                                                                        |
+| `WORKFLOW_UPGRADE_NOT_IN_UPDATE_WINDOW`                     | `apply` only runs while `maintenance start` is in force (15 minutes at most).                                                                                                                                                                                 |
+| `WORKFLOW_UPGRADE_OPERATION_NOT_FRESH`                      | Take a new operation and plan again.                                                                                                                                                                                                                          |
+| `WORKFLOW_UPGRADE_STORE_ON_OTHER_PURPOSE`                   | A Store of this Brand runs on Workflows from before the release tool (the internal test Stores); its files are not moved.                                                                                                                                     |
+| `WORKFLOW_UPGRADE_BINDING_CONFLICT` / `_BINDING_UNREADABLE` | A Store's file names another Store, database or family. A person looks, as for `WORKFLOW_RELEASE_BINDING_CONFLICT`.                                                                                                                                           |
+| `WORKFLOW_UPGRADE_PROFILE_MISMATCH` / `_NO_STORE`           | A Store's profile names another database, or this installation serves no Store of the Brand.                                                                                                                                                                  |
+| `WORKFLOW_UPGRADE_DUPLICATE_FAMILIES`                       | As `WORKFLOW_RELEASE_DUPLICATE_FAMILIES`: open the merchant under a new Brand.                                                                                                                                                                                |
+| `WORKFLOW_DEFINITION_UNAVAILABLE <rule>`                    | The final check (each Store resolves and validates the new version) refused; nothing committed. A person looks.                                                                                                                                               |
+
+**If the step is missed** (the restart happened without it, or it was refused and the window had to
+end): the order-rules row appears ("may not reach the kitchen" for pickup); staff follow
+[Order Workflow alerts](#order-workflow-alerts-wp-2423-item-9) (pause, paper, card machine), and BOP
+support runs the step in the next planned window, which for paid pickup orders means now.
 
 ### 7. Staff
 
@@ -3957,8 +4015,9 @@ store is already on paper, so start the maintenance window now. `alerts.log` nam
   Brand.
 - `NoBrandVersion`: the Store holds a binding and the Brand has no such Workflow; move the file
   aside, rerun `workflow-release-install` for that release, then restart.
-- `BrandVersionNotActive`: withdrawn or expired; see "No upgrade tool yet" in
-  [Workflows](#6-workflows-workflow-release-install).
+- `BrandVersionNotActive`: withdrawn or expired; run
+  [Changed Workflow definitions](#changed-workflow-definitions-workflow-definition-upgrade) in a
+  planned window now.
 - `ExpectedVersionChanged`: the file names another version than the one that resolves; find out why
   first. If paid orders stopped reaching the kitchen, move the file aside, rerun
   (`AlreadyInstalled`), restart in a planned window, and only then tell the merchant to leave paper.
