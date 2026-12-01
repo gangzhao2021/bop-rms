@@ -22,6 +22,13 @@ import {
 /** Pending and unknown results are re-checked with a growing delay, up to this many times. */
 export const paymentResultPollDelaysMs = [3_000, 5_000, 8_000, 13_000, 21_000, 30_000] as const;
 export const paymentResultPollLimit = 12;
+/**
+ * Batch 72: a table round the phone didn't pay (stopped by staff, or declined) can still be taken
+ * by staff at the table while this page is open, so it is re-read on these delays (the last one
+ * repeating) until its time to pay ends, at most this many times.
+ */
+export const tableRoundPollDelaysMs = [5_000, 10_000, 15_000] as const;
+export const tableRoundPollLimit = 120;
 
 /**
  * WP-2423: once the payment is confirmed, whether staff have sent the paid round to the kitchen,
@@ -112,6 +119,10 @@ export function SessionPaymentResultPage({
   // Batch 72 (v15 b70 live): the phone didn't pay this round and staff took it at the table: it is
   // paid and goes to the kitchen; nothing is due here (never "not finished" or "amount to pay").
   const paidAtTable = result?.status === "Failed" && result.failure === "PaidAtTable";
+  // Batch 72 review: staff took it at the table and later gave that payment back (the round was
+  // cancelled after it was paid): never "going to the kitchen", never "amount to pay".
+  const refundedAtTable = result?.status === "Failed" && result.failure === "RefundedAtTable";
+  const atTable = paidAtTable || refundedAtTable;
   // Batch 72: a table's phone payment stopped while the round can still be paid (staff stopped it
   // to take payment at the table): never "wasn't finished in time".
   const stoppedForTable =
@@ -120,6 +131,30 @@ export function SessionPaymentResultPage({
     result?.payBy !== null &&
     result?.payBy !== undefined &&
     Date.parse(result.payBy) > Date.now();
+  // Batch 72 review: while a round the phone didn't pay (staff stopped it, or the card was declined)
+  // can still be paid, staff may take it at the table with this page open; it is re-read until
+  // then, so "paid at your table" replaces "ask staff" or "declined" without a reload. A declined
+  // payment is re-read whether or not this page still knows the table (after a reload it may not).
+  const tableRoundOpen =
+    (stoppedForTable || (result?.status === "Failed" && result.failure === "Declined")) &&
+    result?.payBy !== null &&
+    result?.payBy !== undefined &&
+    Date.parse(result.payBy) > Date.now();
+  const payBy = result?.payBy ?? null;
+  const [tablePolls, setTablePolls] = useState(0);
+  useEffect(() => {
+    if (!tableRoundOpen || payBy === null || tablePolls >= tableRoundPollLimit) return;
+    const left = Date.parse(payBy) - Date.now();
+    if (!(left > 0)) return;
+    const step =
+      tableRoundPollDelaysMs[Math.min(tablePolls, tableRoundPollDelaysMs.length - 1)] ?? 15_000;
+    const delay = Math.min(step, left);
+    const timer = window.setTimeout(() => {
+      setTablePolls((count) => count + 1);
+      void controller.recheck();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [controller, payBy, tablePolls, tableRoundOpen]);
   // WP-2423 M03: a pickup order empties its cart when it is placed, so once a payment started
   // there is no checkout to go back to (going back must never pay the same dishes twice).
   const pickup = store?.serviceMode !== "DineIn";
@@ -146,37 +181,41 @@ export function SessionPaymentResultPage({
                   ? t("Payment confirmed")
                   : paidAtTable
                     ? t("Paid at your table")
-                    : stopped
-                      ? t("Payment stopped")
-                      : cancelled
-                        ? t("Round cancelled")
-                        : notCompleted
-                          ? t("Payment not finished")
-                          : result?.status === "Failed"
-                            ? t("Payment declined")
-                            : t("Payment result not found");
+                    : refundedAtTable
+                      ? t("Payment refunded")
+                      : stopped
+                        ? t("Payment stopped")
+                        : cancelled
+                          ? t("Round cancelled")
+                          : notCompleted
+                            ? t("Payment not finished")
+                            : result?.status === "Failed"
+                              ? t("Payment declined")
+                              : t("Payment result not found");
   const badge = unknown
     ? t("Status not confirmed")
     : paidAtTable
       ? t("Paid")
-      : notCompleted || unprepared || stopped || cancelled
-        ? t("Not charged")
-        : result?.status === "Failed"
-          ? t("Declined")
-          : result?.status === "Succeeded"
-            ? t("Paid")
-            : result?.status === "Pending"
-              ? t("Pending")
-              : state.status === "loading"
-                ? t("Checking")
-                : state.status === "offline"
-                  ? t("Offline")
-                  : t("Not found");
+      : refundedAtTable
+        ? t("Refunded")
+        : notCompleted || unprepared || stopped || cancelled
+          ? t("Not charged")
+          : result?.status === "Failed"
+            ? t("Declined")
+            : result?.status === "Succeeded"
+              ? t("Paid")
+              : result?.status === "Pending"
+                ? t("Pending")
+                : state.status === "loading"
+                  ? t("Checking")
+                  : state.status === "offline"
+                    ? t("Offline")
+                    : t("Not found");
   const badgeTone = unknown
     ? "warning"
     : paidAtTable
       ? "success"
-      : stopped || cancelled
+      : stopped || cancelled || refundedAtTable
         ? "neutral"
         : result?.status === "Failed"
           ? "danger"
@@ -190,13 +229,13 @@ export function SessionPaymentResultPage({
     state.status === "denied" ||
     state.status === "offline" ||
     unknown ||
-    (result?.status === "Failed" && !stopped && !cancelled && !paidAtTable);
+    (result?.status === "Failed" && !stopped && !cancelled && !atTable);
   return (
     <CustomerPage
       step="payment"
       store={store}
       orderReference={
-        result?.status === "Succeeded" || paidAtTable
+        result?.status === "Succeeded" || atTable
           ? (result?.orderReference ?? undefined)
           : undefined
       }
@@ -210,23 +249,25 @@ export function SessionPaymentResultPage({
             ? t("The payment result is still being confirmed.")
             : paidAtTable
               ? t("Staff took payment for this round at your table. It’s going to the kitchen.")
-              : stopped
-                ? orderStatusText.roundWithdrawnUnpaid
-                : cancelled
-                  ? t(
-                      "The restaurant cancelled this round before it was paid. Nothing was charged.",
-                    )
-                  : stoppedForTable
-                    ? t("This phone payment was stopped before it was paid. Nothing was charged.")
-                    : notCompleted
-                      ? t(
-                          "This payment wasn’t finished in time, so it was cancelled. Nothing was charged.",
-                        )
-                      : result?.status === "Failed"
-                        ? t("Your card was declined. Nothing was charged.")
-                        : result?.status === "Succeeded"
-                          ? paidIntroText(kitchen)
-                          : t("Payment details come from your current checkout.")}
+              : refundedAtTable
+                ? t("Staff took payment for this round at your table and then refunded it.")
+                : stopped
+                  ? orderStatusText.roundWithdrawnUnpaid
+                  : cancelled
+                    ? t(
+                        "The restaurant cancelled this round before it was paid. Nothing was charged.",
+                      )
+                    : stoppedForTable
+                      ? t("This phone payment was stopped before it was paid. Nothing was charged.")
+                      : notCompleted
+                        ? t(
+                            "This payment wasn’t finished in time, so it was cancelled. Nothing was charged.",
+                          )
+                        : result?.status === "Failed"
+                          ? t("Your card was declined. Nothing was charged.")
+                          : result?.status === "Succeeded"
+                            ? paidIntroText(kitchen)
+                            : t("Payment details come from your current checkout.")}
         </p>
       </PageHeading>
       <ol className="checkout-progress" aria-label={t("Checkout progress")}>
@@ -305,6 +346,19 @@ export function SessionPaymentResultPage({
               ) : null}
             </>
           ) : null}
+          {refundedAtTable ? (
+            <>
+              <p>{t("Ask staff if you have any questions about this round.")}</p>
+              {result?.orderReference ? (
+                <Link
+                  className="payment-result-page__order"
+                  to={"/orders/" + result.orderReference}
+                >
+                  {t("View order status")}
+                </Link>
+              ) : null}
+            </>
+          ) : null}
           {stoppedForTable && !pickup ? (
             <p>
               {t(
@@ -342,11 +396,7 @@ export function SessionPaymentResultPage({
               ) : null}
             </>
           ) : null}
-          {result?.status === "Failed" &&
-          !notCompleted &&
-          !stopped &&
-          !cancelled &&
-          !paidAtTable ? (
+          {result?.status === "Failed" && !notCompleted && !stopped && !cancelled && !atTable ? (
             <p>
               {t("Your card was declined. Try another card or ask staff to pay at the counter.")}
             </p>
@@ -365,7 +415,7 @@ export function SessionPaymentResultPage({
         {notCompleted && pickup && result?.orderReference ? (
           <RestoreDishesPanel orderReference={result.orderReference} />
         ) : null}
-        {result?.status === "Failed" && !notCompleted && !stopped && !cancelled && !paidAtTable ? (
+        {result?.status === "Failed" && !notCompleted && !stopped && !cancelled && !atTable ? (
           <RetryCardPanel
             checkoutSessionReference={result.checkoutSessionReference}
             total={result.total}

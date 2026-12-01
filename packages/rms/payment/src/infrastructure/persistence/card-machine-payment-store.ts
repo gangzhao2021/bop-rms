@@ -233,13 +233,16 @@ export async function readStorePaymentTakenBefore(
  * result reads it, so a phone payment that ended or never finished is told as "staff took payment
  * at your table" once staff recorded it, never as "not paid". The caller has already proven the
  * guest's checkout owns this order and round; read in the caller's transaction, under the Store.
+ * `Refunded` when that payment was given back afterwards (the round cancelled or unfulfillable, or
+ * every dish refunded), so the guest is never told a cancelled, refunded round is going to the
+ * kitchen; a partial refund leaves it `Paid`. Null when staff recorded no payment for the round.
  */
 export async function readOrderBatchPaidAtStore(
   tx: { query(sql: string, values: readonly unknown[]): Promise<unknown> },
   scope: { readonly brandReference: string; readonly storeReference: string },
   orderReference: string,
   orderBatchReference: string,
-): Promise<boolean> {
+): Promise<"Paid" | "Refunded" | null> {
   const brandReference = parsePaymentReference(scope.brandReference);
   const storeReference = parsePaymentReference(scope.storeReference);
   const order = parsePaymentReference(orderReference);
@@ -250,12 +253,20 @@ export async function readOrderBatchPaidAtStore(
   ]);
   const found = rows(
     await tx.query(
-      "SELECT EXISTS (SELECT 1 FROM rms_payment.card_machine_payment WHERE brand_id=$1 AND store_id=$2 AND order_id=$3 AND order_batch_id=$4) AS found",
+      `SELECT (COALESCE(bool_or(r.source_kind IN ('StaffCancellation','UnfulfillableOrder')),false)
+ OR COALESCE(sum(r.amount_minor),0) >= p.order_allocation_minor) AS refunded
+ FROM rms_payment.card_machine_payment p LEFT JOIN rms_payment.card_machine_refund r
+ ON r.brand_id=p.brand_id AND r.store_id=p.store_id AND r.card_machine_payment_id=p.card_machine_payment_id
+ WHERE p.brand_id=$1 AND p.store_id=$2 AND p.order_id=$3 AND p.order_batch_id=$4
+ GROUP BY p.card_machine_payment_id,p.order_allocation_minor`,
       [brandReference, storeReference, order, batch],
     ),
   );
-  if (found.length !== 1 || typeof found[0]?.found !== "boolean") return fail();
-  return found[0].found;
+  if (found.length === 0) return null;
+  if (found.length !== 1) return fail();
+  const refunded = found[0]?.refunded;
+  if (typeof refunded !== "boolean") return fail();
+  return refunded ? "Refunded" : "Paid";
 }
 
 /**

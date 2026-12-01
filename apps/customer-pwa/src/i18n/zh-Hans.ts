@@ -1942,6 +1942,11 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "这笔手机付款在付款前已停止，没有扣款。",
   "This round hasn’t gone to the kitchen yet. Ask staff to take payment at your table.":
     "这一轮还没有送到厨房。请让店员在桌边收款。",
+  // Batch 72 review: staff took it at the table and then refunded it (the round was cancelled).
+  "Payment refunded": "已退款",
+  "Staff took payment for this round at your table and then refunded it.":
+    "店员在桌边收了这一轮的款，之后已退款。",
+  "Ask staff if you have any questions about this round.": "如对这一轮有疑问，请问店员。",
   "Pay by {time}": "请在 {time} 前付款",
   "About 5 minutes left to pay. After {time} this order is cancelled and you won’t be charged.":
     "付款时间还剩约 5 分钟。{time} 之后订单会取消，不会扣款。",

@@ -23,7 +23,12 @@ export function createSessionPaymentResultController(client: {
     state = Object.freeze(next);
     listeners.forEach((listener) => listener());
   };
-  const check = (recover = false): Promise<void> => {
+  /**
+   * `recover`: re-check with the server's reconciliation, keeping the result on screen. `keep`
+   * (batch 72): a plain read that keeps the result on screen, for a table round staff may still
+   * take at the table while the guest's page is open.
+   */
+  const check = (recover = false, keep = recover): Promise<void> => {
     if (session === null) {
       publish({ status: "missing" });
       return Promise.resolve();
@@ -41,7 +46,7 @@ export function createSessionPaymentResultController(client: {
     // v15 2026-11-01: a re-check keeps the result on screen while it runs. Showing "loading"
     // in between unmounted the guest's open payment form (Finish paying) on every automatic
     // check, so a guest who came back could never finish paying.
-    if (!(recover && state.status === "ready")) publish({ status: "loading" });
+    if (!(keep && state.status === "ready")) publish({ status: "loading" });
     flight = Promise.resolve().then(async () => {
       try {
         const result = await (recover && client.reconcile
@@ -89,6 +94,7 @@ export function createSessionPaymentResultController(client: {
     },
     load: () => check(),
     refresh: () => check(true),
+    recheck: () => check(false, true),
     setOnline(value: boolean) {
       if (online === value) return;
       online = value;

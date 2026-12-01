@@ -22,8 +22,15 @@ export interface SessionPaymentResult {
   /** v15 batch-5: `StoppedByGuest`: its payer stopped the round; the dishes are back in the cart. */
   /** v15 b15: `CancelledByStaff`: the restaurant cancelled the round before it was paid. */
   /** Batch 72: `PaidAtTable`: the phone didn't pay it; staff took its payment at the table. */
+  /** Batch 72: `RefundedAtTable`: staff took it at the table and then gave that payment back. */
   readonly failure:
-    "Declined" | "NotCompleted" | "StoppedByGuest" | "CancelledByStaff" | "PaidAtTable" | null;
+    | "Declined"
+    | "NotCompleted"
+    | "StoppedByGuest"
+    | "CancelledByStaff"
+    | "PaidAtTable"
+    | "RefundedAtTable"
+    | null;
 }
 function exact(value: unknown, fields: readonly string[]) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
@@ -82,7 +89,8 @@ export function createSessionPaymentResultClient() {
         raw.failure === "NotCompleted" ||
         raw.failure === "StoppedByGuest" ||
         raw.failure === "CancelledByStaff" ||
-        raw.failure === "PaidAtTable"
+        raw.failure === "PaidAtTable" ||
+        raw.failure === "RefundedAtTable"
           ? raw.failure
           : null;
       if (
@@ -101,7 +109,10 @@ export function createSessionPaymentResultClient() {
           // v15 b15: a round cancelled unpaid before any payment existed (never declined).
           !(
             raw.status === "Pending" ||
-            (raw.status === "Failed" && failure !== "Declined" && failure !== "PaidAtTable")
+            (raw.status === "Failed" &&
+              failure !== "Declined" &&
+              failure !== "PaidAtTable" &&
+              failure !== "RefundedAtTable")
           ) ||
           raw.payBy !== null
         )

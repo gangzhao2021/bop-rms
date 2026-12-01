@@ -488,7 +488,7 @@ it("staff take a guest's unpaid round on the card machine or in cash and the pho
       assert.equal((await preview(server, third)).phonePayment, "Open");
       assert.deepEqual(asked, [], "opening the form never asks the card provider");
       assert.deepEqual(await phoneOutcome(open), [], "the guest's phone payment is untouched");
-      assert.equal(await paidAtTable(third), false);
+      assert.equal(await paidAtTable(third), null);
       // The database refuses a card-machine record while the phone payment may still take money,
       // whatever the caller read before (the race the record's own check can't see).
       await assert.rejects(
@@ -543,7 +543,7 @@ it("staff take a guest's unpaid round on the card machine or in cash and the pho
       assert.equal((await recorded()).length, 3);
       // The guest's payment page now reads "staff took payment at your table" (Payment's record,
       // read as the restricted API role), never "not finished, not sent to the kitchen".
-      assert.equal(await paidAtTable(third), true);
+      assert.equal(await paidAtTable(third), "Paid");
 
       // ── 3b. Batch 72: staff take the round without stopping the phone payment first (the guest
       // hands over cash while the card form is still open on the phone). Recording settles the
@@ -564,7 +564,7 @@ it("staff take a guest's unpaid round on the card machine or in cash and the pho
         { outcome: "Failed", reason: "Cancelled" },
       ]);
       assert.equal((await recorded()).length, 4);
-      assert.equal(await paidAtTable(handed), true);
+      assert.equal(await paidAtTable(handed), "Paid");
 
       // ── 4. The guest's phone payment goes through while staff take the card machine: the
       // phone's wins, staff are told and nothing is recorded (the machine charge is reversed there).
@@ -714,6 +714,38 @@ it("staff take a guest's unpaid round on the card machine or in cash and the pho
         await phone.end();
         await hold.end();
       }
+      // Batch 72 review: staff later give back the payment they took for round 3 at the table.
+      // A partial refund (one dish) leaves it paid; once the round is cancelled with its refund,
+      // the guest's result reads it as refunded, never "paid at your table, going to the kitchen".
+      // TEST-ONLY: the refund rows are written by the database owner (every trigger runs).
+      const [taken] = await rows(
+        "SELECT tenant_id,card_machine_payment_id,order_allocation_minor::int AS allocation FROM rms_payment.card_machine_payment WHERE order_batch_id=$1",
+        [third.batch],
+      );
+      const refund = (n, kind, amount) =>
+        admin.query(
+          "INSERT INTO rms_payment.card_machine_refund (tenant_id,brand_id,store_id,card_machine_refund_id,card_machine_payment_id,order_id,operation_id,intent_digest,source_kind,source_id,amount_minor,currency_code,refunded_at,recorded_at,actor_id,audit_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'CAD',date_trunc('milliseconds',now()),date_trunc('milliseconds',now()),$12,$13)",
+          [
+            taken.tenant_id,
+            store.scope.brandReference,
+            store.scope.storeReference,
+            label(0x1e00 + n),
+            taken.card_machine_payment_id,
+            third.order,
+            label(0x1e10 + n),
+            hash("refund" + n),
+            kind,
+            label(0x1e20 + n),
+            amount,
+            label(0x700),
+            label(0x1e30 + n),
+          ],
+        );
+      await refund(1, "ItemCancellation", 100);
+      assert.equal(await paidAtTable(third), "Paid");
+      await refund(2, "StaffCancellation", taken.allocation - 100);
+      assert.equal(await paidAtTable(third), "Refunded");
+      assert.equal(await paidAtTable(handed), "Paid");
       assert.deepEqual(
         await store.asApi(async (tx) => {
           const seen = await tx.query(

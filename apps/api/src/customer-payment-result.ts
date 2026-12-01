@@ -110,6 +110,7 @@ export class CustomerPaymentResultHandler {
                 "StoppedByGuest",
                 "CancelledByStaff",
                 "PaidAtTable",
+                "RefundedAtTable",
               ].includes(String(result.failure)))
           ) ||
           (result.status === "Failed") !== (result.failure !== null) ||

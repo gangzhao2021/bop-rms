@@ -22,7 +22,10 @@ vi.mock("./customer-checkout-session-read.js", () => ({
 async function fixture(
   returned?: (orderBatchReference: string) => Promise<boolean>,
   cancelledBy?: (paymentOperationReference: string) => Promise<"Staff" | "Guest" | "System" | null>,
-  paidAtTable?: (orderReference: string, orderBatchReference: string) => Promise<boolean>,
+  paidAtTable?: (
+    orderReference: string,
+    orderBatchReference: string,
+  ) => Promise<"Paid" | "Refunded" | null>,
 ) {
   const original = await createPaymentIntentCreationService(
     harness({ prepared: preparation({ committedAt: at }) }).ports,
@@ -385,14 +388,19 @@ it("a round staff took at the table is said as paid at the table, whatever the p
     };
   };
   for (const [phone, answer, status, failure] of [
-    ["Cancelled", async () => true, "Failed", "PaidAtTable"],
-    ["Declined", async () => true, "Failed", "PaidAtTable"],
+    ["Cancelled", async () => "Paid" as const, "Failed", "PaidAtTable"],
+    ["Declined", async () => "Paid" as const, "Failed", "PaidAtTable"],
     // No outcome on the phone (the card provider never created it): paid at the table, never
     // "still being confirmed".
-    [null, async () => true, "Failed", "PaidAtTable"],
-    ["Cancelled", async () => false, "Failed", "NotCompleted"],
-    ["Declined", async () => false, "Failed", "Declined"],
-    [null, async () => false, "Pending", null],
+    [null, async () => "Paid" as const, "Failed", "PaidAtTable"],
+    // Batch 72 review: staff took it at the table and then gave it back (the round cancelled after
+    // it was paid): refunded, never "paid at your table, going to the kitchen".
+    ["Cancelled", async () => "Refunded" as const, "Failed", "RefundedAtTable"],
+    ["Declined", async () => "Refunded" as const, "Failed", "RefundedAtTable"],
+    [null, async () => "Refunded" as const, "Failed", "RefundedAtTable"],
+    ["Cancelled", async () => null, "Failed", "NotCompleted"],
+    ["Declined", async () => null, "Failed", "Declined"],
+    [null, async () => null, "Pending", null],
     // Payment can't be read: said as before, never an outage.
     [
       "Declined",
@@ -416,7 +424,7 @@ it("a round staff took at the table is said as paid at the table, whatever the p
   });
   paid.terminal.read.mockResolvedValue(paid.success);
   expect(await paid.service.read(paid.input)).toMatchObject({ status: "Succeeded", failure: null });
-  expect(asked).toHaveLength(7);
+  expect(asked).toHaveLength(10);
   const p = (await fixture()).original.record.intent.preparation;
   expect(new Set(asked.map((pair) => pair.join("/")))).toEqual(
     new Set([String(p.orderReference) + "/" + String(p.orderBatchReference)]),

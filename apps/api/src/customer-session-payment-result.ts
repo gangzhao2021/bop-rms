@@ -32,10 +32,14 @@ export interface CustomerSessionPaymentResultOptions {
   ) => Promise<"Staff" | "Guest" | "System" | null>;
   /**
    * Batch 72 (DEC-UNPAID-ROUND-STAFF-PAYMENT): Payment's record that staff took this round's
-   * payment at the table (card machine or cash), by order and round; absent: not composed; a
-   * failed read: not said.
+   * payment at the table (card machine or cash), by order and round: `Paid`, `Refunded` when that
+   * payment was given back (the round cancelled, or every dish refunded), or null when staff took
+   * none; absent: not composed; a failed read: not said.
    */
-  readonly paidAtTable?: (orderReference: string, orderBatchReference: string) => Promise<boolean>;
+  readonly paidAtTable?: (
+    orderReference: string,
+    orderBatchReference: string,
+  ) => Promise<"Paid" | "Refunded" | null>;
 }
 export interface CustomerSessionPaymentResult {
   readonly checkoutSessionReference: string;
@@ -59,10 +63,18 @@ export interface CustomerSessionPaymentResult {
    * round stopped before paying and its dishes went back to the cart (`StoppedByGuest`), or (v15
    * b15) staff cancelled the round before it was paid (`CancelledByStaff`), or (batch 72) the phone
    * didn't pay it and staff took its payment at the table instead (`PaidAtTable`: the round is
-   * paid and goes to the kitchen; nothing is due on the phone). Null unless Failed.
+   * paid and goes to the kitchen; nothing is due on the phone), or staff took it at the table and
+   * then gave that payment back (`RefundedAtTable`: never "going to the kitchen"). Null unless
+   * Failed.
    */
   readonly failure:
-    "Declined" | "NotCompleted" | "StoppedByGuest" | "CancelledByStaff" | "PaidAtTable" | null;
+    | "Declined"
+    | "NotCompleted"
+    | "StoppedByGuest"
+    | "CancelledByStaff"
+    | "PaidAtTable"
+    | "RefundedAtTable"
+    | null;
 }
 const unavailable = (): never => {
   throw new CheckoutSessionServiceError("DEPENDENCY_UNAVAILABLE");
@@ -198,16 +210,18 @@ export function createCustomerSessionPaymentResult(options: CustomerSessionPayme
         }
         // Batch 72 (v15 b70 live): the phone didn't pay this round (it ended, was stopped, or never
         // reached a card form) and staff took it at the table: the guest is told that, never "not
-        // finished, not sent to the kitchen" or "declined, amount to pay". Unreadable: not said.
-        if (
-          status !== "Succeeded" &&
-          options.paidAtTable !== undefined &&
-          (await options
-            .paidAtTable(String(p.orderReference), String(p.orderBatchReference))
-            .catch(() => false)) === true
-        ) {
+        // finished, not sent to the kitchen" or "declined, amount to pay". A payment staff took
+        // and then gave back (the round cancelled after it was paid) is said as refunded, never as
+        // "going to the kitchen". Unreadable: not said.
+        const atTable =
+          status !== "Succeeded" && options.paidAtTable !== undefined
+            ? await options
+                .paidAtTable(String(p.orderReference), String(p.orderBatchReference))
+                .catch(() => null)
+            : null;
+        if (atTable === "Paid" || atTable === "Refunded") {
           status = "Failed";
-          failure = "PaidAtTable";
+          failure = atTable === "Paid" ? "PaidAtTable" : "RefundedAtTable";
         }
         result = Object.freeze({
           checkoutSessionReference: session.checkoutSessionReference,
