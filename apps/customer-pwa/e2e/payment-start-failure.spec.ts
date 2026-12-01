@@ -62,6 +62,8 @@ async function checkout(
     readonly intents: Answer;
     /** What a cart read answers once the payment page asks (the round may have emptied it). */
     readonly cartLines?: () => number;
+    /** The table's rounds sent lately, as the cart read lists them (none when absent). */
+    readonly recentRounds?: () => readonly unknown[];
     readonly stripe?: (route: Route) => Promise<void>;
   },
 ) {
@@ -139,6 +141,7 @@ async function checkout(
           items: lines === 0 ? [] : [line],
           quote: null,
           warnings: [],
+          ...(options.recentRounds === undefined ? {} : { recentRounds: options.recentRounds() }),
         },
       },
     });
@@ -1073,4 +1076,129 @@ test("@production a round the restaurant cancels while its card is offered says 
     page.getByText("这一轮没有送到厨房。如果仍需要，请询问店员。", { exact: true }),
   ).toBeVisible();
   await expect(page.getByText("这件", { exact: false })).toHaveCount(0);
+});
+
+/**
+ * WP-2423 item 17 (first-round-table-move): the guest's round was placed at the old table (its
+ * dishes left the cart) and staff moved the party before its payment started. That round can never
+ * be paid from the old table, so the page no longer says the dishes are saved on the table page to
+ * pay there: the guest puts them back in the cart (the recorded "Don't pay. Put the dishes back")
+ * and checks out again at the new table, at phone, tablet and desktop widths.
+ */
+for (const width of [390, 1024, 1440])
+  test(`@production a round placed just before the table move goes back to the cart to check out again (${width})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    let placed = false,
+      returned = false;
+    const withdrawCalls: { key: string | undefined; body: unknown }[] = [];
+    const { intentCalls } = await checkout(page, {
+      channel: "DineIn",
+      intents: (route, call) => {
+        placed = true;
+        return refused(409, "payment_table_moved")(route, call);
+      },
+      cartLines: () => (placed && !returned ? 0 : 1),
+      recentRounds: () =>
+        placed
+          ? [
+              {
+                roundNumber: 1,
+                sentAt: new Date(Date.now() - 1000).toISOString(),
+                sentByThisPhone: true,
+                cartItemReferences: [id(2)],
+                paymentState: returned ? "Returned" : "AwaitingPayment",
+              },
+            ]
+          : [],
+    });
+    await page.route("**/api/v1/dine-in/rounds/withdraw", (route) => {
+      const request = route.request();
+      withdrawCalls.push({
+        key: request.headers()["idempotency-key"],
+        body: request.postDataJSON(),
+      });
+      returned = true;
+      return route.fulfill({ status: 200, json: { schemaVersion: 1, status: "Returned" } });
+    });
+    await goToPayment(page);
+    const main = page.getByRole("main");
+    await expect(main.getByRole("heading", { name: "Your table was changed" })).toBeVisible();
+    await expect(main).toContainText(
+      "Staff moved your party to another table while you were paying, so you haven’t been charged.",
+    );
+    await expect(main).toContainText(
+      "This round can’t be paid now that you’re at another table. Put its dishes back in your cart, then check out again.",
+    );
+    // Never "saved on your table page ... once paid": it can't be paid there.
+    await expect(main).not.toContainText("Your dishes are saved on your table page");
+    await expect(main.getByRole("link", { name: "See your table" })).toHaveCount(0);
+    await expect(main.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
+    await expectNoInternalText(page);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+      ),
+    ).toBe(true);
+    await main.getByRole("button", { name: "Don’t pay. Put the dishes back" }).click();
+    await expect(main).toContainText("The dishes are back in the cart. Nothing was charged.");
+    await expect(main.getByRole("button", { name: "Don’t pay. Put the dishes back" })).toHaveCount(
+      0,
+    );
+    expect(withdrawCalls).toHaveLength(1);
+    expect(withdrawCalls[0]?.body).toEqual({ roundNumber: 1 });
+    await main.getByRole("link", { name: "Back to checkout" }).click();
+    await expect(page).toHaveURL(/\/checkout$/u);
+    await expect(page.getByText("Synthetic noodles").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: /Continue to payment/u })).toBeEnabled();
+    expect(intentCalls).toHaveLength(1);
+  });
+
+test("@production a round placed just before the table move reads in Chinese", async ({ page }) => {
+  let placed = false;
+  await checkout(page, {
+    channel: "DineIn",
+    intents: (route, call) => {
+      placed = true;
+      return refused(409, "payment_table_moved")(route, call);
+    },
+    cartLines: () => (placed ? 0 : 1),
+    recentRounds: () =>
+      placed
+        ? [
+            {
+              roundNumber: 1,
+              sentAt: new Date(Date.now() - 1000).toISOString(),
+              sentByThisPhone: true,
+              cartItemReferences: [id(2)],
+              paymentState: "AwaitingPayment",
+            },
+          ]
+        : [],
+  });
+  await page.goto("/#qr=aaa.bbb.ccc");
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Synthetic Store", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "切换到中文" }).click();
+  await page.evaluate(() => {
+    history.pushState(null, "", "/checkout");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  const proceed = page.getByRole("button", { name: /去付款/u });
+  await expect(proceed).toBeEnabled();
+  await proceed.click();
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "您这桌换了桌" })).toBeVisible();
+  await expect(main).toContainText("付款时店员把您换到了另一张桌，这次没有扣款。");
+  await expect(main).toContainText("您已换桌，这一轮不能再付款。请把菜放回购物车，再重新结账。");
+  await expect(main.getByRole("button", { name: "先不付，把菜放回购物车" })).toBeVisible();
+  await expect(main).not.toContainText("请找店员");
+  await expectNoInternalText(page);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    ),
+  ).toBe(true);
 });

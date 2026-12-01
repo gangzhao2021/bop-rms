@@ -42,6 +42,9 @@ import { formatClockTime } from "../journey/format.js";
 import { StripeCardForm } from "./StripeCardForm.js";
 import { paymentConfiguration } from "./payment-configuration.js";
 import { RestoreDishesPanel } from "./RestoreDishesPanel.js";
+import { createBrowserCustomerCartClient } from "../cart/cart-client.js";
+import { RoundWithdrawAction, withdrawableOwnRound } from "../cart/CartPage.js";
+import type { CartView } from "../cart/types.js";
 
 /** v15 b15: how often an offered card checks that its round is still there to pay. */
 export const cardWatchIntervalMs = 10_000;
@@ -197,6 +200,79 @@ function SavedOnTable({ to }: { readonly to: CheckoutReturn }): ReactNode {
     <p>{t("Your dishes are saved on your table page and go to the kitchen once paid.")}</p>
   ) : null;
 }
+/**
+ * WP-2423 item 17 (first-round-table-move): staff moved the party after this phone's round was
+ * placed at the old table and before its payment started. The round can never be paid from there
+ * (the restaurant refuses it, nothing was charged), so it isn't "saved on your table page": the
+ * guest puts its dishes back in the cart (the same recorded "Don't pay. Put the dishes back" as on
+ * the cart page) and checks out again at the new table. A round left as it is is cancelled unpaid
+ * when its time to pay ends.
+ */
+function MovedRoundPutBack({
+  loadCart = () => createBrowserCustomerCartClient().loadCurrent(),
+}: {
+  readonly loadCart?: () => Promise<CartView | null>;
+}) {
+  const [round, setRound] = useState<number | null | "loading">("loading");
+  const [returned, setReturned] = useState(false);
+  useEffect(() => {
+    let stopped = false;
+    void loadCart().then(
+      (cart) => {
+        if (!stopped)
+          setRound(cart === null ? null : (withdrawableOwnRound(cart, false)?.roundNumber ?? null));
+      },
+      () => {
+        if (!stopped) setRound(null);
+      },
+    );
+    return () => {
+      stopped = true;
+    };
+    // Once, when the move is told; the loader is a stable default.
+  }, []);
+  if (round === "loading") return null;
+  if (round === null)
+    return (
+      <>
+        <p>
+          {t(
+            "Staff moved your party to another table while you were paying, so you haven’t been charged.",
+          )}
+        </p>
+        <CheckoutReturnLink to="table" cartPath="/checkout" cartText={t("Back to checkout")} />
+      </>
+    );
+  return (
+    <>
+      <p>
+        {t(
+          "Staff moved your party to another table while you were paying, so you haven’t been charged.",
+        )}
+      </p>
+      {returned ? (
+        <>
+          <p role="status">{t("The dishes are back in the cart. Nothing was charged.")}</p>
+          <div className="cart-state__actions">
+            <Link className="cart-primary-link" to="/checkout">
+              {t("Back to checkout")}
+            </Link>
+          </div>
+        </>
+      ) : (
+        <>
+          <p>
+            {t(
+              "This round can’t be paid now that you’re at another table. Put its dishes back in your cart, then check out again.",
+            )}
+          </p>
+          <RoundWithdrawAction roundNumber={round} onReturned={() => setReturned(true)} />
+        </>
+      )}
+    </>
+  );
+}
+
 export function SessionPaymentPage({
   store,
 }: {
@@ -695,13 +771,20 @@ function PreparedSessionPaymentPage({
       {status === "table_moved" ? (
         <section className="checkout-attention" role="alert">
           <h2>{t("Your table was changed")}</h2>
-          <p>
-            {t(
-              "Staff moved your party to another table while you were paying, so you haven’t been charged. Go back to checkout to pay at your new table.",
-            )}
-          </p>
-          <SavedOnTable to={back} />
-          <CheckoutReturnLink to={back} cartPath="/checkout" cartText={t("Back to checkout")} />
+          {back === "table-saved" ? (
+            // WP-2423 item 17: the round was placed at the old table just before the move; it can
+            // never be paid there, so its dishes go back to the cart to check out again.
+            <MovedRoundPutBack />
+          ) : (
+            <>
+              <p>
+                {t(
+                  "Staff moved your party to another table while you were paying, so you haven’t been charged. Go back to checkout to pay at your new table.",
+                )}
+              </p>
+              <CheckoutReturnLink to={back} cartPath="/checkout" cartText={t("Back to checkout")} />
+            </>
+          )}
         </section>
       ) : null}
       {status === "start_failed" ? (

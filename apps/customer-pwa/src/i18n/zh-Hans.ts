@@ -1518,6 +1518,10 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Your table was changed": "您这桌换了桌",
   "Staff moved your party to another table while you were paying, so you haven’t been charged. Go back to checkout to pay at your new table.":
     "付款时店员把您换到了另一张桌，这次没有扣款。请回到结账，在新桌上付款。",
+  "Staff moved your party to another table while you were paying, so you haven’t been charged.":
+    "付款时店员把您换到了另一张桌，这次没有扣款。",
+  "This round can’t be paid now that you’re at another table. Put its dishes back in your cart, then check out again.":
+    "您已换桌，这一轮不能再付款。请把菜放回购物车，再重新结账。",
   "The restaurant just updated its menu, so we priced your order again. Nothing was sent or charged. Check the total, then continue.":
     "餐厅刚更新了菜单，我们已为您重新计价。订单尚未发送，也没有收费。请核对总价后继续。",
   "The price we held for you ran out while you waited, so we priced your order again. Nothing was sent or charged. Check the total, then continue.":
