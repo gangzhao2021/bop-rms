@@ -309,6 +309,16 @@ it("a cancelled table's card-machine and rounded cash payment pages say what eac
         },
       });
 
+      // b76 (v15 b75 live): the cash round was taken at the table (it is no counter order), so
+      // its page says so and that its refunds are recorded on the order; a card payment says
+      // nothing about it. Read as the pilot API role (an unreadable entry would say nothing).
+      for (const [tender, intent] of Object.entries(intents))
+        assert.equal(
+          (await paymentPage({ ...as(server), query: { paymentIntentReference: intent } }))
+            .cashTakenAt,
+          tender === "Cash" ? "Table" : null,
+        );
+
       // ── The guests left: both rounds are cancelled from the Tables plan, "Guests left".
       for (const batch of [first.batch, second.batch]) {
         const current = await plan();
