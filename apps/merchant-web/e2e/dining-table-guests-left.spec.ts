@@ -264,7 +264,8 @@ test("@production a manager closes out a table whose guests left: rounds cancell
   );
   await expect(guests).not.toContainText("$0.00");
   await expect(guests).toContainText(
-    "refunds $11.30 to the guest online and $5.93 to refund on the card machine",
+    // Batch 76 (b73 live): what staff still hand back is its own sentence.
+    "refunds $11.30 to the guest online. Staff still refund $5.93 on the card machine.",
   );
   await expect(dialog.getByRole("button", { name: /^Close table/u })).toHaveCount(0);
   const confirm = guests.getByRole("button", { name: "Cancel 4 rounds and refund", exact: true });

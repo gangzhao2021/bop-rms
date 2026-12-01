@@ -331,7 +331,8 @@ for (const zh of [false, true]) {
           "Round 2: 1 item not marked started in the kitchen. It will be cancelled; then refund $8.90 on the card machine",
         );
         await expect(guests).toContainText(
-          "Closing out these 3 rounds refunds $5.37 to the guest online, $8.90 to refund on the card machine and $7.75 to give back in cash from the drawer.",
+          // Batch 76 (b73 live): each verb carries its own part.
+          "Closing out these 3 rounds refunds $5.37 to the guest online. Staff still refund $8.90 on the card machine and give back $7.75 in cash from the drawer.",
         );
       }
       // Never the cash round on the card machine, never its amount before rounding.

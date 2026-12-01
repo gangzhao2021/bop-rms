@@ -238,7 +238,6 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   " and the checks made again after it": " 以及之后重新进行的核对",
   " and the first reviewer": "以及第一位审核人",
   " and why": " 及原因",
-  " and {machine} to refund on the card machine": "，并需在刷卡机上退款 {machine}",
   " at {observedAt}": " 于 {observedAt}",
   " in {currencyCode},": " 以 {currencyCode} 计，",
   " instead of {stableCode}": " （代替 {stableCode}）",
@@ -6057,9 +6056,6 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "{name}'s PIN is reset. They sign in with their account and set a new one.":
     "{name}的 PIN 已重置。对方需用账号登录并设置新的 PIN。",
   // Batch 73 (v15 b72 live): a round paid in cash at the table goes back from the drawer.
-  ", {machine} to refund on the card machine and {cash} to give back in cash from the drawer":
-    "，需在刷卡机上退款 {machine}，并从钱箱退还现金 {cash}",
-  " and {cash} to give back in cash from the drawer": "，并需从钱箱退还现金 {cash}",
   "Closing out {rounds} leaves {machine} to refund on the card machine and {cash} to give back in cash from the drawer.":
     "结束{rounds}后，还需在刷卡机上退款 {machine}，并从钱箱退还现金 {cash}。",
   "Closing out {rounds} leaves {cash} to give back in cash from the drawer.":
@@ -9851,8 +9847,6 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "{services} paused until {time} · {open} still open": "{services}已暂停，到 {time} · {open}照常",
   "{services} starts again at {time} (in {minutes} min). {open} is still open.":
     "{services}将于 {time} 恢复（还有 {minutes} 分钟）。{open}照常。",
-  "Closing out {rounds} refunds {online} to the guest online{value}{value2}.":
-    "结束{rounds}将在线向顾客退款 {online}{value}{value2}。",
   "Closing out {rounds} leaves {machine} to refund on the card machine.":
     "结束{rounds}后，还需在刷卡机上退款 {machine}。",
   "Closing out {rounds} {refunds}.": "结束{rounds}{refunds}。",
@@ -10905,4 +10899,10 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "账单金额不变：这些菜现在不收费。要把它们从账单删掉，并让厨房停做吗？",
   "Yes, take it off": "确定删掉",
   "Yes, take them off": "确定删掉",
+  "Closing out {rounds} refunds {online} to the guest online{value}.":
+    "结束{rounds}将在线向顾客退款 {online}{value}。",
+  "Staff still refund {machine} on the card machine and give back {cash} in cash from the drawer.":
+    "另需在刷卡机上退款 {machine}，并从钱箱退还现金 {cash}。",
+  "Staff still refund {machine} on the card machine.": "另需在刷卡机上退款 {machine}。",
+  "Staff still give back {cash} in cash from the drawer.": "另需从钱箱退还现金 {cash}。",
 });

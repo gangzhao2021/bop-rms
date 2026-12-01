@@ -109,7 +109,9 @@ describe("batch 73: a table whose guests left gives each round back the way it w
         cash: "$7.75",
       }),
     ).toBe(
-      "Closing out these 3 rounds refunds $5.37 to the guest online, $8.90 to refund on the card machine and $7.75 to give back in cash from the drawer. The reason recorded is “Guests left”.",
+      // Batch 76 (b73 live): "refunds … $8.90 to refund on the card machine and …" did not parse;
+      // what staff still hand back is its own sentence.
+      "Closing out these 3 rounds refunds $5.37 to the guest online. Staff still refund $8.90 on the card machine and give back $7.75 in cash from the drawer. The reason recorded is “Guests left”.",
     );
   });
 
@@ -126,7 +128,9 @@ describe("batch 73: a table whose guests left gives each round back the way it w
         machine: "$8.90",
         cash: "$7.75",
       }),
-    ).toContain("需在刷卡机上退款 $8.90，并从钱箱退还现金 $7.75");
+    ).toBe(
+      "结束这 3 轮将在线向顾客退款 $5.37。另需在刷卡机上退款 $8.90，并从钱箱退还现金 $7.75。记录的原因为“顾客已离开”。",
+    );
   });
 
   it("words a cash round paid and never sent, and a cancelled one still to give back", () => {

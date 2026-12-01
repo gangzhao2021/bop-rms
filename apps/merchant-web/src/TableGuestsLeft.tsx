@@ -74,24 +74,27 @@ export function closeOutSummaryText(
     actionable.length === 1
       ? t("this round")
       : t("these {length} rounds", { length: String(actionable.length) });
+  // Batch 76 (b73 live): what goes back online is one sentence, and what staff still hand back
+  // (card machine, drawer) another, so each verb carries its own part ("refunds … to refund on
+  // the card machine" did not parse).
+  const staffPart =
+    amounts.machine !== null && cash !== null
+      ? t(
+          "Staff still refund {machine} on the card machine and give back {cash} in cash from the drawer.",
+          { machine: amounts.machine, cash },
+        )
+      : amounts.machine !== null
+        ? t("Staff still refund {machine} on the card machine.", { machine: amounts.machine })
+        : cash !== null
+          ? t("Staff still give back {cash} in cash from the drawer.", { cash })
+          : null;
   const what =
     amounts.online !== null
-      ? t("Closing out {rounds} refunds {online} to the guest online{value}{value2}.", {
+      ? t("Closing out {rounds} refunds {online} to the guest online{value}.", {
           rounds,
           online: amounts.online,
           value: amounts.unknownPartly ? t(" plus the items not marked started") : "",
-          value2:
-            amounts.machine !== null && cash !== null
-              ? t(
-                  ", {machine} to refund on the card machine and {cash} to give back in cash from the drawer",
-                  { machine: amounts.machine, cash },
-                )
-              : amounts.machine !== null
-                ? t(" and {machine} to refund on the card machine", { machine: amounts.machine })
-                : cash !== null
-                  ? t(" and {cash} to give back in cash from the drawer", { cash })
-                  : "",
-        })
+        }) + (staffPart === null ? "" : wordGap() + staffPart)
       : amounts.machine !== null && cash !== null
         ? t(
             "Closing out {rounds} leaves {machine} to refund on the card machine and {cash} to give back in cash from the drawer.",
