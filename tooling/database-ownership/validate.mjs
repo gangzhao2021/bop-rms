@@ -2486,6 +2486,16 @@ async function scanUnsupported(root, module, diagnostics) {
               "dining_table_split_part_withdrawal",
             ],
           },
+          // DEC-PAYMENT-START-FAILURE-ALERT: whether guests' phone payments are starting.
+          "src/infrastructure/persistence/online-payment-start-store.ts": {
+            owner: "payment",
+            tables: [
+              "dining_table_online_payment_start_failure",
+              "dining_table_online_payment",
+              "payment_attempt",
+              "payment_provider_observation",
+            ],
+          },
           // WP-2423 Q14: payments and refunds behind the Store sales reports (read only).
           "src/infrastructure/persistence/store-sales-payment-ledger.ts": {
             owner: "payment",

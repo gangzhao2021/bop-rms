@@ -321,6 +321,8 @@ export * from "./domain/dining-table-settlement.js";
 // WP-2423 item 8 ④ DEC-DINE-IN-SPLIT-BILL: a table bill split into parts paid one by one.
 export * from "./domain/dining-table-split.js";
 export * from "./infrastructure/persistence/dining-table-settlement-store.js";
+// DEC-PAYMENT-START-FAILURE-ALERT: whether guests' phone payments are starting at a Store.
+export * from "./infrastructure/persistence/online-payment-start-store.js";
 // WP-2423 M163: money taken back after a refund made by mistake (append-only, attributed).
 export {
   createPostgresRefundRecoveryStore,

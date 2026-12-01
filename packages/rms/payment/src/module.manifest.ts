@@ -61,6 +61,8 @@ const moduleManifestInput =
         "dining_table_online_refund_outcome",
         "dining_table_online_payment",
         "dining_table_online_payment_outcome",
+        // DEC-PAYMENT-START-FAILURE-ALERT: a table bill payment start the provider did not create.
+        "dining_table_online_payment_start_failure",
         "dining_table_split_plan",
         "dining_table_bill_order",
         "dining_table_split_part",

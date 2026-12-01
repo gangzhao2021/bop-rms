@@ -6587,6 +6587,24 @@
       "privilege": "SELECT",
       "principal": "api",
       "approval": "Owner standing approval 2026-10-14 (\"我都批准，之后不需要问我\"); DEC-STAFF-ROUND-ONE-AT-A-TIME: staff rounds for one table take turns, so two staff sending a round for the same table at once never mix their dishes; who held the table and how each turn ended is kept (2000_950)"
+    },
+    {
+      "type": "table",
+      "schema": "rms_payment",
+      "object": "dining_table_online_payment_start_failure",
+      "column": null,
+      "privilege": "INSERT",
+      "principal": "api",
+      "approval": "Owner standing approval 2026-10-14 (\"我都批准，之后不需要问我\"); DEC-PAYMENT-START-FAILURE-ALERT (runbook gap G14): a table bill payment start the payment provider did not create is recorded (when and the provider's normalized answer only), so the Store's alert board tells staff when guests' phone payments keep failing to start (2000_999)"
+    },
+    {
+      "type": "table",
+      "schema": "rms_payment",
+      "object": "dining_table_online_payment_start_failure",
+      "column": null,
+      "privilege": "SELECT",
+      "principal": "api",
+      "approval": "Owner standing approval 2026-10-14 (\"我都批准，之后不需要问我\"); DEC-PAYMENT-START-FAILURE-ALERT (runbook gap G14): a table bill payment start the payment provider did not create is recorded (when and the provider's normalized answer only), so the Store's alert board tells staff when guests' phone payments keep failing to start (2000_999)"
     }
   ]
 }

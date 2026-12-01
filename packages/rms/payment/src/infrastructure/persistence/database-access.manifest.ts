@@ -91,6 +91,16 @@ const databaseAccessManifestInput = {
       retentionCategory: "financial-compliance",
       piiClassification: ["indirect_identifier", "payment"],
     },
+    // DEC-PAYMENT-START-FAILURE-ALERT: when a table bill payment start failed and the provider's
+    // normalized answer, nothing else (2000_999).
+    {
+      table: "dining_table_online_payment_start_failure",
+      classification: "append-only-record",
+      writeOwner: { kind: "module", id: "@rms/payment" },
+      allowedReadPatterns: ["owner-repository"],
+      retentionCategory: "operational",
+      piiClassification: ["none"],
+    },
     {
       table: "dining_table_online_refund",
       classification: "append-only-record",
@@ -472,6 +482,51 @@ const databaseAccessManifestInput = {
     },
   ],
   accesses: [
+    {
+      id: "online-payment-start.read.dining_table_online_payment_start_failure",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "dining_table_online_payment_start_failure" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source: "packages/rms/payment/src/infrastructure/persistence/online-payment-start-store.ts",
+    },
+    {
+      id: "online-payment-start.write.dining_table_online_payment_start_failure",
+      operation: "write",
+      readPattern: null,
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "dining_table_online_payment_start_failure" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source: "packages/rms/payment/src/infrastructure/persistence/online-payment-start-store.ts",
+    },
+    {
+      id: "online-payment-start.read.dining_table_online_payment",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "dining_table_online_payment" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source: "packages/rms/payment/src/infrastructure/persistence/online-payment-start-store.ts",
+    },
+    {
+      id: "online-payment-start.read.payment_attempt",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "payment_attempt" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source: "packages/rms/payment/src/infrastructure/persistence/online-payment-start-store.ts",
+    },
+    {
+      id: "online-payment-start.read.payment_provider_observation",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "payment_provider_observation" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source: "packages/rms/payment/src/infrastructure/persistence/online-payment-start-store.ts",
+    },
     {
       id: "dining-table-settlement.read.dining_table_split_plan",
       operation: "read",

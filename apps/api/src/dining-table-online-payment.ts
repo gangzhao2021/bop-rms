@@ -7,6 +7,8 @@ import {
   createPostgresDiningTableSettlementStore,
   createRetrieveIntentRequest,
   diningTablePartsPaidBy,
+  recordDiningTableOnlinePaymentStartFailure,
+  type OnlinePaymentStartFailureCode,
   type DiningTableOnlinePaymentRecord,
   type DiningTableOnlineRefundRecord,
   type PaymentProviderAdapter,
@@ -62,6 +64,15 @@ export class DiningTableOnlinePaymentError extends Error {
     this.name = "DiningTableOnlinePaymentError";
   }
 }
+const startFailureCodes: ReadonlySet<string> = new Set([
+  "AuthenticationRequired",
+  "InvalidRequest",
+  "Conflict",
+  "RateLimited",
+  "Unavailable",
+  "Unknown",
+  "NoAnswer",
+]);
 const fail = (code: DiningTableOnlinePaymentErrorCode): never => {
   throw new DiningTableOnlinePaymentError(code);
 };
@@ -850,18 +861,43 @@ export function createDiningTableOnlinePayments(options: DiningTableOnlinePaymen
       const onlinePaymentReference = attemptReference(command.operationReference);
       const attempt = { onlinePaymentReference, operationReference: command.operationReference };
       const totalMinor = plan.plan.roundsMinor + plan.plan.tipMinor;
-      const created = await options.provider.createIntent(
-        createCreateIntentRequest({
-          operation: "CreateIntent",
-          purpose: "CreatePaymentIntent",
-          context: context(attempt),
-          idempotencyKey: "dining-table-online:" + onlinePaymentReference,
-          paymentMethod: "OnlineCard",
-          captureMode: "Automatic",
-          amount: { amountMinor: totalMinor, currencyCode: "CAD" },
-        } as never),
-      );
-      if (created.kind !== "Snapshot") return fail("TABLE_ONLINE_PAYMENT_UNAVAILABLE");
+      // DEC-PAYMENT-START-FAILURE-ALERT (gap G14): a start the provider did not create is recorded
+      // (when, and its normalized answer), so the Store's alert board can tell staff when guests'
+      // phone payments keep failing. Nothing was charged; recording it never changes the answer.
+      const startFailed = (code: string) =>
+        options.transactions
+          .run((tx) =>
+            recordDiningTableOnlinePaymentStartFailure(tx, options.scope, {
+              startFailureReference: options.nextReference(),
+              failureCode: startFailureCodes.has(code)
+                ? (code as OnlinePaymentStartFailureCode)
+                : "Unknown",
+              occurredAt: milliseconds(options.now()),
+            }),
+          )
+          .catch(() => undefined);
+      let created: PaymentProviderOutcome;
+      try {
+        created = await options.provider.createIntent(
+          createCreateIntentRequest({
+            operation: "CreateIntent",
+            purpose: "CreatePaymentIntent",
+            context: context(attempt),
+            idempotencyKey: "dining-table-online:" + onlinePaymentReference,
+            paymentMethod: "OnlineCard",
+            captureMode: "Automatic",
+            amount: { amountMinor: totalMinor, currencyCode: "CAD" },
+          } as never),
+        );
+      } catch (error) {
+        await startFailed("NoAnswer");
+        throw error;
+      }
+      if (created.kind !== "Snapshot") {
+        // A card the bank declined is the guest's, not the Store's.
+        if (created.code !== "Declined") await startFailed(created.code);
+        return fail("TABLE_ONLINE_PAYMENT_UNAVAILABLE");
+      }
       try {
         await options.transactions.run(async (tx) => {
           // The bill may have changed while the Provider answered: what is owed must still be it
