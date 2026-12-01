@@ -360,6 +360,49 @@ it("WP-2423 M14: a cashier's context says they request but do not send; an older
   await expect(client.context(id(6), csrf)).resolves.toMatchObject({ canSend: true });
   await expect(client.context(id(6), csrf)).rejects.toThrow();
 });
+it("b75: reads a cancelled round's refund staff still make, on the machine or from the drawer", async () => {
+  const card = {
+    ...context,
+    paymentMethod: "CardMachine",
+    capturedAmountMinor: "890",
+    pendingRefundMinor: "890",
+  };
+  const cash = {
+    ...card,
+    paidInCash: true,
+    cashLeftMinor: "775",
+    cashGivenBackMinor: "0",
+    cashRoundingMinor: "-2",
+    capturedAmountMinor: "777",
+    pendingRefundMinor: "777",
+  };
+  const read = (value: unknown) =>
+    createOrdinaryRefundClient(vi.fn<typeof fetch>().mockResolvedValue(response(value))).context(
+      id(6),
+      csrf,
+    );
+  await expect(read({ ...card, staffRefundOwedMinor: "890" })).resolves.toMatchObject({
+    staffRefundOwedMinor: "890",
+  });
+  // The drawer gives back the $7.75 it took for a $7.77 round.
+  await expect(read({ ...cash, staffRefundOwedMinor: "775" })).resolves.toMatchObject({
+    staffRefundOwedMinor: "775",
+  });
+  // None owed, or an older server: absent.
+  expect(await read({ ...card, staffRefundOwedMinor: null })).not.toHaveProperty(
+    "staffRefundOwedMinor",
+  );
+  expect(await read(card)).not.toHaveProperty("staffRefundOwedMinor");
+  for (const wrong of [
+    { ...context, staffRefundOwedMinor: "1130" },
+    { ...card, staffRefundOwedMinor: "891" },
+    { ...card, pendingRefundMinor: "0", staffRefundOwedMinor: "890" },
+    { ...cash, staffRefundOwedMinor: "777" },
+    { ...card, staffRefundOwedMinor: "0" },
+    { ...card, staffRefundOwedMinor: 890 },
+  ])
+    await expect(read(wrong)).rejects.toThrow();
+});
 it("payment context preserves separate capture, confirmed and pending amounts", async () => {
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response(context));
   await expect(createOrdinaryRefundClient(fetcher).context(id(6), csrf)).resolves.toEqual(context);

@@ -129,8 +129,8 @@ it("b69: refunded in full after rounding down, the cash paid and given back are 
     ["Before cash rounding", "$3.67"],
     ["Cash rounding", "−$0.02"],
     ["Paid in cash", "$3.65"],
-    ["Refunded", "$3.67"],
-    ["Cash given back from the drawer", "$3.65"],
+    // b75: what the drawer gave back, as Paid in cash is what it took.
+    ["Refunded", "$3.65"],
     ["Being refunded", "$0.00"],
   ]);
 });

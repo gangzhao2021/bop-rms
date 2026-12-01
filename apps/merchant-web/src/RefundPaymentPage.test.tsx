@@ -17,6 +17,8 @@ import {
   paymentLoadFailure,
   paymentRefundStateLabel,
   paymentStateLabel,
+  paymentSummaryLines,
+  paymentWaitingText,
   refundEverythingQuantities,
   cardMachineReviewText,
   cashDrawerGivesBackMinor,
@@ -653,9 +655,10 @@ it("tells a cashier that a manager or the owner makes and records the machine or
   );
 });
 
-it("b13: a cash payment says both the refund and the cash given back, with one Refresh for the page", () => {
+it("b13/b75: a cash payment says the cash given back as refunded, with one Refresh for the page", () => {
   // v15 b12 live: after $5.10 left the drawer for a $5.09 refund, the page read "Refunded $5.09"
-  // only, and the refund page had three Refresh links.
+  // only, and the refund page had three Refresh links. b75 (v15 b74 live): Refunded is what the
+  // drawer gave back, as Paid in cash is what it took; the $5.09 is said on the request.
   const html = renderToStaticMarkup(
     <PaymentFinancialSummary
       initial={{
@@ -673,8 +676,9 @@ it("b13: a cash payment says both the refund and the cash given back, with one R
       onRefresh={vi.fn()}
     />,
   );
-  expect(html).toContain("<dt>Refunded</dt><dd>$5.09</dd>");
-  expect(html).toContain("<dt>Cash given back from the drawer</dt><dd>$5.10</dd>");
+  expect(html).toContain("<dt>Refunded</dt><dd>$5.10</dd>");
+  expect(html).not.toContain("<dt>Refunded</dt><dd>$5.09</dd>");
+  expect(html).not.toContain("Cash given back from the drawer");
   expect(html.match(/>Refresh</gu)).toHaveLength(1);
   expect(html).toContain('aria-label="Refresh the payment and its refunds"');
   // A card payment has no cash line.
@@ -697,7 +701,7 @@ it("b13: a cash payment says both the refund and the cash given back, with one R
         onContext={vi.fn()}
       />,
     ),
-  ).toContain("从钱箱退还的现金");
+  ).toContain("<dt>已退款</dt><dd>$5.10</dd>");
 });
 
 it("b13: a take-back of nothing is told as an amount to enter, never as a permission refusal", () => {
@@ -708,4 +712,105 @@ it("b13: a take-back of nothing is told as an amount to enter, never as a permis
     reread: false,
   });
   expect(answer.message).not.toMatch(/manager|owner|permission/iu);
+});
+
+it("b75: a cancelled round's refund waits for staff on the machine or the drawer, at what it moves", () => {
+  // v15 b74 live (orders-read-mixed-refunds, DEMO Store 2 order 13): the guests left and staff
+  // cancelled a card-machine round ($8.90) and a cash round ($7.77 taken as $7.75). The cash page
+  // read "Being refunded $7.77 / A refund of $7.77 is being made" (the drawer gives back $7.75),
+  // later "Refunded $7.77"; the card page said "A refund of $8.90 is being made" while it waited
+  // for staff to refund it on the machine. Shapes as the batch 75 acceptance reads them.
+  const card = {
+    ...context,
+    capturedAmountMinor: "890",
+    confirmedRefundMinor: "0",
+    pendingRefundMinor: "890",
+    staffRefundOwedMinor: "890",
+  };
+  const cash = {
+    ...context,
+    paidInCash: true,
+    cashLeftMinor: "775",
+    cashGivenBackMinor: "0",
+    cashRoundingMinor: "-2",
+    capturedAmountMinor: "777",
+    confirmedRefundMinor: "0",
+    pendingRefundMinor: "777",
+    staffRefundOwedMinor: "775",
+  };
+  expect(paymentSummaryLines(card)).toEqual([
+    ["State", "Paid, to refund on the card machine"],
+    ["Paid", "$8.90"],
+    ["Refunded", "$0.00"],
+    ["To refund on the card machine", "$8.90"],
+  ]);
+  expect(paymentWaitingText(card)).toBe(
+    "Waiting for staff to refund $8.90 on the card machine and record it on the order.",
+  );
+  expect(paymentSummaryLines(cash)).toEqual([
+    ["State", "Paid, to give back in cash"],
+    ["Before cash rounding", "$7.77"],
+    ["Cash rounding", "−$0.02"],
+    ["Paid in cash", "$7.75"],
+    ["Refunded", "$0.00"],
+    ["To give back in cash", "$7.75"],
+  ]);
+  expect(paymentWaitingText(cash)).toBe(
+    "Waiting for staff to give back $7.75 in cash from the drawer and record it on the order.",
+  );
+  // It is recorded on the order, not approved: the order is offered, never Approvals.
+  for (const waiting of [card, { ...cash, canRequest: false }]) {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>{requestBlockedMessage(waiting)}</MemoryRouter>,
+    );
+    expect(html).toMatch(
+      new RegExp('href="/operations/orders/' + id(3) + '"[^>]*>Open order</a>', "u"),
+    );
+    expect(html).not.toMatch(/Approvals|is being made/u);
+  }
+  // After the $7.75 was given back: refunded what the drawer gave back, nothing waiting.
+  const given = {
+    ...context,
+    paidInCash: true,
+    cashLeftMinor: "0",
+    cashGivenBackMinor: "775",
+    cashRoundingMinor: "-2",
+    capturedAmountMinor: "777",
+    confirmedRefundMinor: "777",
+    pendingRefundMinor: "0",
+  };
+
+  expect(paymentSummaryLines(given)).toEqual([
+    ["State", "Refunded"],
+    ["Before cash rounding", "$7.77"],
+    ["Cash rounding", "−$0.02"],
+    ["Paid in cash", "$7.75"],
+    ["Refunded", "$7.75"],
+    ["Being refunded", "$0.00"],
+  ]);
+  expect(paymentWaitingText(given)).toBeNull();
+  // Partly refunded before the cancellation: the rest waits for staff.
+  expect(
+    paymentStateLabel({
+      ...card,
+      confirmedRefundMinor: "300",
+      pendingRefundMinor: "590",
+      staffRefundOwedMinor: "590",
+    }),
+  ).toBe("Partly refunded, rest to refund on the card machine");
+  expect(
+    paymentStateLabel({
+      ...cash,
+      cashGivenBackMinor: "300",
+      confirmedRefundMinor: "300",
+      pendingRefundMinor: "477",
+      staffRefundOwedMinor: "475",
+    }),
+  ).toBe("Partly refunded, rest to give back in cash");
+  setLanguageForTest("zh-Hans");
+  expect(paymentSummaryLines(cash).slice(-1)).toEqual([["待退还现金", "$7.75"]]);
+  expect(paymentStateLabel(cash)).toBe("已付款，待退还现金");
+  expect(paymentWaitingText(cash)).toBe("等待员工从钱箱退还现金 $7.75，并在订单上记录。");
+  expect(paymentStateLabel(card)).toBe("已付款，待在刷卡机上退款");
+  expect(paymentWaitingText(card)).toBe("等待员工在刷卡机上退款 $8.90，并在订单上记录。");
 });

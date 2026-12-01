@@ -65,21 +65,42 @@ function refundableMinor(context: Context): bigint {
     BigInt(context.pendingRefundMinor)
   );
 }
+/**
+ * What this payment waits for while nothing more can be refunded on it, or null. b75 (v15 b74
+ * live): a cancelled round's refund is made by staff on the card machine or from the drawer, at
+ * what that moves, never "being made" by itself.
+ */
+export function paymentWaitingText(context: Context): string | null {
+  if (refundableMinor(context) > 0n) return null;
+  const owed = context.staffRefundOwedMinor ?? null;
+  if (owed !== null)
+    return context.paidInCash
+      ? t(
+          "Waiting for staff to give back {amount} in cash from the drawer and record it on the order.",
+          { amount: amount(owed) },
+        )
+      : t("Waiting for staff to refund {amount} on the card machine and record it on the order.", {
+          amount: amount(owed),
+        });
+  const pending = BigInt(context.pendingRefundMinor ?? "0");
+  if (pending <= 0n) return null;
+  return t("A refund of {amount} is being made; nothing more can be refunded until it finishes.", {
+    amount: amount(String(pending)),
+  });
+}
 /** WP-2423 Q5: why no new refund request can be recorded on this payment, or null. */
 export function requestBlockedMessage(context: Context): ReactNode {
   if (refundableMinor(context) <= 0n) {
-    const pending = BigInt(context.pendingRefundMinor ?? "0");
     return (
       <p>
-        {pending > 0n
-          ? t(
-              "A refund of {amount} is being made; nothing more can be refunded until it finishes.",
-              {
-                amount: amount(String(pending)),
-              },
-            )
-          : t("Nothing is left to refund on this payment.")}
-        {context.canRequest ? null : (
+        {paymentWaitingText(context) ?? t("Nothing is left to refund on this payment.")}
+        {context.staffRefundOwedMinor !== undefined ? (
+          // b75: it is recorded on the order (Orders or Tables), not approved.
+          <>
+            {" "}
+            <Link to={"/operations/orders/" + context.orderReference}>{t("Open order")}</Link>
+          </>
+        ) : context.canRequest ? null : (
           <>
             {" "}
             <Link to="/app/approvals">{t("Open Approvals")}</Link>
@@ -115,6 +136,16 @@ export function paymentStateLabel(context: Context): string {
     confirmed = BigInt(context.confirmedRefundMinor ?? "0"),
     pending = BigInt(context.pendingRefundMinor ?? "0");
   if (confirmed >= captured && captured > 0n) return t("Refunded");
+  // b75: a cancelled round's refund waits for staff, on the machine or from the drawer.
+  if (context.staffRefundOwedMinor !== undefined) {
+    if (context.paidInCash)
+      return confirmed > 0n
+        ? t("Partly refunded, rest to give back in cash")
+        : t("Paid, to give back in cash");
+    return confirmed > 0n
+      ? t("Partly refunded, rest to refund on the card machine")
+      : t("Paid, to refund on the card machine");
+  }
   if (confirmed > 0n)
     return pending > 0n ? t("Partly refunded, refund pending") : t("Partly refunded");
   if (pending > 0n) return t("Paid, refund pending");
@@ -1935,6 +1966,44 @@ export function paymentCashRoundingMinor(context: Context | null): bigint {
 /** A signed amount ("+$0.02", "−$0.02"), as Orders says its cash rounding. */
 const signedAmount = (value: bigint) =>
   (value < 0n ? "−" : "+") + amount(String(value < 0n ? -value : value));
+/**
+ * The payment summary's lines, in order: its words and its amount. b69: a counter cash payment
+ * rounded to 5 cents says what the drawer took, its rounding said, so the figures add up as on
+ * Orders and in the day's cash count.
+ */
+export function paymentSummaryLines(context: Context): readonly (readonly [string, string])[] {
+  const cashRounding = paymentCashRoundingMinor(context);
+  const lines: [string, string][] = [[t("State"), paymentStateLabel(context)]];
+  if (cashRounding !== 0n)
+    lines.push(
+      [t("Before cash rounding"), amount(context.capturedAmountMinor)],
+      [t("Cash rounding"), signedAmount(cashRounding)],
+      [
+        t("Paid in cash"),
+        amount(String(BigInt(context.capturedAmountMinor ?? "0") + cashRounding)),
+      ],
+    );
+  else lines.push([t("Paid"), amount(context.capturedAmountMinor)]);
+  // b75 (v15 b74 live): as Paid in cash says what the drawer took (b69), Refunded says what it
+  // gave back (whole nickels), never the Order's amount ($7.75 given back, not $7.77); an older
+  // server without it: the refunds as recorded.
+  lines.push([
+    t("Refunded"),
+    amount(
+      context.paidInCash && context.cashGivenBackMinor !== null
+        ? context.cashGivenBackMinor
+        : context.confirmedRefundMinor,
+    ),
+  ]);
+  // b75: a cancelled round's refund staff still make, said as how and what it moves.
+  if (context.staffRefundOwedMinor !== undefined)
+    lines.push([
+      context.paidInCash ? t("To give back in cash") : t("To refund on the card machine"),
+      amount(context.staffRefundOwedMinor),
+    ]);
+  else lines.push([t("Being refunded"), amount(context.pendingRefundMinor)]);
+  return lines;
+}
 export function PaymentFinancialSummary({
   initial,
   csrf,
@@ -1977,7 +2046,6 @@ export function PaymentFinancialSummary({
     return () => controller.abort();
     // onContext is the page's state setter (stable); a new initial value never rereads.
   }, [initial.paymentIntentReference, csrf, revision, refresh]);
-  const cashRounding = paymentCashRoundingMinor(context);
   return (
     <>
       {context ? (
@@ -1991,52 +2059,12 @@ export function PaymentFinancialSummary({
             {t("Payment summary")}
           </h2>
           <dl>
-            <div>
-              <dt>{t("State")}</dt>
-              <dd>{paymentStateLabel(context)}</dd>
-            </div>
-            {/* b69: a counter cash payment rounded to 5 cents says what the drawer took, its
-                rounding said, so the figures add up as on Orders and in the day's cash count. */}
-            {cashRounding !== 0n ? (
-              <>
-                <div>
-                  <dt>{t("Before cash rounding")}</dt>
-                  <dd>{amount(context.capturedAmountMinor)}</dd>
-                </div>
-                <div>
-                  <dt>{t("Cash rounding")}</dt>
-                  <dd>{signedAmount(cashRounding)}</dd>
-                </div>
-                <div>
-                  <dt>{t("Paid in cash")}</dt>
-                  <dd>
-                    {amount(String(BigInt(context.capturedAmountMinor ?? "0") + cashRounding))}
-                  </dd>
-                </div>
-              </>
-            ) : (
-              <div>
-                <dt>{t("Paid")}</dt>
-                <dd>{amount(context.capturedAmountMinor)}</dd>
+            {paymentSummaryLines(context).map(([term, value]) => (
+              <div key={term}>
+                <dt>{term}</dt>
+                <dd>{value}</dd>
               </div>
-            )}
-            <div>
-              <dt>{t("Refunded")}</dt>
-              <dd>{amount(context.confirmedRefundMinor)}</dd>
-            </div>
-            {/* b13: a cash refund leaves the drawer in whole nickels, so both figures are said. */}
-            {context.paidInCash &&
-            context.cashGivenBackMinor !== null &&
-            context.cashGivenBackMinor !== "0" ? (
-              <div>
-                <dt>{t("Cash given back from the drawer")}</dt>
-                <dd>{amount(context.cashGivenBackMinor)}</dd>
-              </div>
-            ) : null}
-            <div>
-              <dt>{t("Being refunded")}</dt>
-              <dd>{amount(context.pendingRefundMinor)}</dd>
-            </div>
+            ))}
           </dl>
           {context.paymentMethod === "CardMachine" ? (
             <p className="refund-summary__note">

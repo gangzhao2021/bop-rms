@@ -6,8 +6,8 @@ import { headers, id, inLanguage, quietFrame, sizes } from "./merchant-shell-fix
  * shapes v15 sends): on Payments a counter order of $29.38 paid in cash, the drawer taking $29.40,
  * read "Paid $29.38" with no rounding, while Orders (b68) and the day's cash count read $29.40.
  * Now it reads Before cash rounding $29.38, Cash rounding +$0.02, Paid in cash $29.40 on one row,
- * and TM2 order 8 ($3.67 taken as $3.65, all given back) reads Paid in cash $3.65 beside Cash
- * given back from the drawer $3.65, in English and Chinese at 390, 1024 and 1440.
+ * and TM2 order 8 ($3.67 taken as $3.65, all given back) reads Paid in cash $3.65 and (b75)
+ * Refunded $3.65, what the drawer gave back, in English and Chinese at 390, 1024 and 1440.
  */
 const intent = id(691),
   attempt = id(692),
@@ -153,8 +153,7 @@ for (const refunded of [false, true])
                   ["现金取整前", "$3.67"],
                   ["现金取整", "−$0.02"],
                   ["现金付款", "$3.65"],
-                  ["已退款", "$3.67"],
-                  ["从钱箱退还的现金", "$3.65"],
+                  ["已退款", "$3.65"],
                   ["退款中", "$0.00"],
                 ]
               : [
@@ -162,8 +161,7 @@ for (const refunded of [false, true])
                   ["Before cash rounding", "$3.67"],
                   ["Cash rounding", "−$0.02"],
                   ["Paid in cash", "$3.65"],
-                  ["Refunded", "$3.67"],
-                  ["Cash given back from the drawer", "$3.65"],
+                  ["Refunded", "$3.65"],
                   ["Being refunded", "$0.00"],
                 ]
             : zh

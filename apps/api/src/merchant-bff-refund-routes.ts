@@ -446,6 +446,10 @@ export function installMerchantRefundRoutes(
           capturedAmountMinor: result.capturedAmountMinor,
           confirmedRefundMinor: result.confirmedRefundMinor,
           pendingRefundMinor: result.pendingRefundMinor,
+          // b75: a cancelled round's refund staff still make on the machine or from the drawer.
+          ...("staffRefundOwedMinor" in result && typeof result.staffRefundOwedMinor === "string"
+            ? { staffRefundOwedMinor: result.staffRefundOwedMinor }
+            : {}),
           canRequest: result.canRequest,
           // WP-2423 M13: why they may not record a request (the page names the way forward).
           requestBlocked: result.requestBlocked,

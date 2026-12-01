@@ -5540,6 +5540,15 @@ it("protects refund payment context and preserves unknown amounts", async () => 
   query.mockResolvedValueOnce({ ...data, paidInCash: true, cashRoundingMinor: "2" } as never);
   expect(((await (await send()).json()) as Record<string, unknown>).cashRoundingMinor).toBe("2");
   expect(Object.hasOwn((await (await send()).json()) as object, "cashRoundingMinor")).toBe(false);
+  // b75: a cancelled round's refund staff still make reaches the page; none owed is not sent.
+  query.mockResolvedValueOnce({ ...data, staffRefundOwedMinor: "775" } as never);
+  expect(((await (await send()).json()) as Record<string, unknown>).staffRefundOwedMinor).toBe(
+    "775",
+  );
+  query.mockResolvedValueOnce({ ...data, staffRefundOwedMinor: null } as never);
+  expect(Object.hasOwn((await (await send()).json()) as object, "staffRefundOwedMinor")).toBe(
+    false,
+  );
   // b10: money taken back that could not be read is said so, not dropped.
   query.mockResolvedValueOnce({ ...data, recoveryUnreadable: true } as never);
   expect(((await (await send()).json()) as Record<string, unknown>).recoveryUnreadable).toBe(true);

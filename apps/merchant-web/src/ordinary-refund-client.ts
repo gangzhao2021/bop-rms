@@ -492,6 +492,9 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
         // b69: what rounding a cash payment to 5 cents moved its amount by (absent from an older
         // server, and for a card payment: the page then says the amount paid alone).
         const withRounding = Object.hasOwn(reply, "cashRoundingMinor");
+        // b75: a cancelled round's refund staff still make on the card machine or from the drawer
+        // (absent from an older server, and when staff owe none).
+        const withStaffOwed = Object.hasOwn(reply, "staffRefundOwedMinor");
         // b10: an order paid only in cash: the cash the guest can still hand back (absent from an
         // older server: the page falls back to the confirmed refunds).
         const withCashTakeBack = Object.hasOwn(reply, "cashTakeBackLeftMinor");
@@ -517,6 +520,7 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
           ...(withCashLeft ? ["cashLeftMinor"] : []),
           ...(withCashGiven ? ["cashGivenBackMinor"] : []),
           ...(withRounding ? ["cashRoundingMinor"] : []),
+          ...(withStaffOwed ? ["staffRefundOwedMinor"] : []),
           ...(withCashTakeBack ? ["cashTakeBackLeftMinor"] : []),
           ...(withUnreadable ? ["recoveryUnreadable"] : []),
         ]);
@@ -572,6 +576,13 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
             BigInt(cashTakeBackLeftMinor) % 5n !== 0n)
         )
           return fail();
+        const staffRefundOwedMinor = withStaffOwed ? data.staffRefundOwedMinor : null;
+        if (
+          staffRefundOwedMinor !== null &&
+          (typeof staffRefundOwedMinor !== "string" ||
+            !/^[1-9][0-9]{0,17}$/u.test(staffRefundOwedMinor))
+        )
+          return fail();
         const recoveryUnreadable = withUnreadable ? data.recoveryUnreadable : false;
         if (typeof recoveryUnreadable !== "boolean") return fail();
         // WP-2423 M13: why they may not record a request (absent from an older server).
@@ -607,6 +618,17 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
           if (
             BigInt(capturedAmountMinor) <= 0n ||
             BigInt(confirmedRefundMinor) + BigInt(pendingRefundMinor) > BigInt(capturedAmountMinor)
+          )
+            return fail();
+          // b75: staff owe what is still pending: on the machine to the cent (never more), from
+          // the drawer in whole nickels.
+          if (
+            staffRefundOwedMinor !== null &&
+            (data.paymentMethod !== "CardMachine" ||
+              BigInt(pendingRefundMinor) <= 0n ||
+              (paidInCash
+                ? BigInt(staffRefundOwedMinor) % 5n !== 0n
+                : BigInt(staffRefundOwedMinor) > BigInt(pendingRefundMinor)))
           )
             return fail();
           // b69: the cash the drawer took is in whole nickels.
@@ -647,6 +669,14 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
           capturedAmountMinor,
           confirmedRefundMinor,
           pendingRefundMinor,
+          /**
+           * b75: a cancelled or unfulfillable round's refund staff still make on the card machine
+           * or give back from the drawer, at what it moves (cash in whole nickels); absent when
+           * staff owe none (or from an older server).
+           */
+          ...(staffRefundOwedMinor === null
+            ? {}
+            : { staffRefundOwedMinor: staffRefundOwedMinor as string }),
           /** WP-2423 Q5: only a Store Manager records refund requests. */
           canRequest: data.canRequest,
           /** WP-2423 M13: an Owner whose sole operator is off approves, and is told how to record. */

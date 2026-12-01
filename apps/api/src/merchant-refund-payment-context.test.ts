@@ -389,6 +389,54 @@ describe("a counter cash payment", () => {
       pendingRefundMinor: "1806",
       // $22.45 taken, $4.35 given back: the drawer still holds $18.10 of it.
       cashLeftMinor: "1810",
+      // b75: staff give back the $18.10 from the drawer (not the Order's $18.06).
+      staffRefundOwedMinor: "1810",
+    });
+  });
+  // b75 (v15 b74 live, DEMO Store 2 order 13): a $7.77 table round taken as $7.75 in cash and
+  // cancelled because the guests left read "Being refunded $7.77 / A refund of $7.77 is being
+  // made"; staff give back the $7.75 the drawer took, and nothing is owed once it is recorded.
+  it("b75: a cancelled cash round owes what the drawer took, and nothing once given back", async () => {
+    cash(card(777n, -2n), []);
+    d.ordinary.mockResolvedValue({ confirmedMinor: 0n, pendingMinor: 0n });
+    d.whole.mockResolvedValue({ reference: id(30) });
+    const f = setup();
+    expect(await f.operation(f.input)).toMatchObject({
+      paidInCash: true,
+      confirmedRefundMinor: "0",
+      pendingRefundMinor: "777",
+      cashGivenBackMinor: "0",
+      staffRefundOwedMinor: "775",
+    });
+    cash(card(777n, -2n), [refund("StaffCancellation", 775n)]);
+    expect(await setup().operation(f.input)).toMatchObject({
+      confirmedRefundMinor: "777",
+      pendingRefundMinor: "0",
+      cashGivenBackMinor: "775",
+      staffRefundOwedMinor: null,
+    });
+    // An ordinary request still to give back is not a cancellation staff owe.
+    cash(card(777n, -2n), []);
+    d.whole.mockResolvedValue(null);
+    d.ordinary.mockResolvedValue({ confirmedMinor: 0n, pendingMinor: 333n });
+    expect(await setup().operation(f.input)).toMatchObject({
+      pendingRefundMinor: "333",
+      staffRefundOwedMinor: null,
+    });
+  });
+  it("b75: a cancelled card-machine round owes its amount on the machine", async () => {
+    d.cards = () => ({
+      loadByIntent: async () => ({ ...card(890n, 0n), cash: undefined }),
+      loadByBatch: async () => null,
+      refunds: async () => [],
+    });
+    d.ordinary.mockResolvedValue({ confirmedMinor: 0n, pendingMinor: 0n });
+    d.whole.mockResolvedValue({ reference: id(30) });
+    const f = setup();
+    expect(await f.operation(f.input)).toMatchObject({
+      paidInCash: false,
+      pendingRefundMinor: "890",
+      staffRefundOwedMinor: "890",
     });
   });
 });

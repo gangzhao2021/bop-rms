@@ -10862,4 +10862,12 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "{table} 号桌：纸单付款已按账单 {amount} 记下。纸单实收 {slip}，差额已连同原因记下。",
   "Table {table}: {amount} cash received.": "{table} 号桌：已收现金 {amount}。",
   "Recorded as paid (the bill)": "按账单记为已付",
+  "Paid, to give back in cash": "已付款，待退还现金",
+  "Paid, to refund on the card machine": "已付款，待在刷卡机上退款",
+  "Partly refunded, rest to give back in cash": "部分退款，其余待退还现金",
+  "Partly refunded, rest to refund on the card machine": "部分退款，其余待在刷卡机上退款",
+  "Waiting for staff to give back {amount} in cash from the drawer and record it on the order.":
+    "等待员工从钱箱退还现金 {amount}，并在订单上记录。",
+  "Waiting for staff to refund {amount} on the card machine and record it on the order.":
+    "等待员工在刷卡机上退款 {amount}，并在订单上记录。",
 });

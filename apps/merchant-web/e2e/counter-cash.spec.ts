@@ -1468,10 +1468,9 @@ for (const done of [false, true])
       main.getByRole("button", { name: "Refresh the payment and its refunds" }),
     ).toBeVisible();
     if (done) {
-      await expect(main.locator(".refund-summary")).toContainText("Refunded$5.09");
-      await expect(main.locator(".refund-summary")).toContainText(
-        "Cash given back from the drawer$5.10",
-      );
+      // b75: Refunded is what the drawer gave back; the $5.09 is said on the request.
+      await expect(main.locator(".refund-summary")).toContainText("Refunded$5.10");
+      await expect(main.locator(".refund-summary")).not.toContainText("Refunded$5.09");
     } else
       await expect(main).toContainText(
         "Not given back yet. A manager or the owner gives back $5.10 in cash and records it.",

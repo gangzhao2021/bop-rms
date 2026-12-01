@@ -5,6 +5,7 @@ import { readClosedRecord, parseOpaqueUuidV7 } from "@bop/identity";
 import {
   cardMachineOrderRefundedMinor,
   cardMachinePaymentTakenMinor,
+  cardMachineRefundGivenBackMinor,
   createPostgresCardMachinePaymentStore,
   createPostgresOrdinaryRefundPositionSource,
   createPostgresPaymentIntentBindingSource,
@@ -285,9 +286,22 @@ export function createMerchantRefundPaymentContext(options: {
                 handedBackMinor: handedBack,
               });
         let pending = ordinary.pendingMinor;
+        // b75 (v15 b74 live): a cancelled or unfulfillable round's refund is made by staff, on the
+        // machine or from the drawer, never by itself: what they still owe, as the money moves
+        // (cash in whole nickels, what the drawer still holds of it), as recording it records.
+        let staffOwed: bigint | null = null;
         const whole = await cardMachineWholeRefundSource(businessTransaction, scope, card);
-        if (whole !== null && !refunds.some((refund) => refund.sourceReference === whole.reference))
+        if (
+          whole !== null &&
+          !refunds.some((refund) => refund.sourceReference === whole.reference)
+        ) {
           pending = captured - confirmed;
+          staffOwed = cardMachineRefundGivenBackMinor(
+            card,
+            cardMachinePaymentTakenMinor(card) - handedBack,
+            handedBack,
+          );
+        }
         if (confirmed + pending > captured) return deny();
         return Object.freeze({
           paymentIntentReference: card.paymentIntentReference,
@@ -318,6 +332,10 @@ export function createMerchantRefundPaymentContext(options: {
           capturedAmountMinor: captured.toString(),
           confirmedRefundMinor: confirmed.toString(),
           pendingRefundMinor: pending.toString(),
+          // b75: the refund staff still make on the machine or give back from the drawer for a
+          // cancelled or unfulfillable round, at what it moves (null: none owed by staff).
+          staffRefundOwedMinor:
+            staffOwed !== null && staffOwed > 0n && pending > 0n ? staffOwed.toString() : null,
           canRequest: viewer.canRequest,
           requestBlocked: viewer.requestBlocked,
           canSend: viewer.canSend,
