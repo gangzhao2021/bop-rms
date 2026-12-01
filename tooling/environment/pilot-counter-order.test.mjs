@@ -70,6 +70,8 @@ for (const [path, name] of [
     "createCustomerIntactReservationPaymentAction",
   ],
   ["../../apps/api/dist/merchant-counter-menu.js", "createMerchantCounterMenu"],
+  // Batch 70 (G5): the paper order handed-over mark the counter takes with the order.
+  ["../../apps/api/dist/merchant-paper-order-handover.js", "createMerchantPaperOrderHandover"],
   [
     "../../apps/api/dist/customer-cart-selection-inventory.js",
     "createCustomerCartSelectionInventory",

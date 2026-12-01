@@ -684,6 +684,8 @@ const queueView = {
   record: null,
   // WP-2423 M163: read on the order detail only.
   moneyTakenBack: [],
+  // Batch 70 (DEC-PAPER-SLIP-AMOUNT): no paper slip that took another amount.
+  paperSlipDifferences: [],
   paidOrderWatch,
   // DEC-CHECKOUT-SESSION-OUTAGE: online pickup is full this hour and turned guests away.
   pickupHour: { full: true, endsAt: at(45), turnedAway: 2 },
@@ -734,6 +736,7 @@ const detailView = {
   record: null,
   // WP-2423 M163: $2.00 given back in cash after a refund made by mistake.
   moneyTakenBack: [{ method: "Cash", amountMinor: "200", currencyCode: "CAD", recordedAt: at(26) }],
+  paperSlipDifferences: [],
   paidOrderWatch,
   // DEC-CHECKOUT-SESSION-OUTAGE: online pickup is full this hour and turned guests away.
   pickupHour: { full: true, endsAt: at(45), turnedAway: 2 },
@@ -797,6 +800,8 @@ const pickupDetailView = {
     paidOnlineByGuest: false,
   },
   moneyTakenBack: [],
+  // Batch 70 (DEC-PAPER-SLIP-AMOUNT): no paper slip that took another amount.
+  paperSlipDifferences: [],
   paidOrderWatch,
   // DEC-CHECKOUT-SESSION-OUTAGE: online pickup is full this hour and turned guests away.
   pickupHour: { full: true, endsAt: at(45), turnedAway: 2 },
@@ -1068,6 +1073,8 @@ const settlementView = {
     refunded: { count: 0, amountMinor: "0", currencyCode: "CAD" },
     // WP-2423 M163: nothing charged back on the machine.
     takenBack: { count: 0, amountMinor: "0", currencyCode: "CAD" },
+    // Batch 70: no paper slip that took another amount.
+    paperSlipDifference: { count: 0, amountMinor: "0", currencyCode: "CAD" },
   },
   // DEC-DINE-IN-PAY-LATER: tables paid in cash, and bills written off when guests left unpaid.
   cash: {
@@ -1078,6 +1085,7 @@ const settlementView = {
     // WP-2423 M163: $5.00 given back in cash after a refund made by mistake, in the net.
     takenBack: { count: 1, amountMinor: "500", currencyCode: "CAD" },
     netMinor: "1345",
+    paperSlipDifference: { count: 0, amountMinor: "0", currencyCode: "CAD" },
     recordedAfterOutageCount: 0,
   },
   unpaidWriteOffs: {
