@@ -883,11 +883,10 @@ export interface RoundPaymentPreview {
   /** Cash may be recorded for it here (a guest's round; staff rounds keep the card machine). */
   readonly cashAllowed: boolean;
   /**
-   * The guest's phone payment, settled with the card provider before staff charge anything:
-   * `None` never started; `Started` tried on the phone and ended there (declined, stopped with the
-   * card provider just now, or never reached a card form), so the phone can't take money for it;
-   * `Open` may still take money (the guest is confirming it, or the card provider can't answer):
-   * staff don't charge yet; `Paid` paid on the phone.
+   * The guest's phone payment as Payment has it now: `None` never started; `Started` tried on the
+   * phone and ended there (declined, stopped with the card provider, or never reached a card form),
+   * so the phone can't take money for it; `Open` may still take money (the guest has the card form
+   * or is confirming it): staff don't charge until it is stopped; `Paid` paid on the phone.
    */
   readonly phonePayment: "None" | "Started" | "Open" | "Paid";
 }
@@ -895,11 +894,15 @@ export interface RoundPaymentPreview {
 /**
  * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): what staff charge for an unpaid dine-in round
  * before they take it on the card machine or in cash, from the same owner records the record
- * checks (amount, payment window, the phone payment). Nothing of the round is written. When the
- * guest's phone payment may still take money, Payment first asks the card provider to end it
- * (`resolveOnlinePayment`, no transaction held: an attempt the guest never confirmed is cancelled
- * there), so staff learn before they charge the machine whether the phone payment went through,
- * ended, or can't be stopped yet. Same permission as recording it.
+ * checks (amount, payment window, the phone payment). Same permission as recording it.
+ *
+ * Batch 72 (v15 b70 live): opening "Take payment at the table" only reads. It never asks the card
+ * provider anything and never touches the guest's phone payment, so staff who open it and close
+ * it again leave the guest able to pay on their phone. Only when staff choose "Stop the phone
+ * payment" (`stopPhonePayment`, its own route) does Payment ask the card provider to end a phone
+ * payment that may still take money (`resolveOnlinePayment`, no transaction held: an attempt the
+ * guest never confirmed is cancelled there); the round is then read again, so staff learn before
+ * they charge the machine whether the phone payment ended, went through, or can't be stopped yet.
  */
 export function createMerchantRoundPaymentPreview(options: {
   persistence: PersistentMerchantBffOptions;
@@ -915,6 +918,8 @@ export function createMerchantRoundPaymentPreview(options: {
     sessionCookie: unknown;
     csrf: unknown;
     command: unknown;
+    /** Batch 72: staff chose to stop the guest's phone payment before taking it here. */
+    stopPhonePayment?: boolean;
   }): Promise<RoundPaymentPreview> => {
     const session = await options.authentication.authorize(input);
     let command: { orderReference: string; orderBatchReference: string };
@@ -928,7 +933,9 @@ export function createMerchantRoundPaymentPreview(options: {
       return fail("CARD_MACHINE_INPUT_INVALID");
     }
     const first = await readPreview(input, session, command);
+    // Batch 72: opening the form has no side effect on the guest's phone payment.
     if (
+      input.stopPhonePayment !== true ||
       first.preview.phonePayment !== "Open" ||
       first.openOperation === null ||
       options.resolveOnlinePayment === undefined

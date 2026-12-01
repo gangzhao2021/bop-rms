@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Route } from "@playwright/test";
 import { expectNoInternalText } from "./internal-text-guard";
 
 /**
@@ -90,12 +90,13 @@ for (const lang of ["en", "zh-Hans"] as const)
     await page.route("**/merchant/orders", (route) =>
       route.fulfill({ headers, json: { items: [order()], nextAfterOrderReference: null } }),
     );
-    await page.route("**/merchant/orders/round-payment/preview", (route) => {
+    // Batch 72 (v15 b70 live): opening the form only reads (the guest has the card form open on
+    // their phone); staff choose "Stop the phone payment". The first stop can't end it yet (the
+    // card provider isn't answering); "Check again" a minute later finds it stopped.
+    const roundPayment = (url: "preview" | "stop") => (route: Route) => {
       expect(route.request().headers()["x-bop-csrf"]).toBe("a".repeat(43));
-      posts.push({ url: "preview", body: route.request().postDataJSON() });
-      // Review (G13): the first read can't stop the guest's phone payment yet (the card provider
-      // isn't answering); "Check again" a minute later finds it ended.
-      const first = posts.filter((post) => post.url === "preview").length === 1;
+      posts.push({ url, body: route.request().postDataJSON() });
+      const stops = posts.filter((post) => post.url === "stop").length;
       return route.fulfill({
         headers,
         json: {
@@ -108,10 +109,12 @@ for (const lang of ["en", "zh-Hans"] as const)
           payBy: cancelsAt,
           enteredByStaff: false,
           cashAllowed: true,
-          phonePayment: first ? "Open" : "Started",
+          phonePayment: stops < 2 ? "Open" : "Started",
         },
       });
-    });
+    };
+    await page.route("**/merchant/orders/round-payment/preview", roundPayment("preview"));
+    await page.route("**/merchant/orders/round-payment/stop-phone-payment", roundPayment("stop"));
     await page.route("**/merchant/orders/card-machine-payment", (route) => {
       expect(route.request().headers()["x-bop-csrf"]).toBe("a".repeat(43));
       posts.push({ url: "record", body: route.request().postDataJSON() });
@@ -148,6 +151,40 @@ for (const lang of ["en", "zh-Hans"] as const)
     await page
       .getByRole("button", { name: zh ? "在桌边收款" : "Take payment at the table" })
       .click();
+    // Opening it changed nothing on the guest's phone: staff are told the guest has it open and
+    // stop it themselves only if they take the payment here. Cancel sends nothing more.
+    const onPhone = page.getByText(
+      zh
+        ? "顾客的手机上正开着这一轮的付款。如果顾客想直接付给你，请先停止手机付款，避免这一轮被付两次。"
+        : "The guest has this round's payment open on their phone. If they'd rather pay you here, stop the phone payment first so the round can't be paid twice.",
+      { exact: false },
+    );
+    await expect(onPhone).toBeVisible();
+    await expect(page.getByRole("button", { name: /\$28\.59/u })).toHaveCount(0);
+    await expect(page.getByText(zh ? "被拒" : "declined", { exact: false })).toHaveCount(0);
+    for (const width of [1440, 1024, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await expect(
+        page.getByRole("button", { name: zh ? "停止手机付款" : "Stop the phone payment" }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
+      await page.screenshot({
+        path: `test-results/orders-guest-round-phone-on-phone-${lang}-${width}.png`,
+        fullPage: true,
+      });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole("button", { name: zh ? "取消" : "Cancel", exact: true }).click();
+    expect(posts.map((post) => post.url)).toEqual(["preview"]);
+    await page
+      .getByRole("button", { name: zh ? "在桌边收款" : "Take payment at the table" })
+      .click();
+    await expect(onPhone).toBeVisible();
+    await page
+      .getByRole("button", { name: zh ? "停止手机付款" : "Stop the phone payment" })
+      .click();
     // Nothing to charge while the phone payment may still go through, and the way out if the
     // card service stays down.
     await expect(
@@ -181,8 +218,8 @@ for (const lang of ["en", "zh-Hans"] as const)
     await expect(
       page.getByText(
         zh
-          ? "顾客在手机上付款没有成功，现在不会再扣款。"
-          : "The guest tried to pay on their phone and it didn't go through, so it can't charge them now.",
+          ? "顾客的手机付款已停止，没有扣款。"
+          : "The guest's phone payment is stopped and nothing was charged on it.",
         { exact: false },
       ),
     ).toBeVisible();
@@ -217,6 +254,8 @@ for (const lang of ["en", "zh-Hans"] as const)
     expect(posts).toEqual([
       { url: "preview", body: { orderReference: id(1), orderBatchReference: id(2) } },
       { url: "preview", body: { orderReference: id(1), orderBatchReference: id(2) } },
+      { url: "stop", body: { orderReference: id(1), orderBatchReference: id(2) } },
+      { url: "stop", body: { orderReference: id(1), orderBatchReference: id(2) } },
       {
         url: "record",
         body: {

@@ -1151,6 +1151,31 @@ export function createCounterOrderClient(
         return null;
       throw paymentErrorOf(response.status, body);
     },
+    /**
+     * Batch 72 (DEC-UNPAID-ROUND-STAFF-PAYMENT): staff chose to stop the guest's open phone payment
+     * before taking the round here (opening the form never does). The round as it is afterwards.
+     */
+    async stopRoundPhonePayment(
+      orderReference: string,
+      orderBatchReference: string,
+      signal?: AbortSignal,
+    ): Promise<RoundPaymentDue | null> {
+      const response = await post(
+        "/merchant/orders/round-payment/stop-phone-payment",
+        { orderReference, orderBatchReference },
+        signal,
+      );
+      if (response.ok) return parseRoundPaymentDue(await response.json());
+      const body = await errorOf(response);
+      if (
+        response.status === 404 ||
+        body.error === "already_paid" ||
+        body.error === "order_not_payable" ||
+        body.error === "payment_window_closed"
+      )
+        return null;
+      throw paymentErrorOf(response.status, body);
+    },
     async recordPayment(command: {
       readonly operationReference: string;
       readonly orderReference: string;

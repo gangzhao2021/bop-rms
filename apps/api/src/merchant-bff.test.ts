@@ -9368,4 +9368,33 @@ it("WP-2423 batch 70: staff read what to charge for an unpaid table round, same-
       })
     ).status,
   ).toBe(503);
+  // Batch 72 (v15 b70 live): opening the form never stops the guest's phone payment; only staff's
+  // own "Stop the phone payment" asks for it, on its own route with the same checks.
+  roundPaymentPreview.mockClear();
+  const stop = (extra: Record<string, string> = {}) =>
+    request(root, "/merchant/orders/round-payment/stop-phone-payment", {
+      method: "POST",
+      body: '{"a":1}',
+      headers: { ...headers, ...extra },
+    });
+  for (const extra of [
+    { Origin: "https://foreign.invalid" },
+    { "Sec-Fetch-Site": "cross-site" },
+    { "X-BOP-CSRF": "" },
+  ])
+    expect((await stop(extra)).status).toBe(403);
+  expect(roundPaymentPreview).not.toHaveBeenCalled();
+  const stopped = await stop();
+  expect(stopped.status).toBe(200);
+  expect(await stopped.json()).toEqual(shown);
+  expect(roundPaymentPreview).toHaveBeenCalledWith({
+    sessionCookie,
+    csrf,
+    command: { a: 1 },
+    stopPhonePayment: true,
+  });
+  roundPaymentPreview.mockRejectedValueOnce(
+    new CardMachinePaymentCommandError("CARD_MACHINE_PERMISSION_DENIED"),
+  );
+  expect((await stop()).status).toBe(403);
 });

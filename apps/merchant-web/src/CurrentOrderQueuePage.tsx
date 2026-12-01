@@ -3800,8 +3800,10 @@ function OrderDetailBody({
               batch.staffRound === null &&
               batch.paymentDue.cancelsAt !== null &&
               (now === undefined || Date.parse(batch.paymentDue.cancelsAt) > now)
-              ? t(
-                  " Don't prepare it yet: the guest's card was declined on their phone. They can try another card, or take it below on the card machine or in cash. Unpaid, it is cancelled automatically and nobody is charged.",
+              ? // Batch 72 (v15 b70 live): never "declined" unless the card was; a phone payment
+                // that ended may also have been stopped (by staff, to take it here).
+                t(
+                  " Don't prepare it yet: the guest's phone payment didn't go through, and nothing was charged on it. Take it below on the card machine or in cash. Unpaid, it is cancelled automatically and nobody is charged.",
                 )
               : t(
                   " Don't prepare it; it will not be charged. If the guest still wants these items, they can order them again.",
@@ -6480,6 +6482,13 @@ export function CurrentOrderQueuePage({
                         amountDueMinor={null}
                         loadRoundDue={(signal) =>
                           createCounterOrderClient(csrf, fetcher ?? fetch).previewRoundPayment(
+                            order.orderReference,
+                            batch.orderBatchReference,
+                            signal,
+                          )
+                        }
+                        stopPhonePayment={(signal) =>
+                          createCounterOrderClient(csrf, fetcher ?? fetch).stopRoundPhonePayment(
                             order.orderReference,
                             batch.orderBatchReference,
                             signal,

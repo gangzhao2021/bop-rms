@@ -42,7 +42,10 @@ function server(preview: Record<string, unknown> | Record<string, unknown>[], an
   const fetcher = vi.fn<typeof fetch>(async (url, init) => {
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     bodies.push({ url: String(url), body });
-    if (String(url).endsWith("/merchant/orders/round-payment/preview"))
+    if (
+      String(url).endsWith("/merchant/orders/round-payment/preview") ||
+      String(url).endsWith("/merchant/orders/round-payment/stop-phone-payment")
+    )
       return json(previews.length > 1 ? previews.shift() : previews[0]);
     expect(String(url)).toBe("/merchant/orders/card-machine-payment");
     return answers.shift() ?? json({}, 503);
@@ -84,6 +87,9 @@ const action = (fetcher: typeof fetch, onRecorded = vi.fn()) => (
     amountDueMinor={null}
     loadRoundDue={(signal) =>
       createCounterOrderClient(csrf, fetcher).previewRoundPayment(order, batch, signal)
+    }
+    stopPhonePayment={(signal) =>
+      createCounterOrderClient(csrf, fetcher).stopRoundPhonePayment(order, batch, signal)
     }
     payBy={new Date(Date.now() + 20 * 60_000).toISOString()}
     recordedAfterOutage={false}
@@ -155,30 +161,71 @@ describe("taking a guest's unpaid round at the table", () => {
     expect(container.textContent).toContain("Give $1.55 change.");
   });
 
-  it("doesn't let staff charge while the phone payment may still go through, and says what to do", async () => {
+  // Batch 72 (v15 b70 live): opening the form stopped the guest's phone payment by itself; staff
+  // who then pressed Cancel left the guest unable to pay on the phone and Orders saying the card
+  // was declined. Opening now only reads; staff stop the phone payment themselves.
+  it("opening it leaves the guest's phone payment alone; staff stop it themselves before charging", async () => {
     const { fetcher, bodies } = server(
-      [due({ phonePayment: "Open" }), due({ phonePayment: "Started" })],
-      [paid()],
+      [due({ phonePayment: "Open" }), due({ phonePayment: "Open" })],
+      [],
     );
     const { container } = await mount(action(fetcher));
     button(container, "Take payment at the table").click();
     await settle();
     expect(container.textContent).toContain(
-      "The guest's phone payment for this round may still go through, so don't charge the card machine or take cash yet.",
+      "The guest has this round's payment open on their phone. If they'd rather pay you here, stop the phone payment first so the round can't be paid twice.",
     );
-    // The way out when the card service stays down: never a dead end.
-    expect(container.textContent).toContain(
-      "a manager cancels the round after checking with the guest, then you enter it for the table and charge it on the card machine",
-    );
+    expect(container.textContent).not.toContain("declined");
     expect(button(container, "Paid on card machine")).toBeUndefined();
     expect(radio(container, "Cash")).toBeUndefined();
-    // A minute later the card provider answered: the phone payment ended, so staff take it.
-    button(container, "Check again").click();
+    expect(button(container, "Stop the phone payment")).toBeTruthy();
+    // Staff close it again: nothing but the read was sent, so the guest can still pay on the phone.
+    button(container, "Cancel").click();
+    await settle();
+    expect(bodies.map((entry) => entry.url)).toEqual(["/merchant/orders/round-payment/preview"]);
+    button(container, "Take payment at the table").click();
     await settle();
     expect(bodies.map((entry) => entry.url)).toEqual([
       "/merchant/orders/round-payment/preview",
       "/merchant/orders/round-payment/preview",
     ]);
+    expect(button(container, "Stop the phone payment")).toBeTruthy();
+  });
+
+  it("stops the phone payment only when staff ask, and waits while it may still go through", async () => {
+    const { fetcher, bodies } = server(
+      [
+        due({ phonePayment: "Open" }),
+        due({ phonePayment: "Open" }),
+        due({ phonePayment: "Started" }),
+      ],
+      [paid()],
+    );
+    const { container } = await mount(action(fetcher));
+    button(container, "Take payment at the table").click();
+    await settle();
+    button(container, "Stop the phone payment").click();
+    await settle();
+    // The card provider couldn't stop it yet: still no charge, and the way out.
+    expect(container.textContent).toContain(
+      "The guest's phone payment for this round may still go through, so don't charge the card machine or take cash yet.",
+    );
+    expect(container.textContent).toContain(
+      "a manager cancels the round after checking with the guest, then you enter it for the table and charge it on the card machine",
+    );
+    expect(button(container, "Paid on card machine")).toBeUndefined();
+    expect(radio(container, "Cash")).toBeUndefined();
+    // A minute later: asked again, it is stopped, so staff take it.
+    button(container, "Check again").click();
+    await settle();
+    expect(bodies.map((entry) => entry.url)).toEqual([
+      "/merchant/orders/round-payment/preview",
+      "/merchant/orders/round-payment/stop-phone-payment",
+      "/merchant/orders/round-payment/stop-phone-payment",
+    ]);
+    expect(container.textContent).toContain(
+      "The guest's phone payment is stopped and nothing was charged on it. Take the payment here now; their phone can't pay this round any more.",
+    );
     button(container, "Paid on card machine · $8.45").click();
     await settle();
     expect(container.textContent).toContain("Paid and sent to the kitchen.");
@@ -192,8 +239,9 @@ describe("taking a guest's unpaid round at the table", () => {
     button(container, "Take payment at the table").click();
     await settle();
     expect(container.textContent).toContain(
-      "The guest tried to pay on their phone and it didn't go through, so it can't charge them now. Tell them you're taking it here; once it's recorded, their phone can't pay this round.",
+      "The guest's phone payment for this round didn't go through, and nothing was charged on it. Tell them you're taking it here; once it's recorded, their phone can't pay this round.",
     );
+    expect(container.textContent).not.toContain("declined");
     button(container, "Paid on card machine · $8.45").click();
     await settle();
     expect(container.textContent).toContain(

@@ -56,9 +56,20 @@ export function chargeFirstText(
 }
 
 /**
+ * WP-2423 batch 72 (DEC-UNPAID-ROUND-STAFF-PAYMENT, v15 b70 live): the guest has this round's
+ * payment open on their phone. Opening the form changed nothing there; staff stop it themselves,
+ * only when the guest would rather pay them, before charging anything.
+ */
+export function phoneOnPhoneText(): string {
+  return t(
+    "The guest has this round's payment open on their phone. If they'd rather pay you here, stop the phone payment first so the round can't be paid twice. Their phone then can't pay this round.",
+  );
+}
+
+/**
  * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT, review): the guest's phone payment could not be
- * stopped when the form opened (the guest is confirming it, or the card provider isn't answering),
- * so staff must not charge yet. What to do now, and the way out if the card service stays down.
+ * stopped (the guest is confirming it, or the card provider isn't answering), so staff must not
+ * charge yet. What to do now, and the way out if the card service stays down.
  */
 export function phoneOpenText(): string {
   return t(
@@ -96,6 +107,7 @@ export function StaffRoundPaymentAction({
   counterStyle = false,
   onOpenChange,
   loadRoundDue,
+  stopPhonePayment,
 }: {
   readonly csrf: string;
   readonly fetcher?: typeof fetch | undefined;
@@ -133,6 +145,12 @@ export function StaffRoundPaymentAction({
    * place of `loadAmountDue`.
    */
   readonly loadRoundDue?: ((signal: AbortSignal) => Promise<RoundPaymentDue | null>) | undefined;
+  /**
+   * Batch 72 (v15 b70 live): staff's own "Stop the phone payment" for a guest's round whose phone
+   * payment is open. Opening the form (`loadRoundDue`) never touches the guest's phone payment.
+   */
+  readonly stopPhonePayment?:
+    ((signal: AbortSignal) => Promise<RoundPaymentDue | null>) | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const openChange = useRef(onOpenChange);
@@ -154,9 +172,11 @@ export function StaffRoundPaymentAction({
   const [slipAmount, setSlipAmount] = useState("");
   const [slipReason, setSlipReason] = useState<PaperSlipDifferenceReason | null>(null);
   const [amount, setAmount] = useState(amountDueMinor);
-  const [reading, setReading] = useState<"Idle" | "Reading" | "Failed" | "NotDue" | "PhoneOpen">(
-    "Idle",
-  );
+  const [reading, setReading] = useState<
+    "Idle" | "Reading" | "Failed" | "NotDue" | "PhoneOpen" | "Stopping"
+  >("Idle");
+  // Batch 72: staff asked to stop the guest's phone payment (after that, "Check again" asks again).
+  const [stopAsked, setStopAsked] = useState(false);
   // Batch 70: what the server said about the round when the form opened (guest rounds).
   const [roundDue, setRoundDue] = useState<RoundPaymentDue | null>(null);
   const [busy, setBusy] = useState(false);
@@ -182,13 +202,14 @@ export function StaffRoundPaymentAction({
     paidAtInput.current?.select?.();
   }, [focusPaidAt]);
   const paperInstant = recordedAfterOutage ? paidAtInstant(paidAt, Date.now(), timeZone) : null;
-  const readAmount = () => {
+  const readAmount = (stop = false) => {
     if (loadRoundDue !== undefined) {
       read.current?.abort();
       const controller = new AbortController();
       read.current = controller;
-      setReading("Reading");
-      loadRoundDue(controller.signal)
+      setReading(stop ? "Stopping" : "Reading");
+      if (stop) setStopAsked(true);
+      (stop && stopPhonePayment !== undefined ? stopPhonePayment : loadRoundDue)(controller.signal)
         .then((due) => {
           if (controller.signal.aborted) return;
           // Paid on the phone meanwhile: nothing to charge here.
@@ -196,7 +217,7 @@ export function StaffRoundPaymentAction({
             setRoundDue(due);
             setReading("NotDue");
           } else if (due.phonePayment === "Open") {
-            // The phone payment may still go through: nothing is charged until it is settled.
+            // The phone payment may still go through: nothing is charged until it is stopped.
             setRoundDue(due);
             setAmount(null);
             setReading("PhoneOpen");
@@ -207,7 +228,7 @@ export function StaffRoundPaymentAction({
           }
         })
         .catch(() => {
-          if (!controller.signal.aborted) setReading("Failed");
+          if (!controller.signal.aborted) setReading(stop ? "PhoneOpen" : "Failed");
         });
       return;
     }
@@ -257,31 +278,41 @@ export function StaffRoundPaymentAction({
                 "The guest already paid for this round on their phone. Don't charge it. The order list will update.",
               )
             : reading === "PhoneOpen"
-              ? phoneOpenText()
-              : reading === "NotDue"
-                ? recordedAfterOutage
-                  ? // DEC-PAPER-ORDER-PAID-AT-SEND: a paper order is recorded or taken off, never charged.
-                    t(
-                      "This paper order's payment is no longer waiting to be recorded (already recorded, or it was entered again). The list will update.",
-                    )
-                  : subject === "order"
-                    ? t(
-                        "This order is no longer waiting for a card-machine payment (paid or released). The list will update.",
+              ? stopAsked || stopPhonePayment === undefined
+                ? phoneOpenText()
+                : phoneOnPhoneText()
+              : reading === "Stopping"
+                ? t("Stopping the phone payment…")
+                : reading === "NotDue"
+                  ? recordedAfterOutage
+                    ? // DEC-PAPER-ORDER-PAID-AT-SEND: a paper order is recorded or taken off, never charged.
+                      t(
+                        "This paper order's payment is no longer waiting to be recorded (already recorded, or it was entered again). The list will update.",
                       )
-                    : t(
-                        "This round is no longer waiting for a card-machine payment. The order list will update.",
-                      )
-                : reading === "Failed" ||
-                    (loadAmountDue === undefined && loadRoundDue === undefined)
-                  ? t("Couldn't read the amount to charge. Try again.")
-                  : t("Reading the amount to charge…")}
+                    : subject === "order"
+                      ? t(
+                          "This order is no longer waiting for a card-machine payment (paid or released). The list will update.",
+                        )
+                      : t(
+                          "This round is no longer waiting for a card-machine payment. The order list will update.",
+                        )
+                  : reading === "Failed" ||
+                      (loadAmountDue === undefined && loadRoundDue === undefined)
+                    ? t("Couldn't read the amount to charge. Try again.")
+                    : t("Reading the amount to charge…")}
         </p>
         <div className="card-actions">
-          {reading === "Failed" || reading === "PhoneOpen" ? (
+          {reading === "PhoneOpen" && !stopAsked && stopPhonePayment !== undefined ? (
+            // Batch 72: the one way staff end the guest's phone payment, chosen by them.
+            <button type="button" onClick={() => readAmount(true)}>
+              {t("Stop the phone payment")}
+            </button>
+          ) : reading === "Failed" || reading === "PhoneOpen" ? (
             <button
               type="button"
               className={counterStyle ? "counter-order__accent-text" : undefined}
-              onClick={readAmount}
+              // After staff asked to stop it, checking again asks the card provider again.
+              onClick={() => readAmount(reading === "PhoneOpen" && stopAsked)}
             >
               {reading === "PhoneOpen" ? t("Check again") : t("Try again")}
             </button>
@@ -290,6 +321,7 @@ export function StaffRoundPaymentAction({
             type="button"
             // Batch 64 (F42): at the counter, the panel's quiet ways out are accent text.
             className={counterStyle ? "counter-order__accent-text" : undefined}
+            disabled={reading === "Stopping"}
             onClick={() => {
               read.current?.abort();
               setReading("Idle");
@@ -471,10 +503,16 @@ export function StaffRoundPaymentAction({
         </p>
       ) : null}
       {roundDue?.phonePayment === "Started" ? (
+        // Batch 72 (v15 b70 live): true whether the phone payment was declined, never reached a
+        // card form, or was stopped by staff; never "the guest's card was declined" by itself.
         <p className="order-accept-by" data-tier="warning" role="note">
-          {t(
-            "The guest tried to pay on their phone and it didn't go through, so it can't charge them now. Tell them you're taking it here; once it's recorded, their phone can't pay this round.",
-          )}
+          {stopAsked
+            ? t(
+                "The guest's phone payment is stopped and nothing was charged on it. Take the payment here now; their phone can't pay this round any more.",
+              )
+            : t(
+                "The guest's phone payment for this round didn't go through, and nothing was charged on it. Tell them you're taking it here; once it's recorded, their phone can't pay this round.",
+              )}
         </p>
       ) : null}
       {/* Batch 63 (CK-03): the counter row already says the time, once. */}

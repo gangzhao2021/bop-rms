@@ -3748,14 +3748,19 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     " 尚未接单：顾客还没有为这一轮付款。请顾客在手机上完成付款（其桌台页面有付款按钮）。如果顾客想付给店员，能点单的店员可以在这张订单上用刷卡机或现金收款。",
   " If they won't pay, cancel it below.": " 如果顾客不付款，请在下方取消。",
   " If they won't pay, ask a manager to cancel it.": " 如果顾客不付款，请店长取消。",
-  " Don't prepare it yet: the guest's card was declined on their phone. They can try another card, or take it below on the card machine or in cash. Unpaid, it is cancelled automatically and nobody is charged.":
-    " 先不要制作：顾客手机上的卡被拒。顾客可以换一张卡，也可以在下方用刷卡机或现金收款。一直不付款的话会自动取消，不向任何人收费。",
+  " Don't prepare it yet: the guest's phone payment didn't go through, and nothing was charged on it. Take it below on the card machine or in cash. Unpaid, it is cancelled automatically and nobody is charged.":
+    " 先不要制作：顾客的手机付款没有成功，没有扣款。请在下方用刷卡机或现金收款。一直不付款的话会自动取消，不向任何人收费。",
   "Take payment at the table": "在桌边收款",
   "Take {amount} in cash (rounded to 5 cents), count it, then record it here. The kitchen starts this round once it is recorded.":
     "收现金 {amount}（按 5 分取整），点清后在这里记录。记录后厨房才开始做这一轮。",
   "Includes the {tip} tip the guest chose on their phone.": "含顾客在手机上选的小费 {tip}。",
-  "The guest tried to pay on their phone and it didn't go through, so it can't charge them now. Tell them you're taking it here; once it's recorded, their phone can't pay this round.":
-    "顾客在手机上付款没有成功，现在不会再扣款。请告诉顾客由你在这里收款；记录后，顾客的手机就不能再为这一轮付款。",
+  "The guest's phone payment for this round didn't go through, and nothing was charged on it. Tell them you're taking it here; once it's recorded, their phone can't pay this round.":
+    "顾客这一轮的手机付款没有成功，没有扣款。请告诉顾客由你在这里收款；记录后，顾客的手机就不能再为这一轮付款。",
+  // Batch 72 (v15 b70 live): opening Take payment never touches the guest's phone payment.
+  "The guest has this round's payment open on their phone. If they'd rather pay you here, stop the phone payment first so the round can't be paid twice. Their phone then can't pay this round.":
+    "顾客的手机上正开着这一轮的付款。如果顾客想直接付给你，请先停止手机付款，避免这一轮被付两次。停止后，顾客的手机就不能再付这一轮。",
+  "The guest's phone payment is stopped and nothing was charged on it. Take the payment here now; their phone can't pay this round any more.":
+    "顾客的手机付款已停止，没有扣款。现在请在这里收款；顾客的手机已不能再付这一轮。",
   "The guest's phone payment for this round may still go through, so don't charge the card machine or take cash yet. Ask the guest to check their phone, then check again in a minute. If the card service stays down until the round's time to pay ends, a manager cancels the round after checking with the guest, then you enter it for the table and charge it on the card machine; a phone charge that still arrives is refunded automatically.":
     "顾客这一轮的手机付款可能还会成功，所以先不要刷卡，也不要收现金。请顾客看一下手机，一分钟后再查一次。如果到这一轮的付款时间结束时刷卡服务仍然不通，请店长先和顾客确认后取消这一轮，再由你为桌台点单并用刷卡机收款；之后如果手机扣款仍然到账，会自动退款。",
   "The guest already paid for this round on their phone. Don't charge it. The order list will update.":

@@ -1475,10 +1475,12 @@ it("WP-2423: warns staff before an unpaid dine-in round is cancelled and says so
   expect(failed).toMatch(
     /<p class="order-workbench-closed" role="note"><span class="order-accept-by" data-tier="urgent">Payment failed · will be cancelled automatically at 20:30<\/span>/u,
   );
-  // Batch 70 (gap G13): staff who take payments are told they can still take it here.
+  // Batch 70 (gap G13): staff who take payments are told they can still take it here. Batch 72
+  // (v15 b70 live): never "the card was declined" — the phone payment may have been stopped.
   expect(failed).toContain(
-    "Don&#x27;t prepare it yet: the guest&#x27;s card was declined on their phone. They can try another card, or take it below on the card machine or in cash.",
+    "Don&#x27;t prepare it yet: the guest&#x27;s phone payment didn&#x27;t go through, and nothing was charged on it. Take it below on the card machine or in cash.",
   );
+  expect(failed).not.toContain("declined");
   expect(failed).not.toContain("Acceptance: Not accepted");
   // Plain words, never internal codes.
   // Owner 2026-10-26: the type and channel are said once (row and panel header), not repeated.
