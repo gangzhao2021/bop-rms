@@ -2485,7 +2485,8 @@ it("WP-2423: a list row reads its refund position with the list, so it agrees wi
     />,
   );
   expect(opened).toContain("Paid online $11.30 · refund sent, waiting on the bank");
-  // A position needs an online payment and never exceeds it.
+  // A position needs an online payment, and no tender of it gives back more than it took (batch
+  // 74: a position covers every tender, so it is never held to the online payment alone).
   expect(() =>
     parse(
       order({
@@ -2499,6 +2500,11 @@ it("WP-2423: a list row reads its refund position with the list, so it agrees wi
       }),
     ),
   ).toThrow();
+  const tender = (takenMinor: string, refundedMinor: string, refundPendingMinor = "0") => ({
+    takenMinor,
+    refundedMinor,
+    refundPendingMinor,
+  });
   expect(() =>
     parse(
       order({
@@ -2507,10 +2513,33 @@ it("WP-2423: a list row reads its refund position with the list, so it agrees wi
           refundPendingMinor: "131",
           refundNotSentMinor: "0",
           refundOnMachineMinor: "0",
+          tenders: {
+            online: tender("1130", "1000", "131"),
+            cardMachine: tender("0", "0"),
+            cash: tender("0", "0"),
+          },
         },
       }),
     ),
   ).toThrow();
+  // v15 b73 live: a table's refunds on the card machine and in cash beside its online payment.
+  expect(
+    parse(
+      order({
+        paymentPosition: {
+          refundedMinor: "1905",
+          refundPendingMinor: "0",
+          refundNotSentMinor: "0",
+          refundOnMachineMinor: "0",
+          tenders: {
+            online: tender("1130", "1130"),
+            cardMachine: tender("890", "0"),
+            cash: tender("775", "775"),
+          },
+        },
+      }),
+    ).items[0]?.paymentPosition?.refundedMinor,
+  ).toBe("1905");
   expect(() =>
     parse(order({ paymentPosition: { refundedMinor: "1.5", refundPendingMinor: "0" } })),
   ).toThrow();

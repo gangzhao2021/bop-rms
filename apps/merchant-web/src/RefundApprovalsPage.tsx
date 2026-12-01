@@ -23,7 +23,7 @@ import {
 import { formatCad } from "./order-money.js";
 import { serviceOperationReference } from "./service-control-client.js";
 import { createOrdinaryRefundClient } from "./ordinary-refund-client.js";
-import { createCurrentOrderQueueClient } from "./current-order-queue-client.js";
+import { createCurrentOrderQueueClient, onlinePositionOf } from "./current-order-queue-client.js";
 import { FullSignInPrompt } from "./FullSignInPrompt.js";
 import {
   createRoleAdministrationPageClient,
@@ -107,7 +107,8 @@ function useOrderFacts(orderReference: string, fetcher?: typeof fetch): OrderFac
         // taken off yet (v15 2026-10-25 showed $0.00 refundable for the request itself).
         const refundedMinor =
           online !== null && detail.paymentPosition !== null
-            ? BigInt(detail.paymentPosition.refundedMinor)
+            ? // Batch 74: the online payment's own refunds (a table's card or cash ones apart).
+              BigInt(onlinePositionOf(detail.paymentPosition).refundedMinor)
             : machine !== null
               ? BigInt(machine.refundedMinor)
               : null;

@@ -653,17 +653,69 @@ function parsePaidOnline(value: unknown) {
     return fail();
   return Object.freeze({ amountMinor: raw.amountMinor, currencyCode: "CAD" as const });
 }
-/** WP-2423: how much of an Order's online payment Payment has refunded or is refunding. */
-function parsePaymentPosition(value: unknown) {
+/**
+ * Batch 74 (v15 b73 live, DEMO Store 2 order 10): one tender's own figures in Payment's position —
+ * what it took and what of it went back or is on its way back, as the money moved (cash after its
+ * rounding). Never more back than it took.
+ */
+function parseTenderPosition(value: unknown) {
+  const raw = exact(value, ["takenMinor", "refundedMinor", "refundPendingMinor"]);
+  if (
+    typeof raw.takenMinor !== "string" ||
+    !minorPattern.test(raw.takenMinor) ||
+    typeof raw.refundedMinor !== "string" ||
+    !minorPattern.test(raw.refundedMinor) ||
+    typeof raw.refundPendingMinor !== "string" ||
+    !minorPattern.test(raw.refundPendingMinor) ||
+    BigInt(raw.refundedMinor) + BigInt(raw.refundPendingMinor) > BigInt(raw.takenMinor)
+  )
+    return fail();
+  return Object.freeze({
+    takenMinor: raw.takenMinor,
+    refundedMinor: raw.refundedMinor,
+    refundPendingMinor: raw.refundPendingMinor,
+  });
+}
+/**
+ * WP-2423: how much of an Order's payments Payment has refunded or is refunding. Batch 74: with
+ * each tender apart (online, card machine, cash), the order's figures are their sums.
+ */
+export interface OrderTenderPosition {
+  readonly takenMinor: string;
+  readonly refundedMinor: string;
+  readonly refundPendingMinor: string;
+}
+export interface OrderPaymentPosition {
+  readonly refundedMinor: string;
+  readonly refundPendingMinor: string;
+  /** Recorded online refunds never sent to the card company. */
+  readonly refundNotSentMinor: string;
+  /** Card-machine refunds still to be made on the machine (or given back in cash) and recorded. */
+  readonly refundOnMachineMinor: string;
+  /**
+   * Batch 74: each tender's own figures (null or absent from an older server, whose figures were
+   * the online payment's alone or, since v15 3cd0f8dd, every tender's at the Order's amounts).
+   */
+  readonly tenders?: {
+    readonly online: OrderTenderPosition;
+    readonly cardMachine: OrderTenderPosition;
+    readonly cash: OrderTenderPosition;
+  } | null;
+}
+function parsePaymentPosition(value: unknown): OrderPaymentPosition | null {
   if (value === null || value === undefined) return null;
   // WP-2423 M16: of the pending refund, what was never sent and what is still to be made on the
   // card machine. A server from before them answers neither (nothing is called unsent).
   const split =
     value !== null && typeof value === "object" && Object.hasOwn(value, "refundNotSentMinor");
+  // Batch 74: each tender's own figures (absent from an older server: then null).
+  const withTenders =
+    value !== null && typeof value === "object" && Object.hasOwn(value, "tenders");
   const raw = exact(value, [
     "refundedMinor",
     "refundPendingMinor",
     ...(split ? ["refundNotSentMinor", "refundOnMachineMinor"] : []),
+    ...(withTenders ? ["tenders"] : []),
   ]);
   const notSent = split ? raw.refundNotSentMinor : "0",
     onMachine = split ? raw.refundOnMachineMinor : "0";
@@ -679,14 +731,54 @@ function parsePaymentPosition(value: unknown) {
     BigInt(notSent) + BigInt(onMachine) > BigInt(raw.refundPendingMinor)
   )
     return fail();
+  let tenders: OrderPaymentPosition["tenders"] = null;
+  if (withTenders) {
+    const ways = exact(raw.tenders, ["online", "cardMachine", "cash"]);
+    tenders = Object.freeze({
+      online: parseTenderPosition(ways.online),
+      cardMachine: parseTenderPosition(ways.cardMachine),
+      cash: parseTenderPosition(ways.cash),
+    });
+    const all = [tenders.online, tenders.cardMachine, tenders.cash] as const;
+    const sum = (pick: (way: (typeof all)[number]) => string) =>
+      all.reduce((total, way) => total + BigInt(pick(way)), 0n);
+    // The order's figures are the tenders' sums; what was never sent is online, and what is
+    // still to make on the card machine or give back from the drawer is theirs.
+    if (
+      sum((way) => way.refundedMinor) !== BigInt(raw.refundedMinor) ||
+      sum((way) => way.refundPendingMinor) !== BigInt(raw.refundPendingMinor) ||
+      BigInt(notSent) > BigInt(tenders.online.refundPendingMinor) ||
+      BigInt(onMachine) >
+        BigInt(tenders.cardMachine.refundPendingMinor) + BigInt(tenders.cash.refundPendingMinor)
+    )
+      return fail();
+  }
   return Object.freeze({
     refundedMinor: raw.refundedMinor,
     refundPendingMinor: raw.refundPendingMinor,
-    /** Recorded online refunds never sent to the card company. */
     refundNotSentMinor: notSent,
-    /** Card-machine refunds still to be made on the machine and recorded. */
     refundOnMachineMinor: onMachine,
+    // Absent from an older server's position.
+    ...(tenders === null ? {} : { tenders }),
   });
+}
+/**
+ * Batch 74: what went back, and is on its way back, of the online payment alone — the tender's own
+ * figures; from an older server, the position's (then the online payment's on its own).
+ */
+export function onlinePositionOf(position: OrderPaymentPosition): {
+  readonly refundedMinor: string;
+  readonly refundPendingMinor: string;
+  readonly refundNotSentMinor: string;
+  readonly refundOnMachineMinor: string;
+} {
+  if (position.tenders == null) return position;
+  return {
+    refundedMinor: position.tenders.online.refundedMinor,
+    refundPendingMinor: position.tenders.online.refundPendingMinor,
+    refundNotSentMinor: position.refundNotSentMinor,
+    refundOnMachineMinor: "0",
+  };
 }
 /**
  * WP-2423: an unpaid dine-in round. When its payment failed it is cancelled automatically at
@@ -1593,13 +1685,12 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
     const paidOnline = parsePaidOnline(item.paidOnline);
     if (paidOnline !== null && counter !== null) return fail();
     const paymentPosition = parsePaymentPosition(item.paymentPosition);
-    if (
-      paymentPosition !== null &&
-      (paidOnline === null ||
-        BigInt(paymentPosition.refundedMinor) + BigInt(paymentPosition.refundPendingMinor) >
-          BigInt(paidOnline.amountMinor))
-    )
-      return fail();
+    // Batch 74 (v15 b73 live, DEMO Store 2 order 10): Payment's position is read for an order paid
+    // online; each tender was held to what it took in parsePaymentPosition. It covers every tender
+    // (a position without tenders too, at the Order's amounts), so it is never held to the online
+    // payment alone: that hid a valid table order from Orders and Tables after its first cash
+    // refund ($22.04 back across three tenders against $5.37 paid online).
+    if (paymentPosition !== null && paidOnline === null) return fail();
     if (
       item.currentVersion !== null &&
       batches[0]?.sequence !== 1 &&
@@ -2343,13 +2434,8 @@ export function parseCurrentOrderDetail(value: unknown, orderReference: string) 
   )
     return fail();
   const paymentPosition = parsePaymentPosition(raw.paymentPosition);
-  if (
-    paymentPosition !== null &&
-    (order.paidOnline === null ||
-      BigInt(paymentPosition.refundedMinor) + BigInt(paymentPosition.refundPendingMinor) >
-        BigInt(order.paidOnline.amountMinor))
-  )
-    return fail();
+  // Batch 74: as on the list (each tender held to what it took, never to the online payment alone).
+  if (paymentPosition !== null && order.paidOnline === null) return fail();
   return Object.freeze({
     view: queue,
     order,

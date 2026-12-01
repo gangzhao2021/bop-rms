@@ -1061,7 +1061,14 @@ it("WP-2423: reads what an online order was paid and its refund position on the 
     { ...position, refundNotSentMinor: "131", refundOnMachineMinor: "0" },
     { ...position, refundNotSentMinor: "100", refundOnMachineMinor: "31" },
     { ...position, refundNotSentMinor: "100" },
-    { refundedMinor: "1000", refundPendingMinor: "131" },
+    {
+      ...split,
+      tenders: {
+        online: { takenMinor: "1130", refundedMinor: "1000", refundPendingMinor: "131" },
+        cardMachine: { takenMinor: "0", refundedMinor: "0", refundPendingMinor: "0" },
+        cash: { takenMinor: "0", refundedMinor: "0", refundPendingMinor: "0" },
+      },
+    },
     { refundedMinor: "-1", refundPendingMinor: "0" },
     { refundedMinor: "0" },
   ])

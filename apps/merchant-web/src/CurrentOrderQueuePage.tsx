@@ -120,6 +120,7 @@ import {
   type CurrentOrderQueue,
   type OrderBillRound,
   isAwaitingAcceptance,
+  onlinePositionOf,
   ordersAwaitingAcceptance,
   type OrderPickupContact,
   type PickupHourNotice,
@@ -1837,12 +1838,15 @@ export function onlinePaymentText(
   if (paid === null) return null;
   const base = t("Paid online ") + orderMoney(paid);
   if (position !== undefined && position !== null) {
-    const refunded = BigInt(position.refundedMinor),
-      pending = BigInt(position.refundPendingMinor);
+    // Batch 74 (v15 b73 live): the online payment's own refunds, never the card machine's or the
+    // drawer's of the same table.
+    const online = onlinePositionOf(position);
+    const refunded = BigInt(online.refundedMinor),
+      pending = BigInt(online.refundPendingMinor);
     if (pending > 0n) {
       // WP-2423 M16: a refund recorded but never sent is not "in progress" at the bank.
-      const notSent = BigInt(position.refundNotSentMinor),
-        onMachine = BigInt(position.refundOnMachineMinor);
+      const notSent = BigInt(online.refundNotSentMinor),
+        onMachine = BigInt(online.refundOnMachineMinor);
       const state =
         notSent > 0n
           ? t(" · refund not sent yet")
@@ -2004,10 +2008,12 @@ export function OnlineRefundNote({
   readonly canSend?: boolean | null;
 }) {
   if (order.paidOnline === null || position === null) return null;
-  const refunded = BigInt(position.refundedMinor),
-    pending = BigInt(position.refundPendingMinor),
-    notSent = BigInt(position.refundNotSentMinor),
-    onMachine = BigInt(position.refundOnMachineMinor),
+  // Batch 74 (v15 b73 live): "of the online payment" is the online tender's own refunds.
+  const online = onlinePositionOf(position);
+  const refunded = BigInt(online.refundedMinor),
+    pending = BigInt(online.refundPendingMinor),
+    notSent = BigInt(online.refundNotSentMinor),
+    onMachine = BigInt(online.refundOnMachineMinor),
     sending = pending - notSent - onMachine;
   // Of the amount not sent: what waits for an approver, what was approved and waits to be sent
   // from Approvals, and the rest (recorded, sent from the payment's own page).
