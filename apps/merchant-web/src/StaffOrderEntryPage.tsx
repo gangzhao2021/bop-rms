@@ -1152,6 +1152,9 @@ export function StaffOrderEntryPage({
   const [slip, setSlip] = useState("");
   // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): what the paper slip took, and why it differs.
   const [slipAmount, setSlipAmount] = useState("");
+  // WP-2423 batch 70 review (runbook gap G5): the paper order was already made and handed over (or
+  // served) during the outage: Kitchen, Pickup and the table finish it by themselves.
+  const [handedOver, setHandedOver] = useState(false);
   const [slipReason, setSlipReason] = useState<PaperSlipDifferenceReason | null>(null);
   const slipAmountValid = slipAmount.trim() === "" || slipAmountMinor(slipAmount) !== null;
   // WP-2423 M52 (DEC-COUNTER-CASH): how the counter guest pays, and the cash they handed over.
@@ -1221,7 +1224,10 @@ export function StaffOrderEntryPage({
   const guestRead = useRef<AbortController | null>(null);
   // Batch 67: where the paid line came from, said in the language on screen.
   const [paidSource, setPaidSource] = useState<PaidNoteSource | null>(() => keptSent?.paid ?? null);
-  const paidNote = paidSource === null ? null : paidNoteFrom(paidSource, tableMode);
+  const paidNote =
+    paidSource === null
+      ? null
+      : paidNoteFrom(paidSource, tableMode, placed?.handover === "Recorded");
   // WP-2423 (v15 751dd768): re-read the sent, unpaid counter orders after a send or a payment.
   const [awaitingKey, setAwaitingKey] = useState(0);
   // b11 review: a paper slip refused as already recorded with another order (named), and what staff
@@ -1857,10 +1863,12 @@ export function StaffOrderEntryPage({
     tipChoice() !== null &&
     (alreadyInOrder === null || alreadyInOrderChecked) &&
     (!paper ||
-      tablePaysLater ||
-      (paperInstant !== null &&
-        slipAmountValid &&
-        (paperTender === "Cash" || validSlipReference(slip.trim()))));
+      (tablePaysLater
+        ? // WP-2423 batch 70 review (G5): an already served round says when, from the slip.
+          !handedOver || paperInstant !== null
+        : paperInstant !== null &&
+          slipAmountValid &&
+          (paperTender === "Cash" || validSlipReference(slip.trim()))));
 
   const send = async (
     includeTableCart: {
@@ -1925,6 +1933,10 @@ export function StaffOrderEntryPage({
             };
           })()
         : undefined;
+    // WP-2423 batch 70 review (runbook gap G5): already made and handed over (or served) during the
+    // outage, at the slip's time: Kitchen, Pickup and the table finish it by themselves.
+    const paperHandedOver =
+      paper && handedOver && paperInstant !== null ? { handedOverAt: paperInstant } : undefined;
     const sentLines = lines;
     // Batch 65: a round on its way is never kept to send again after a reload.
     if (tableReference !== null) clearStaffRoundDraft(storeReference, tableReference);
@@ -1955,6 +1967,7 @@ export function StaffOrderEntryPage({
               recordedAfterOutage: paper,
               ...(forParty === null ? {} : { expectedDiningSessionReference: forParty }),
               ...(paperPayment === undefined ? {} : { paperPayment }),
+              ...(paperHandedOver === undefined ? {} : { paperHandedOver }),
               ...(decided !== null
                 ? { includeTableCart: decided }
                 : includeTableCart === null
@@ -1978,6 +1991,7 @@ export function StaffOrderEntryPage({
               tip: chosenTip,
               recordedAfterOutage: paper,
               ...(paperPayment === undefined ? {} : { paperPayment }),
+              ...(paperHandedOver === undefined ? {} : { paperHandedOver }),
             });
       sendAnswered();
       unansweredLines.current = [];
@@ -2111,6 +2125,7 @@ export function StaffOrderEntryPage({
         setPaidAt("");
         setSlip("");
         setSlipAmount("");
+        setHandedOver(false);
         setSlipReason(null);
         setPaidAtRefused(false);
         paperOperation.current = null;
@@ -2309,6 +2324,7 @@ export function StaffOrderEntryPage({
     setPaidAt("");
     setSlip("");
     setSlipAmount("");
+    setHandedOver(false);
     setSlipReason(null);
     setReceived("");
     setLargeChangeConfirmed(false);
@@ -2338,6 +2354,7 @@ export function StaffOrderEntryPage({
     setPaidAt("");
     setSlip("");
     setSlipAmount("");
+    setHandedOver(false);
     setSlipReason(null);
     setTender("CardMachine");
     setReceived("");
@@ -3218,6 +3235,42 @@ export function StaffOrderEntryPage({
                 />
                 {t("Recorded after an outage (taken on paper)")}
               </label>
+              {/* WP-2423 batch 70 review (runbook gap G5): made and handed over during the outage. */}
+              {paper && ordering ? (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={handedOver}
+                    aria-describedby="counter-paper-handover-hint"
+                    onChange={(event) => setHandedOver(event.currentTarget.checked)}
+                  />
+                  {tableMode
+                    ? t("Already made and served during the outage")
+                    : t("Already made and handed over during the outage")}
+                </label>
+              ) : null}
+              {paper && ordering && handedOver ? (
+                <p id="counter-paper-handover-hint" className="field-hint">
+                  {tableMode
+                    ? t(
+                        "The kitchen and the table's order finish it by themselves, in your name. Leave it unticked if the guests are still waiting for it.",
+                      )
+                    : t(
+                        "The kitchen and Pickup finish it by themselves, in your name. Leave it unticked if the guest is still waiting for it.",
+                      )}
+                </p>
+              ) : null}
+              {paper && tablePaysLater && ordering && handedOver ? (
+                <label>
+                  {t("Served at (store time, from the paper order)")}
+                  <input
+                    type="datetime-local"
+                    value={paidAt}
+                    aria-invalid={paperInstant === null}
+                    onChange={(event) => setPaidAt(event.currentTarget.value)}
+                  />
+                </label>
+              ) : null}
               {/* Once sent, the paid-at is shown and corrected in the charge step below. */}
               {paper && !tablePaysLater && ordering ? (
                 <label>
@@ -3547,10 +3600,17 @@ export function StaffOrderEntryPage({
             </p>
             {paper ? (
               <p role="note">
-                {t(
-                  "It also shows in the kitchen, marked as from a paper slip. If it was already made, the kitchen marks it done and you mark it served.",
-                )}
+                {placed.handover === "Recorded"
+                  ? t(
+                      "Recorded as already served. The kitchen and the table's order finish it by themselves within a minute; nothing to tap.",
+                    )
+                  : t(
+                      "It also shows in the kitchen, marked as from a paper slip. If it was already made, the kitchen marks it done and you mark it served.",
+                    )}
               </p>
+            ) : null}
+            {placed.handover === "NotRecorded" ? (
+              <p role="alert">{paperHandoverNotRecordedText(true)}</p>
             ) : null}
             {/* b63 (F39): back to the floor is the step due; the rest are accent words. */}
             <div className="card-actions counter-order__sent-actions">
@@ -4014,6 +4074,9 @@ export function StaffOrderEntryPage({
                   {paidNote ??
                     (changeDue !== null ? t("Paid in cash.") : t("Paid on the card machine."))}
                 </p>
+                {placed.handover === "NotRecorded" ? (
+                  <p role="alert">{paperHandoverNotRecordedText(tableMode)}</p>
+                ) : null}
                 <div className="card-actions">
                   <button
                     type="button"
@@ -4213,4 +4276,18 @@ export function StaffOrderEntryPage({
       ) : null}
     </WorkspacePage>
   );
+}
+
+/**
+ * WP-2423 batch 70 review (runbook gap G5): the order is in, but it could not be marked as already
+ * handed over (or served): staff finish it by hand, as before.
+ */
+export function paperHandoverNotRecordedText(tableMode: boolean): string {
+  return tableMode
+    ? t(
+        "It could not be marked as already served. Finish it by hand: mark it done in Kitchen and served on the table.",
+      )
+    : t(
+        "It could not be marked as already handed over. Finish it by hand: mark it done in Kitchen and handed over in Pickup.",
+      );
 }

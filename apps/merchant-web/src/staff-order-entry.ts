@@ -502,6 +502,19 @@ export interface PlacedCounterOrder {
    * here or from Orders, while this page had no answer): nothing is charged again.
    */
   readonly paid?: true;
+  /**
+   * WP-2423 batch 70 review (runbook gap G5): the paper order was said to be already handed over
+   * (or served) during the outage: "Recorded" (Kitchen, Pickup and the table finish it by
+   * themselves), or "NotRecorded" (staff finish it by hand as before). Absent when not said.
+   */
+  readonly handover?: "Recorded" | "NotRecorded";
+}
+/**
+ * WP-2423 batch 70 review (runbook gap G5): a paper order already made and handed over (or served)
+ * during the outage, and when (the paper slip's time).
+ */
+export interface PaperHandedOver {
+  readonly handedOverAt: string;
 }
 /** How a paper order was paid during the outage, sent with the order. */
 export interface PaperPayment {
@@ -541,11 +554,35 @@ function parsePlacedWithPayment(
   value: unknown,
   table: boolean,
   paper: PaperPayment | undefined,
+  handedOver = false,
 ): PlacedCounterOrder {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return invalid();
-  const { payment, paymentError, paymentTotalMinor, paymentSlipOrderNumber, ...order } =
-    value as Record<string, unknown>;
-  const placed = parsePlacedCounterOrder(order, table);
+  const {
+    payment,
+    paymentError,
+    paymentTotalMinor,
+    paymentSlipOrderNumber,
+    handover,
+    handoverError,
+    ...order
+  } = value as Record<string, unknown>;
+  // WP-2423 batch 70 review (G5): only a send that said so is answered about the handover.
+  if (
+    (!handedOver && (handover !== undefined || handoverError !== undefined)) ||
+    (handover !== undefined &&
+      (handover === null ||
+        typeof handover !== "object" ||
+        (handover as Record<string, unknown>).status !== "Recorded")) ||
+    (handoverError !== undefined && handoverError !== "handover_not_recorded")
+  )
+    return invalid();
+  const said =
+    handover !== undefined
+      ? { handover: "Recorded" as const }
+      : handoverError !== undefined
+        ? { handover: "NotRecorded" as const }
+        : {};
+  const placed = Object.freeze({ ...parsePlacedCounterOrder(order, table), ...said });
   if (paper === undefined || (payment === undefined && paymentError === undefined)) {
     if (payment !== undefined || paymentError !== undefined) return invalid();
     return placed;
@@ -936,6 +973,8 @@ export function createCounterOrderClient(
       readonly expectedDiningSessionReference?: string;
       /** DEC-PAPER-ORDER-PAID-AT-SEND: a paper round the table pays now: how it was paid. */
       readonly paperPayment?: PaperPayment;
+      /** WP-2423 batch 70 review (G5): already served during the outage, and when. */
+      readonly paperHandedOver?: PaperHandedOver;
       /**
        * WP-2423 item 8 ⑦: add the guests' unsent items, as shown (that cart version); WP-2423
        * (staff-round-soldout): first removing those staff were shown as not sellable now.
@@ -956,7 +995,12 @@ export function createCounterOrderClient(
     }): Promise<PlacedCounterOrder> {
       const response = await post("/merchant/dining/staff-rounds", command);
       if (response.ok)
-        return parsePlacedWithPayment(await response.json(), true, command.paperPayment);
+        return parsePlacedWithPayment(
+          await response.json(),
+          true,
+          command.paperPayment,
+          command.paperHandedOver !== undefined,
+        );
       const body = await errorOf(response);
       const code = body.error;
       if (response.status === 403) throw new CounterOrderClientError("PermissionDenied");
@@ -1031,10 +1075,17 @@ export function createCounterOrderClient(
       readonly recordedAfterOutage: boolean;
       /** DEC-PAPER-ORDER-PAID-AT-SEND: a paper order says how it was paid during the outage. */
       readonly paperPayment?: PaperPayment;
+      /** WP-2423 batch 70 review (G5): already handed over during the outage, and when. */
+      readonly paperHandedOver?: PaperHandedOver;
     }): Promise<PlacedCounterOrder> {
       const response = await post("/merchant/counter/orders", command);
       if (response.ok)
-        return parsePlacedWithPayment(await response.json(), false, command.paperPayment);
+        return parsePlacedWithPayment(
+          await response.json(),
+          false,
+          command.paperPayment,
+          command.paperHandedOver !== undefined,
+        );
       const body = await errorOf(response);
       const code = body.error;
       if (response.status === 403) throw new CounterOrderClientError("PermissionDenied");

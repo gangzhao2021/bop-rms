@@ -408,7 +408,20 @@ export function paidNoteText(input: {
   readonly acceptance: "Accepted" | "NotAccepted";
   /** WP-2423 M52: paid in cash at the counter (the change to give back). */
   readonly cash?: { readonly changeMinor: string } | null | undefined;
+  /**
+   * WP-2423 batch 70 review (runbook gap G5): staff marked the paper order as already handed over
+   * (or served) during the outage; the kitchen, Pickup and the table finish it by themselves.
+   */
+  readonly handedOver?: boolean;
 }): string {
+  if (input.recordedAfterOutage && input.handedOver === true)
+    return input.tableMode
+      ? t(
+          "Recorded after the outage as already served. The kitchen and the table's order finish it by themselves within a minute; nothing to tap.",
+        )
+      : t(
+          "Recorded after the outage as already handed over. The kitchen and Pickup finish it by themselves within a minute; nothing to tap.",
+        );
   if (input.cash != null) {
     const change = orderMoney({ amountMinor: input.cash.changeMinor, currencyCode: "CAD" });
     // DEC-PAPER-ORDER-PAID-AT-SEND decision 2: a paper order's change was given during the outage.

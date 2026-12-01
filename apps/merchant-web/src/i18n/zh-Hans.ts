@@ -10796,4 +10796,22 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "The paper slip took {slip} ({difference} against the order's {order}) · {method} · {reason}. Recorded by {name}{manager}. The order and its payment stay {order}.":
     "纸单收了 {slip}（比订单的 {order} {difference}）· {method} · {reason}。录入人：{name}{manager}。订单和付款仍是 {order}。",
   " (a manager, above $5.00)": "（经理录入，超过 $5.00）",
+  // WP-2423 batch 70 review (runbook gap G5): a paper order already handed over during the outage.
+  "Already made and served during the outage": "停电/断网时已做好并上桌",
+  "Already made and handed over during the outage": "停电/断网时已做好并交给客人",
+  "The kitchen and the table's order finish it by themselves, in your name. Leave it unticked if the guests are still waiting for it.":
+    "厨房和这桌的订单会以你的名字自动收尾。客人还在等这些菜就不要勾。",
+  "The kitchen and Pickup finish it by themselves, in your name. Leave it unticked if the guest is still waiting for it.":
+    "厨房和取餐页会以你的名字自动收尾。客人还在等就不要勾。",
+  "Served at (store time, from the paper order)": "上桌时间（门店时间，以纸质订单为准）",
+  "Recorded after the outage as already served. The kitchen and the table's order finish it by themselves within a minute; nothing to tap.":
+    "已按停电/断网时已上桌补录。厨房和这桌的订单会在一分钟内自动收尾，不用再点。",
+  "Recorded after the outage as already handed over. The kitchen and Pickup finish it by themselves within a minute; nothing to tap.":
+    "已按停电/断网时已交给客人补录。厨房和取餐页会在一分钟内自动收尾，不用再点。",
+  "Recorded as already served. The kitchen and the table's order finish it by themselves within a minute; nothing to tap.":
+    "已记为已上桌。厨房和这桌的订单会在一分钟内自动收尾，不用再点。",
+  "It could not be marked as already served. Finish it by hand: mark it done in Kitchen and served on the table.":
+    "没能记为已上桌。请手动收尾：在厨房标记做好，在桌台标记已上菜。",
+  "It could not be marked as already handed over. Finish it by hand: mark it done in Kitchen and handed over in Pickup.":
+    "没能记为已交给客人。请手动收尾：在厨房标记做好，在取餐页标记已交付。",
 });

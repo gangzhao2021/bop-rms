@@ -23,7 +23,12 @@ export type PaidNoteSource =
   | { readonly kind: "PaperAlreadyRecorded" }
   | { readonly kind: "AlreadyPaid"; readonly orderNumber: string; readonly paper: boolean };
 
-export function paidNoteFrom(source: PaidNoteSource, tableMode: boolean): string {
+export function paidNoteFrom(
+  source: PaidNoteSource,
+  tableMode: boolean,
+  /** WP-2423 batch 70 review (G5): the paper order was marked as already handed over. */
+  handedOver = false,
+): string {
   if (source.kind === "PaperAlreadyRecorded") return paperAlreadyRecordedText();
   if (source.kind === "AlreadyPaid")
     return source.paper
@@ -37,6 +42,7 @@ export function paidNoteFrom(source: PaidNoteSource, tableMode: boolean): string
     recordedAfterOutage: source.recordedAfterOutage,
     acceptance: source.acceptance,
     cash: source.cash,
+    handedOver,
   });
 }
 
@@ -117,6 +123,10 @@ function placedOf(value: unknown): PlacedCounterOrder | null {
     recordedAfterOutage: raw.recordedAfterOutage,
     tableLabel: raw.tableLabel,
     ...(raw.paid === true ? { paid: true as const } : {}),
+    // WP-2423 batch 70 review (G5): whether it was marked as already handed over.
+    ...(raw.handover === "Recorded" || raw.handover === "NotRecorded"
+      ? { handover: raw.handover }
+      : {}),
   };
 }
 
