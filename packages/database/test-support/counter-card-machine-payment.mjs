@@ -88,8 +88,10 @@ export async function exerciseCounterCardMachinePayment({
       role,
   );
   // The pilot grants these to the API role (pilot-acl-additions, WP-2423 Q7).
+  // Batch 72: the paper slip list reads table bills' slips beside counter slips (pilot api SELECT).
+  await admin.query("GRANT SELECT ON rms_payment.dining_table_settlement TO " + role);
   await admin.query(
-    "GRANT SELECT,INSERT ON rms_payment.card_machine_payment,rms_payment.card_machine_refund,rms_payment.paper_slip_difference,rms_ordering.counter_order_entry TO " +
+    "GRANT SELECT,INSERT ON rms_payment.card_machine_payment,rms_payment.card_machine_refund,rms_payment.paper_slip_difference,rms_payment.dining_table_paper_slip_difference,rms_ordering.counter_order_entry TO " +
       role,
   );
   // WP-2423 batch 70 review (G5): a paper order already handed over (pilot-acl-additions, api
