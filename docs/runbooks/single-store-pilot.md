@@ -455,8 +455,8 @@ test value so the internal-test store is always "Open" whenever someone tests it
 hours (for example on the "isn't taking orders right now" page while ordering is paused). They are
 not the store's real hours. Before real customers, the Owner sets the real opening hours in
 `Store setup` → hours and publishes them; until then, whether guests can order is controlled only
-with `Hours & ordering` → `Pause service` / `Resume` (组织 → 门店 → 营业时间与点单 → 暂停服务 /
-恢复).
+with `Pause ordering` / `Resume` on `Orders` (订单 → 暂停点单 / 恢复), or on `Hours & ordering`
+(组织 → 门店 → 营业时间与点单 → 暂停点单 / 恢复所有服务).
 
 ### When you open
 
@@ -482,8 +482,9 @@ with `Hours & ordering` → `Pause service` / `Resume` (组织 → 门店 → �
 
 ### Before you close
 
-1. **Stop new orders**: when you stop taking orders, `Hours & ordering` → `Pause service` → `All
-services` (组织 → 门店 → 营业时间与点单 → 暂停服务 → 所有服务) for the hours until opening. Guests who scan then see "isn't taking orders right now".
+1. **Stop new orders**: when you stop taking orders, `Hours & ordering` → `Pause ordering` with
+   `Which services` `All services` and `How long (minutes)` (组织 → 门店 → 营业时间与点单 → 暂停点单，哪些服务
+   “所有服务”，暂停多久（分钟）); one pause lasts at most 240 minutes. Guests who scan then see "isn't taking orders right now".
    Tables already seated can still order on their phones: tell them it is last orders.
 2. **Every order made and served or handed over**: `Orders` shows nothing left open. A paid pickup
    still waiting at the end of the day: call the customer if the order shows contact details; if it
@@ -795,9 +796,10 @@ customer menu or `Orders` loads on mobile data, the host is up and only the stor
    within a few minutes, carry on normally and go to step 5 (check what arrived meanwhile).
 3. **Pause online ordering** if the network does not recover within 5 minutes, the host is down,
    or the kitchen cannot see orders. Incident lead, from any device that has a connection (their
-   phone on mobile data is fine): `Hours & ordering` → `Pause service` → Service `All services`
-   (组织 → 门店 → 营业时间与点单 → 暂停服务 → 所有服务),
-   `Pause duration (minutes)` long enough to cover the outage (it can be resumed early). New scans
+   phone on mobile data is fine): on `Orders` press `Pause ordering` and choose how long (it pauses
+   all services; 订单 → 暂停点单), or `Hours & ordering` → `Pause ordering` with `Which services`
+   `All services` (组织 → 门店 → 营业时间与点单 → 暂停点单，哪些服务“所有服务”) and `How long (minutes)`
+   long enough to cover the outage (at most 240; it can be resumed early). New scans
    then show "<Store> isn't taking orders right now … order with a staff member." If the host is down
    the pause cannot be set, and nothing can be ordered online anyway.
    - Pause does **not** stop guests already seated at a table from adding rounds and paying on their
@@ -1127,6 +1129,10 @@ never goes to the kitchen`; save, and press `List it`. Do not hide it: guests ne
 
 Do these in order, before resuming online ordering.
 
+If the whole BOP installation (the host) was down, ordering could not be paused and is already open
+again: if you need time for these steps, pause first (`Orders` → `Pause ordering`) and press
+`Resume` when done ([Whole installation down](#whole-installation-down-bop-tells-every-merchant-wp-2423-batch-71)).
+
 1. **Decide orders paid during the outage first** (within 15 minutes of screens coming back): `Orders`
    shows "Paid during an outage — decide" with the number of held orders; press `Show these orders`
    (or filter Order status "Paid during an outage — decide"). Each shows "decide within N min". For
@@ -1347,7 +1353,7 @@ STORE OUTAGE CHECKLIST                       keep at the counter
 [ ] 2  Phone on mobile data: does the menu / Orders load?  yes = store network, no = host.
 [ ] 3  Store network: tablets onto backup hotspot. Refresh Kitchen, reopen Orders.
 [ ] 4  Not back in 5 min, or host down: lead pauses online ordering
-       (Hours & ordering > Pause service > All services). Sign on door.
+       (Orders > Pause ordering, choose how long). Sign on door.
 [ ] 5  Tell seated tables: order at the counter for now.
 [ ] 6  Host down: call the pilot operator.     Tablet dead: sign in on backup device.
 [ ] 7  Paper slips. Card machine only, before cooking. Write slip ref + time.
@@ -1559,10 +1565,12 @@ separate story. Never promise a time you do not know; say "next update by …" i
    back; the message says so. It sends them to step 5 of the Store outage procedure, in order: on
    `Orders` (订单) decide "Paid during an outage — decide" (停电/断网期间付款 — 请处理) first,
    within 15 minutes; if the back-entry needs time while the store is busy, pause online ordering
-   first (`Hours & ordering` → `Pause service` → `All services`, 营业时间与点单 → 暂停服务 →
-   所有服务); enter every paper slip and card machine receipt, ticking "Recorded after an outage
-   (taken on paper)" (停电/断网后补录（纸质记录）), within 3 days; a Store that paused resumes in
-   `Hours & ordering` when done.
+   first (on `Orders` press `Pause ordering` and choose how long, 订单 → “暂停点单”; it pauses all
+   services, ends on its own when the time is up and warns 5 minutes before); enter every paper slip
+   and card machine receipt, ticking "Recorded after an outage (taken on paper)"
+   (停电/断网后补录（纸质记录）), within 3 days; a Store that paused presses `Resume` (恢复) on `Orders`
+   when done. These are the labels merchant-web renders; the tool's test checks the message names
+   only those.
 4. Next day, call each merchant to confirm the back-entry is done and their `Settlement` card
    machine net matches the machine's batch (section 6 of the Store procedure); note it on the
    sheet. Help any merchant who is stuck before the 3-day limit.

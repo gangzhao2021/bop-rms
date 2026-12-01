@@ -113,11 +113,12 @@ export function outageMessages(language, supportPhone) {
         `下一次消息在 ____ 前。BOP 支持：${phone}`,
       restored:
         `【BOP 已恢复，____】系统可以用了，网上点单也跟着恢复了（系统停的时候没法暂停），顾客现在就能扫码下单。` +
-        `按“停机流程”第 5 步做：` +
+        `按停机流程第 5 步做：` +
         `1. 打开“订单”，先处理“停电/断网期间付款 — 请处理”的单（15 分钟内）；` +
-        `2. 补录要花时间、店里忙不过来的话，先暂停网上点单：“营业时间与点单” → “暂停服务” → “所有服务”；` +
+        `2. 补录要花时间、店里忙不过来的话，先暂停网上点单：在“订单”页点“暂停点单”，选暂停多久` +
+        `（所有服务一起停，到时间自动恢复，快到时会提醒）；` +
         `3. 把纸单和刷卡机小票补录进去，勾选“停电/断网后补录（纸质记录）”（3 天内）；` +
-        `暂停过的，补录完在“营业时间与点单”里恢复。补录有问题打 BOP 支持：${phone}`,
+        `暂停过的，补录完在“订单”页点“恢复”。补录有问题打 BOP 支持：${phone}`,
     });
   return Object.freeze({
     start:
@@ -134,12 +135,13 @@ export function outageMessages(language, supportPhone) {
     restored:
       `[BOP back ____] The system works again, and online ordering is open again with it (it could ` +
       `not be paused while the system was down): guests can order by scan right now. Follow step 5 ` +
-      `of the outage procedure: 1. On Orders, decide "Paid during an outage — decide" first (within ` +
-      `15 minutes). 2. If the back-entry will take time while the store is busy, pause online ` +
-      `ordering first: "Hours & ordering" → "Pause service" → "All services". 3. Enter the paper ` +
-      `slips and card machine receipts, ticking "Recorded after an outage (taken on paper)" (within ` +
-      `3 days). If you paused, resume in "Hours & ordering" when done. Problems entering them: BOP ` +
-      `support ${phone}`,
+      `of the outage procedure: 1. On "Orders", decide "Paid during an outage — decide" first ` +
+      `(within 15 minutes). 2. If the back-entry will take time while the store is busy, pause ` +
+      `online ordering first: on "Orders" press "Pause ordering" and choose how long (it pauses ` +
+      `all services and ends on its own when the time is up, with a warning before). 3. Enter the ` +
+      `paper slips and card machine receipts, ticking "Recorded after an outage (taken on paper)" ` +
+      `(within 3 days). If you paused, press "Resume" on "Orders" when done. Problems entering ` +
+      `them: BOP support ${phone}`,
   });
 }
 

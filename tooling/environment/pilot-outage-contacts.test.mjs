@@ -258,11 +258,6 @@ describe("whole-installation outage contact sheet", () => {
     expect(zh.start).toContain("不要手抄卡号");
     expect(zh.start).toContain("每 30 分钟");
     expect(en.start).toContain("never write down card numbers");
-    // The recovery message names the same labels the merchant app shows (zh-Hans and English).
-    const zhLabels = await fs.readFile(
-      path.join(here, "../../apps/merchant-web/src/i18n/zh-Hans.ts"),
-      "utf8",
-    );
     // While the whole host is down the Store cannot set the pause, so online ordering was never
     // paused and is live again the moment the host is back: the all-clear must not say "do not
     // resume yet" but tell staff how to pause first if the back-entry needs time.
@@ -270,17 +265,46 @@ describe("whole-installation outage contact sheet", () => {
     expect(en.restored).not.toMatch(/do not resume|then resume online ordering/iu);
     expect(zh.restored).toContain("网上点单也跟着恢复了");
     expect(en.restored).toContain("online ordering is open again");
-    for (const [english, chinese] of [
-      ["Paid during an outage — decide", "停电/断网期间付款 — 请处理"],
-      ["Recorded after an outage (taken on paper)", "停电/断网后补录（纸质记录）"],
-      ["Hours & ordering", "营业时间与点单"],
-      ["Pause service", "暂停服务"],
-      ["All services", "所有服务"],
-    ]) {
-      expect(zhLabels).toContain(`"${english}": "${chinese}"`);
-      expect(zh.restored).toContain(`“${chinese}”`);
-      expect(en.restored).toContain(`"${english}"`);
+  });
+
+  it("sends staff in the all-clear only to buttons and screens merchant-web really shows", async () => {
+    const zh = outageMessages("zh-Hans", "+14165550100");
+    const en = outageMessages("en", "+14165550100");
+    const app = path.join(here, "../../apps/merchant-web/src");
+    const { zhHans } = await import("../../apps/merchant-web/src/i18n/zh-Hans.ts");
+    // Every staff-facing component, without tests: a label counts only when one of them renders
+    // it through t("..."), not merely because a key is left in the translation file.
+    const sources = [];
+    for (const entry of await fs.readdir(app, { recursive: true, withFileTypes: true }))
+      if (entry.isFile() && /\.tsx$/u.test(entry.name) && !/\.test\.tsx$/u.test(entry.name))
+        sources.push(await fs.readFile(path.join(entry.parentPath, entry.name), "utf8"));
+    const rendered = (label) =>
+      sources.some((text) => text.includes(`t(${JSON.stringify(label)})`));
+    const english = [...en.restored.matchAll(/"([^"]+)"/gu)].map((match) => match[1]);
+    const chinese = [...zh.restored.matchAll(/“([^”]+)”/gu)].map((match) => match[1]);
+    expect(new Set(english)).toEqual(
+      new Set([
+        "Orders",
+        "Paid during an outage — decide",
+        "Pause ordering",
+        "Recorded after an outage (taken on paper)",
+        "Resume",
+      ]),
+    );
+    for (const label of english) {
+      expect(rendered(label), label).toBe(true);
+      expect(chinese, label).toContain(zhHans[label]);
     }
+    expect(new Set(chinese)).toEqual(new Set(english.map((label) => zhHans[label])));
+    // The pause and its Resume are the control on the Orders page (the same one the Orders step
+    // already sends staff to), not a label left over from an older screen.
+    const control = await fs.readFile(path.join(app, "PauseOrderingControl.tsx"), "utf8");
+    const orders = await fs.readFile(path.join(app, "CurrentOrderQueuePage.tsx"), "utf8");
+    expect(control).toContain('t("Pause ordering")');
+    expect(control).toContain('t("Resume")');
+    expect(orders).toContain("<PauseOrderingControl");
+    for (const text of [zh.restored, en.restored])
+      expect(text).not.toMatch(/Pause service|暂停服务/u);
   });
 
   it("runs from the repository root on a runtime path and exits non-zero while anything is missing", async () => {
