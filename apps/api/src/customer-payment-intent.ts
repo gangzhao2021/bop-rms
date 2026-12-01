@@ -102,7 +102,12 @@ type ExplicitRejection =
    * v15 b15: staff (or the System, its time to pay over) cancelled this round before it was paid;
    * its payment was cancelled with it and nothing was charged.
    */
-  | "round_cancelled";
+  | "round_cancelled"
+  /**
+   * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): staff already took payment for this round at
+   * the table (card machine or cash); nothing was charged on the phone and nothing is left to pay.
+   */
+  | "paid_at_store";
 /**
  * WP-2423 M03: the guest's own Order that already holds these dishes, so the page can open it.
  * Only references the guest already holds; never another guest's Order.
@@ -342,6 +347,7 @@ function failure(error: unknown) {
         PAYMENT_INTENT_RETRY_LIMIT_REACHED: 409,
         PAYMENT_INTENT_ALREADY_PAID: 409,
         PAYMENT_INTENT_TIP_TOO_LARGE: 400,
+        PAYMENT_INTENT_PAID_AT_STORE: 409,
       } as const
     )[error.code];
   return 503;
@@ -373,6 +379,9 @@ function stockRejection(error: unknown): ExplicitRejection | undefined {
   // WP-2423 expected refusals: Ordering's own "the Store is not taking orders" says so plainly.
   if (error instanceof CheckoutSessionServiceError && error.code === "STORE_CLOSED")
     return "store_closed";
+  // Batch 70: staff took payment for this round at the table while the guest was paying.
+  if (error instanceof PaymentIntentCreationError && error.code === "PAYMENT_INTENT_PAID_AT_STORE")
+    return "paid_at_store";
   return undefined;
 }
 /** WP-2423 Q20: what the customer needs to know when another card cannot be tried. */
@@ -384,6 +393,7 @@ function retryRejection(error: unknown): ExplicitRejection | undefined {
       PAYMENT_INTENT_RETRY_NOT_ALLOWED: "retry_pending",
       PAYMENT_INTENT_ALREADY_PAID: "already_paid",
       PAYMENT_INTENT_PREPARATION_EXPIRED: "window_ended",
+      PAYMENT_INTENT_PAID_AT_STORE: "paid_at_store",
     } as const satisfies Partial<Record<PaymentIntentCreationError["code"], ExplicitRejection>>
   )[error.code as never];
 }

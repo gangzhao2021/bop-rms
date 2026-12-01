@@ -339,10 +339,12 @@ export async function createInternalCounterOrder(
       authentication,
       onUnexpected: (error) => reportUnexpected("INTERNAL_PAPER_PAID_AT_CHECK_UNAVAILABLE", error),
     }),
-    // WP-2423 batch 70: what staff charge for an unpaid table round (read only).
+    // WP-2423 batch 70: what staff charge for an unpaid table round; a phone payment that may
+    // still take money is settled with the card provider first, before staff charge anything.
     roundPaymentPreview: createMerchantRoundPaymentPreview({
       persistence,
       authentication,
+      ...(resolveOnlinePayment === undefined ? {} : { resolveOnlinePayment }),
       nextReference: reference,
       onUnexpected: (error) =>
         reportUnexpected("INTERNAL_ROUND_PAYMENT_PREVIEW_UNAVAILABLE", error),

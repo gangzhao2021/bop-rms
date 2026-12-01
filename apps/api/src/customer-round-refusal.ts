@@ -5,7 +5,7 @@ import { isTableMoved } from "./customer-dining-table-moved.js";
  * round or payment meets in ordinary service, each answered on the phone in plain words (the
  * payment handler's explicit answers, customer-payment-intent.ts). Staff moved the table, a dish
  * ran out, the menu changed, the Store stopped taking orders, tips were turned off, the round is
- * already ordered or paid, another card is not allowed yet. Nothing was placed or charged for any
+ * already ordered or paid (on the phone, or by staff at the table), another card is not allowed yet. Nothing was placed or charged for any
  * of them. They are expected, so the server logs them as information with their own code, never
  * as an error an operator must chase (a table move logged "INTERNAL_ADDITIONAL_PAYMENT_UNAVAILABLE"
  * at error level). Anything not listed here stays an unexpected failure.
@@ -38,7 +38,9 @@ export type CustomerRoundRefusal =
   | "WINDOW_ENDED"
   | "CHECKOUT_IN_PROGRESS"
   | "ITEM_UNAVAILABLE"
-  | "CHECKOUT_EXPIRED";
+  | "CHECKOUT_EXPIRED"
+  /** Batch 70: staff already took payment for this round at the table (card machine or cash). */
+  | "PAID_AT_STORE";
 
 const refusals: Readonly<Record<string, Readonly<Record<string, CustomerRoundRefusal>>>> = {
   OrderCreationError: {
@@ -67,6 +69,7 @@ const refusals: Readonly<Record<string, Readonly<Record<string, CustomerRoundRef
     PAYMENT_INTENT_RETRY_NOT_ALLOWED: "RETRY_PENDING",
     PAYMENT_INTENT_ALREADY_PAID: "ALREADY_PAID",
     PAYMENT_INTENT_PREPARATION_EXPIRED: "WINDOW_ENDED",
+    PAYMENT_INTENT_PAID_AT_STORE: "PAID_AT_STORE",
   },
   CustomerDiningPayLaterError: { PayLater: "PAY_LATER_TABLE", PayFirst: "PAY_FIRST_TABLE" },
 };

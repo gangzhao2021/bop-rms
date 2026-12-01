@@ -75,6 +75,12 @@ export const paymentIntentCreationErrorCodes = [
    * paid). The guest's page refuses it first; this is the backstop, the same ceiling as the counter.
    */
   "PAYMENT_INTENT_TIP_TOO_LARGE",
+  /**
+   * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): staff already took payment for this round at
+   * the table (card machine or cash), so the phone can't start, retry or hand over a card form for
+   * it. Nothing was charged on the phone.
+   */
+  "PAYMENT_INTENT_PAID_AT_STORE",
 ] as const;
 export type PaymentIntentCreationErrorCode = (typeof paymentIntentCreationErrorCodes)[number];
 

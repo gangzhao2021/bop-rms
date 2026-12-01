@@ -754,23 +754,31 @@ export interface RoundPaymentPreview {
   /** Cash may be recorded for it here (a guest's round; staff rounds keep the card machine). */
   readonly cashAllowed: boolean;
   /**
-   * The guest's phone payment: never started, started (ended or maybe still going: recording
-   * stops it with the card provider first), or paid there.
+   * The guest's phone payment, settled with the card provider before staff charge anything:
+   * `None` never started; `Started` tried on the phone and ended there (declined, stopped with the
+   * card provider just now, or never reached a card form), so the phone can't take money for it;
+   * `Open` may still take money (the guest is confirming it, or the card provider can't answer):
+   * staff don't charge yet; `Paid` paid on the phone.
    */
-  readonly phonePayment: "None" | "Started" | "Paid";
+  readonly phonePayment: "None" | "Started" | "Open" | "Paid";
 }
 
 /**
  * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): what staff charge for an unpaid dine-in round
  * before they take it on the card machine or in cash, from the same owner records the record
- * checks (amount, payment window, the phone payment). Read only: nothing is written, and the card
- * provider is not asked. Same permission as recording it.
+ * checks (amount, payment window, the phone payment). Nothing of the round is written. When the
+ * guest's phone payment may still take money, Payment first asks the card provider to end it
+ * (`resolveOnlinePayment`, no transaction held: an attempt the guest never confirmed is cancelled
+ * there), so staff learn before they charge the machine whether the phone payment went through,
+ * ended, or can't be stopped yet. Same permission as recording it.
  */
 export function createMerchantRoundPaymentPreview(options: {
   persistence: PersistentMerchantBffOptions;
   authentication: Pick<MerchantBffService, "authorize">;
   nextReference(): string;
   onUnexpected?(error: unknown): void;
+  /** Payment's open-attempt resolution with the Store's card provider (as for the record). */
+  resolveOnlinePayment?(paymentOperationReference: string): Promise<OpenPaymentAttemptResolution>;
 }) {
   const resolveScope = createMerchantStoreScope(options.persistence);
   const now = () => options.persistence.now();
@@ -790,82 +798,121 @@ export function createMerchantRoundPaymentPreview(options: {
     } catch {
       return fail("CARD_MACHINE_INPUT_INVALID");
     }
+    const first = await readPreview(input, session, command);
+    if (
+      first.preview.phonePayment !== "Open" ||
+      first.openOperation === null ||
+      options.resolveOnlinePayment === undefined
+    )
+      return first.preview;
+    let resolved: OpenPaymentAttemptResolution;
     try {
-      return await options.persistence.transactions.run((transaction) =>
-        withMerchantTransactionAuthorization(
-          {
-            transaction,
-            resolve: async () => {
-              const current = await resolveScope(
-                transaction,
-                input.sessionCookie,
-                counterOrderPermission,
-                session.sessionReference,
-              ).catch(onlyRefusal(() => fail("CARD_MACHINE_PERMISSION_DENIED")));
-              if ((await current.allowed()) !== true) return fail("CARD_MACHINE_PERMISSION_DENIED");
-              return current;
+      resolved = await options.resolveOnlinePayment(first.openOperation);
+    } catch (cause) {
+      try {
+        options.onUnexpected?.(cause);
+      } catch {
+        // Reporting never changes the answer.
+      }
+      return first.preview;
+    }
+    // Ended (declined, cancelled with the provider just now) or paid there: read it as it is now.
+    if (
+      resolved.status === "Failed" ||
+      resolved.status === "NoPayment" ||
+      resolved.status === "Paid"
+    )
+      return (await readPreview(input, session, command)).preview;
+    return first.preview;
+  };
+  async function readPreview(
+    input: { sessionCookie: unknown; csrf: unknown },
+    session: Awaited<ReturnType<MerchantBffService["authorize"]>>,
+    command: { orderReference: string; orderBatchReference: string },
+  ): Promise<{ preview: RoundPaymentPreview; openOperation: string | null }> {
+    let openOperation: string | null = null;
+    try {
+      const preview: RoundPaymentPreview = await options.persistence.transactions.run(
+        (transaction) =>
+          withMerchantTransactionAuthorization(
+            {
+              transaction,
+              resolve: async () => {
+                const current = await resolveScope(
+                  transaction,
+                  input.sessionCookie,
+                  counterOrderPermission,
+                  session.sessionReference,
+                ).catch(onlyRefusal(() => fail("CARD_MACHINE_PERMISSION_DENIED")));
+                if ((await current.allowed()) !== true)
+                  return fail("CARD_MACHINE_PERMISSION_DENIED");
+                return current;
+              },
+              recheck: async (current) => (await current.allowed()) === true,
+              denied: () => fail("CARD_MACHINE_PERMISSION_DENIED"),
             },
-            recheck: async (current) => (await current.allowed()) === true,
-            denied: () => fail("CARD_MACHINE_PERMISSION_DENIED"),
-          },
-          async (authority) => {
-            const resolved = authority.scope;
-            const allowed = () => authority.guard();
-            const tx = transaction as unknown as ConsumerTransaction;
-            const scope = {
-              tenantReference: String(resolved.selected.tenantReference),
-              brandReference: String(resolved.context.brand.brandReference),
-              storeReference: String(resolved.store.storeReference),
-            };
-            const payments = createPostgresCardMachinePaymentStore({
-              scope,
-              authorize: async (_tx, value) =>
-                value.orderReference === command.orderReference && (await allowed()),
-            });
-            if (
-              (await payments.loadByBatch(
+            async (authority) => {
+              const resolved = authority.scope;
+              const allowed = () => authority.guard();
+              const tx = transaction as unknown as ConsumerTransaction;
+              const scope = {
+                tenantReference: String(resolved.selected.tenantReference),
+                brandReference: String(resolved.context.brand.brandReference),
+                storeReference: String(resolved.store.storeReference),
+              };
+              const payments = createPostgresCardMachinePaymentStore({
+                scope,
+                authorize: async (_tx, value) =>
+                  value.orderReference === command.orderReference && (await allowed()),
+              });
+              if (
+                (await payments.loadByBatch(
+                  tx,
+                  command.orderReference,
+                  command.orderBatchReference,
+                )) !== null
+              )
+                return fail("CARD_MACHINE_ALREADY_PAID");
+              const entry = await resolveStaffEntry(tx, scope, allowed, command, {
+                now,
+                nextReference: options.nextReference,
+              });
+              if (entry === null || entry.kind === "CounterPickup")
+                return fail("CARD_MACHINE_NOT_FOUND");
+              if (entry.current === null) return fail("CARD_MACHINE_NOT_PAYABLE");
+              const preparation = entry.current.preparation;
+              if (String(parsePaymentInstant(now())) >= String(preparation.capacityExpiresAt))
+                return fail("CARD_MACHINE_PAYMENT_WINDOW_CLOSED");
+              const online = await payments.readOnlinePayment(
                 tx,
                 command.orderReference,
                 command.orderBatchReference,
-              )) !== null
-            )
-              return fail("CARD_MACHINE_ALREADY_PAID");
-            const entry = await resolveStaffEntry(tx, scope, allowed, command, {
-              now,
-              nextReference: options.nextReference,
-            });
-            if (entry === null || entry.kind === "CounterPickup")
-              return fail("CARD_MACHINE_NOT_FOUND");
-            if (entry.current === null) return fail("CARD_MACHINE_NOT_PAYABLE");
-            const preparation = entry.current.preparation;
-            if (String(parsePaymentInstant(now())) >= String(preparation.capacityExpiresAt))
-              return fail("CARD_MACHINE_PAYMENT_WINDOW_CLOSED");
-            const online = await payments.readOnlinePayment(
-              tx,
-              command.orderReference,
-              command.orderBatchReference,
-            );
-            const total = preparation.total.amountMinor;
-            return Object.freeze({
-              orderReference: command.orderReference,
-              orderBatchReference: command.orderBatchReference,
-              orderMinor: preparation.orderAllocation.amountMinor.toString(),
-              tipMinor: preparation.tip.amountMinor.toString(),
-              totalMinor: total.toString(),
-              cashTotalMinor: roundCashTotal(total).roundedMinor.toString(),
-              payBy: String(preparation.capacityExpiresAt),
-              enteredByStaff: !entry.guestRound,
-              cashAllowed: entry.guestRound,
-              phonePayment:
-                online.state === "Paid"
-                  ? ("Paid" as const)
-                  : online.state === "None"
-                    ? ("None" as const)
-                    : ("Started" as const),
-            });
-          },
-        ),
+              );
+              const total = preparation.total.amountMinor;
+              openOperation = online.state === "Open" ? online.paymentOperationReference : null;
+              return Object.freeze({
+                orderReference: command.orderReference,
+                orderBatchReference: command.orderBatchReference,
+                orderMinor: preparation.orderAllocation.amountMinor.toString(),
+                tipMinor: preparation.tip.amountMinor.toString(),
+                totalMinor: total.toString(),
+                cashTotalMinor: roundCashTotal(total).roundedMinor.toString(),
+                payBy: String(preparation.capacityExpiresAt),
+                enteredByStaff: !entry.guestRound,
+                cashAllowed: entry.guestRound,
+                phonePayment:
+                  online.state === "Paid"
+                    ? ("Paid" as const)
+                    : online.state === "None"
+                      ? ("None" as const)
+                      : online.state === "Open"
+                        ? ("Open" as const)
+                        : ("Started" as const),
+              });
+            },
+          ),
       );
+      return { preview, openOperation };
     } catch (error) {
       if (error instanceof CardMachinePaymentCommandError) throw error;
       if (
@@ -882,7 +929,7 @@ export function createMerchantRoundPaymentPreview(options: {
       }
       return keepingCause(() => fail("CARD_MACHINE_UNAVAILABLE"))(error);
     }
-  };
+  }
 }
 
 /** Whether the paid order or round went on to the kitchen (accepted) with its payment record. */

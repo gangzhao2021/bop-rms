@@ -229,6 +229,16 @@ it.each([
   expect(response.status).toBe(status);
   expect(await response.text()).not.toContain("paymentOperationReference");
 });
+it("batch 70: a guest paying a round staff already took at the table is told so in plain words", async () => {
+  const f = await setup();
+  f.create.mockRejectedValue(new PaymentIntentCreationError("PAYMENT_INTENT_PAID_AT_STORE"));
+  const response = await f.send();
+  expect(response.status).toBe(409);
+  expect(response.headers.get("retry-after")).toBeNull();
+  expect(((await response.json()) as { error: { code: string } }).error.code).toBe(
+    "payment_paid_at_store",
+  );
+});
 it("rejects mismatched owner session and unsupported status", async () => {
   const f = await setup();
   f.create.mockResolvedValue({
@@ -492,6 +502,8 @@ it.each([
   ["PAYMENT_INTENT_ALREADY_PAID", 409, "payment_already_paid"],
   ["PAYMENT_INTENT_PREPARATION_EXPIRED", 422, "payment_window_ended"],
   ["PAYMENT_INTENT_PERMISSION_DENIED", 404, "payment_not_found"],
+  // Batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): staff already took payment for it at the table.
+  ["PAYMENT_INTENT_PAID_AT_STORE", 409, "payment_paid_at_store"],
 ] as const)(
   "WP-2423 Q20: tells the customer why %s stops another card",
   async (code, status, named) => {
@@ -617,6 +629,7 @@ it("WP-2423 expected refusals: a refused next card is information; anything else
     ["PAYMENT_INTENT_RETRY_NOT_ALLOWED", "RETRY_PENDING"],
     ["PAYMENT_INTENT_ALREADY_PAID", "ALREADY_PAID"],
     ["PAYMENT_INTENT_PREPARATION_EXPIRED", "WINDOW_ENDED"],
+    ["PAYMENT_INTENT_PAID_AT_STORE", "PAID_AT_STORE"],
   ] as const) {
     const f = await setup();
     f.retry.mockRejectedValue(new PaymentIntentCreationError(code));

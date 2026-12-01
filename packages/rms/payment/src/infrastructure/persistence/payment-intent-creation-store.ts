@@ -156,6 +156,7 @@ export function createPostgresPaymentIntentCreationStore(
       return await work();
     } catch (error) {
       if (error instanceof PaymentIntentCreationError) throw error;
+      if (isPaidAtStoreRefusal(error)) return fail("PAYMENT_INTENT_PAID_AT_STORE");
       return fail();
     }
   };
@@ -544,6 +545,32 @@ export function createPostgresPaymentIntentCreationStore(
       });
     },
   });
+}
+
+/**
+ * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): the database refused a phone payment step
+ * (a new intent, a card retry or a card form hand-off) because staff already recorded the round as
+ * paid on the card machine or in cash (2000_962 names the constraint
+ * `card_machine_payment_recorded`), through however many wrappers carry the database's answer.
+ */
+export function isPaidAtStoreRefusal(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current !== null && typeof current === "object"; depth += 1) {
+    const value = current as {
+      code?: unknown;
+      constraint?: unknown;
+      diagnostic?: { sqlState?: unknown; constraint?: unknown } | null;
+      cause?: unknown;
+    };
+    if (
+      (value.code === "23514" && value.constraint === "card_machine_payment_recorded") ||
+      (value.diagnostic?.sqlState === "23514" &&
+        value.diagnostic.constraint === "card_machine_payment_recorded")
+    )
+      return true;
+    current = value.cause;
+  }
+  return false;
 }
 
 /** Pilot claim path with mandatory current owner admission inside the Payment transaction. */

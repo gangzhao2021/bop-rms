@@ -263,10 +263,12 @@ export function createPostgresCardMachinePaymentStore(options: {
       ]),
     /**
      * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): the batch's online (phone) payment, as the
-     * card-machine record's database check sees it. `None`: never started. `Closed`: every online
-     * intent's latest attempt ended Failed (declined, or cancelled with the card provider), so the
-     * phone can't take money for it any more. `Open`: an attempt may still take money. `Paid`: an
-     * attempt succeeded. The operation is the one Payment asks the card provider about.
+     * card-machine record's database check sees it (2000_962). `None`: never started. `Closed`:
+     * every online intent's latest attempt ended Failed (declined, or cancelled with the card
+     * provider) or never reached the guest (the card provider never created it for us: its create
+     * failed, timed out or is still running, so no card form was handed over), so the phone can't
+     * take money for it any more. `Open`: an attempt the provider created may still take money.
+     * `Paid`: an attempt succeeded. The operation is the one Payment asks the card provider about.
      */
     async readOnlinePayment(
       tx: AuditTransaction,
@@ -285,12 +287,16 @@ export function createPostgresCardMachinePaymentStore(options: {
           `SELECT i.payment_operation_id::text AS "operation",
  EXISTS (SELECT 1 FROM rms_payment.payment_terminal_fact f WHERE f.brand_id=i.brand_id AND f.store_id=i.store_id
   AND f.payment_intent_id=i.payment_intent_id AND f.terminal_outcome='Succeeded') AS "paid",
- EXISTS (SELECT 1 FROM rms_payment.payment_attempt a JOIN rms_payment.payment_terminal_fact f
-  ON f.brand_id=a.brand_id AND f.store_id=a.store_id AND f.payment_intent_id=a.payment_intent_id
-  AND f.payment_attempt_id=a.payment_attempt_id AND f.terminal_outcome='Failed'
+ NOT EXISTS (SELECT 1 FROM rms_payment.payment_attempt a
   WHERE a.brand_id=i.brand_id AND a.store_id=i.store_id AND a.payment_intent_id=i.payment_intent_id
   AND a.attempt_number=(SELECT max(l.attempt_number) FROM rms_payment.payment_attempt l
-   WHERE l.brand_id=i.brand_id AND l.store_id=i.store_id AND l.payment_intent_id=i.payment_intent_id)) AS "closed"
+   WHERE l.brand_id=i.brand_id AND l.store_id=i.store_id AND l.payment_intent_id=i.payment_intent_id)
+  AND EXISTS (SELECT 1 FROM rms_payment.payment_provider_observation o WHERE o.brand_id=a.brand_id
+   AND o.store_id=a.store_id AND o.payment_intent_id=a.payment_intent_id
+   AND o.payment_attempt_id=a.payment_attempt_id AND o.observation_kind='Snapshot')
+  AND NOT EXISTS (SELECT 1 FROM rms_payment.payment_terminal_fact f WHERE f.brand_id=a.brand_id
+   AND f.store_id=a.store_id AND f.payment_intent_id=a.payment_intent_id
+   AND f.payment_attempt_id=a.payment_attempt_id AND f.terminal_outcome='Failed')) AS "closed"
  FROM rms_payment.payment_intent i
  WHERE i.brand_id=$1 AND i.store_id=$2 AND i.order_id=$3 AND i.order_batch_id=$4
  ORDER BY i.created_at,i.payment_intent_id`,

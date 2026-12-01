@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import pg from "pg";
 import { it, vi } from "vitest";
 import { withPaidBatchAcceptance } from "../../../apps/api/src/merchant-card-machine-payment.ts";
+import { isPaidAtStoreRefusal } from "../../../packages/rms/payment/src/infrastructure/persistence/payment-intent-creation-store.ts";
 import { createPersistentMerchantOrderQueue } from "../../../apps/api/src/persistent-merchant-order-queue.ts";
 import { withIsolatedDatabase } from "../test-support/isolated-database.mjs";
 import { prepareRealStaffRoundStore } from "../test-support/real-staff-round-store.mjs";
@@ -209,23 +211,46 @@ it("staff take a guest's unpaid round on the card machine or in cash and the pho
             requestedAt,
           ],
         );
-        await admin.query(
+        if (outcome === "CreateUnknown" || outcome === "CreateRefused") {
+          // The guest tapped Pay and the card provider never created the payment: down or timed
+          // out (the answer is unknown), or it refused the create. Payment records what the
+          // creation service records; no card form was handed to the guest.
+          await admin.query(
+            "INSERT INTO rms_payment.payment_provider_observation (provider_observation_id,brand_id,store_id,payment_intent_id,payment_attempt_id,observation_kind,failure_code,retry_disposition,safe_reason_code,recorded_at) VALUES ($1,$2,$3,$4,$5,'Failure',$6,$7,$8,$9)",
+            [
+              refs.observation,
+              store.scope.brandReference,
+              store.scope.storeReference,
+              refs.intent,
+              refs.attempt,
+              outcome === "CreateUnknown" ? "Unknown" : "InvalidRequest",
+              outcome === "CreateUnknown" ? "Unknown" : "Never",
+              outcome === "CreateUnknown" ? "CREATE_RESULT_UNKNOWN" : "CREATE_REFUSED",
+              requestedAt,
+            ],
+          );
+          return refs;
+        }
+        await handOff(refs, round, requestedAt);
+        if (outcome !== "Open") await endPhonePayment(round, refs, outcome);
+        return refs;
+      };
+      /** TEST-ONLY: the card provider created the attempt; its card form can reach the guest. */
+      const handOff = (refs, round, at, client = admin, observation = refs.observation) =>
+        client.query(
           "INSERT INTO rms_payment.payment_provider_observation (provider_observation_id,brand_id,store_id,payment_intent_id,payment_attempt_id,observation_kind,normalized_status,provider_intent_reference,requested_minor,authorized_minor,captured_minor,refunded_minor,currency_code,evidence_digest,provider_observed_at,recorded_at) VALUES ($1,$2,$3,$4,$5,'Snapshot','RequiresCustomerAction',$6,$7,0,0,0,'CAD',$8,$9,$9)",
           [
-            refs.observation,
+            observation,
             store.scope.brandReference,
             store.scope.storeReference,
             refs.intent,
             refs.attempt,
             refs.providerIntent,
             round.total,
-            hash("observation" + n),
-            requestedAt,
+            hash("observation" + observation),
+            at,
           ],
         );
-        if (outcome !== "Open") await endPhonePayment(round, refs, outcome);
-        return refs;
-      };
       /** TEST-ONLY: the card provider's terminal answer for the attempt (declined or succeeded). */
       const endPhonePayment = async (round, refs, outcome) => {
         const at = new Date(Date.now() - 1000).toISOString();
@@ -434,7 +459,10 @@ it("staff take a guest's unpaid round on the card machine or in cash and the pho
       // ── 3. The guest started paying on the phone and stopped before confirming.
       const third = await placeGuestRound(0);
       const open = await seedPhonePayment(third, "Open");
-      assert.equal((await preview(server, third)).phonePayment, "Started");
+      // Opening the form asks the card provider first, before staff charge anything. It can't
+      // answer: the form says the phone payment may still go through (staff don't charge yet).
+      assert.equal((await preview(server, third)).phonePayment, "Open");
+      assert.deepEqual(asked, [third.operation]);
       // The database refuses a card-machine record while the phone payment may still take money,
       // whatever the caller read before (the race the record's own check can't see).
       await assert.rejects(
@@ -463,18 +491,20 @@ it("staff take a guest's unpaid round on the card machine or in cash and the pho
       // The card provider can't answer: refused, nothing recorded, staff try again shortly.
       provider = async () => ({ status: "Processing" });
       await assert.rejects(record(third), { code: "CARD_MACHINE_PHONE_PAYMENT_OPEN" });
-      assert.deepEqual(asked, [third.operation]);
+      assert.deepEqual(asked, [third.operation, third.operation]);
       assert.equal((await recorded()).length, 2);
       assert.equal(await acceptance(third.batch), 0);
-      // The provider cancels the attempt the guest never confirmed (as Payment records it); the
-      // record then goes through on the same tap.
+      // "Check again": the provider cancels the attempt the guest never confirmed (as Payment
+      // records it), so the form says it ended before staff charge; the record needs no question.
       provider = async () => {
         await endPhonePayment(third, open, "Failed");
         return { status: "Failed", notCompleted: true };
       };
+      assert.equal((await preview(server, third)).phonePayment, "Started");
+      assert.deepEqual(asked, [third.operation, third.operation, third.operation]);
       const viaProvider = await record(third);
       assert.deepEqual([viaProvider.status, viaProvider.acceptance], ["Recorded", "Accepted"]);
-      assert.deepEqual(asked, [third.operation, third.operation]);
+      assert.equal(asked.length, 3);
       assert.equal((await recorded()).length, 3);
 
       // ── 4. The guest's phone payment goes through while staff take the card machine: the
@@ -490,6 +520,141 @@ it("staff take a guest's unpaid round on the card machine or in cash and the pho
       await assert.rejects(record(fourth), { code: "CARD_MACHINE_PAID_ONLINE" });
       assert.equal((await preview(server, fourth)).phonePayment, "Paid");
       assert.equal((await recorded()).length, 3);
+
+      // ── 5. The card provider is down (review G13): the guest tapped Pay, the create got no
+      // answer, and the provider still can't be reached. No card form ever reached the guest, so
+      // staff take the round on the card machine without asking the provider anything.
+      provider = async () => ({ status: "Unavailable" });
+      const before = asked.length;
+      const down = await placeGuestRound(0);
+      const unanswered = await seedPhonePayment(down, "CreateUnknown");
+      assert.equal((await preview(server, down)).phonePayment, "Started");
+      const duringOutage = await record(down, { slipReference: "AUTH 7001" });
+      assert.deepEqual(
+        [duringOutage.status, duringOutage.amountMinor, duringOutage.acceptance],
+        ["Recorded", "735", "Accepted"],
+      );
+      assert.equal(asked.length, before, "the card provider was not needed");
+      assert.equal(await acceptance(down.batch), 1);
+      // The provider comes back and the old create's payment surfaces: its card form is never
+      // recorded for the guest any more (one way to pay a round), as the restricted API role.
+      const late = await store
+        .asApi((tx) => handOff(unanswered, down, new Date().toISOString(), tx, label(0x1d00)))
+        .then(
+          () => null,
+          (error) => error,
+        );
+      assert.ok(late !== null, "a late card form for a round paid on the machine is refused");
+      assert.equal(late.constraint ?? late.cause?.constraint, "card_machine_payment_recorded");
+      assert.equal(isPaidAtStoreRefusal(late), true, "the guest is told staff took payment");
+      // A refused create (the provider said no) is just as closable: cash at the table.
+      const refusedCreate = await placeGuestRound(0);
+      await seedPhonePayment(refusedCreate, "CreateRefused");
+      const refusedCash = await record(refusedCreate, { tenderedMinor: "735" });
+      assert.deepEqual([refusedCash.status, refusedCash.acceptance], ["Recorded", "Accepted"]);
+      assert.equal(asked.length, before);
+      assert.equal((await recorded()).length, 5);
+
+      // ── 6. Exactly one wins, with two transactions at once (the Batch lock). Two other
+      // database sessions stand in for the guest's phone and a slow staff write.
+      const phone = new Client(context.clientConfig);
+      const hold = new Client(context.clientConfig);
+      await phone.connect();
+      await hold.connect();
+      try {
+        for (const client of [phone, hold]) await client.query("SET lock_timeout = '60s'");
+        const waiting = async (sql, values) => {
+          for (let tries = 0; tries < 300; tries += 1) {
+            if ((await admin.query(sql, values)).rows[0].n > 0) return;
+            await sleep(50);
+          }
+          throw new Error("never waited: " + sql);
+        };
+        const advisoryWaiters =
+          "SELECT count(*)::int AS n FROM pg_locks WHERE locktype='advisory' AND NOT granted AND pid=$1";
+        const pidOf = async (client) =>
+          (await client.query("SELECT pg_backend_pid() AS p")).rows[0].p;
+
+        // a. The guest's phone is handing over a new card's form (retry after a decline, created
+        // by the provider) while staff record: staff wait for the phone, then are refused.
+        const raceA = await placeGuestRound(0);
+        const declinedA = await seedPhonePayment(raceA, "Failed");
+        const retryA = { ...declinedA, attempt: label(0x1d10), providerIntent: "pi_testrace0001" };
+        await phone.query("BEGIN");
+        await phone.query(
+          "INSERT INTO rms_payment.payment_attempt (payment_attempt_id,brand_id,store_id,payment_intent_id,attempt_number,provider,provider_environment,provider_idempotency_digest,created_at) VALUES ($1,$2,$3,$4,2,'Stripe','Test',$5,clock_timestamp())",
+          [
+            retryA.attempt,
+            store.scope.brandReference,
+            store.scope.storeReference,
+            retryA.intent,
+            hash("raceA"),
+          ],
+        );
+        await handOff(retryA, raceA, new Date().toISOString(), phone, label(0x1d11));
+        const staffA = record(raceA).then(
+          (value) => ({ value }),
+          (error) => ({ error }),
+        );
+        await waiting(
+          "SELECT count(*)::int AS n FROM pg_locks WHERE locktype='advisory' AND NOT granted",
+          [],
+        );
+        await phone.query("COMMIT");
+        const outcomeA = await staffA;
+        assert.equal(outcomeA.error?.code, "CARD_MACHINE_PHONE_PAYMENT_OPEN");
+        assert.equal((await recorded()).length, 5);
+        assert.equal(await acceptance(raceA.batch), 0);
+
+        // b. Staff record first (their write is held open after the card-machine row): the
+        // phone's card retry waits for staff, then is refused; staff's record stands.
+        const raceB = await placeGuestRound(0);
+        const declinedB = await seedPhonePayment(raceB, "Failed");
+        await hold.query("BEGIN");
+        await hold.query("LOCK TABLE platform_audit.audit_record IN SHARE MODE");
+        const staffB = record(raceB).then(
+          (value) => ({ value }),
+          (error) => ({ error }),
+        );
+        // Staff's transaction holds the Batch lock (its card-machine row is written) and waits
+        // to write its audit record.
+        await waiting(
+          "SELECT count(*)::int AS n FROM pg_locks l JOIN pg_locks r ON r.pid=l.pid WHERE l.locktype='advisory' AND l.granted AND r.locktype='relation' AND NOT r.granted",
+          [],
+        );
+        const phonePid = await pidOf(phone);
+        const retryB = phone
+          .query(
+            "INSERT INTO rms_payment.payment_attempt (payment_attempt_id,brand_id,store_id,payment_intent_id,attempt_number,provider,provider_environment,provider_idempotency_digest,created_at) VALUES ($1,$2,$3,$4,2,'Stripe','Test',$5,clock_timestamp())",
+            [
+              label(0x1d20),
+              store.scope.brandReference,
+              store.scope.storeReference,
+              declinedB.intent,
+              hash("raceB"),
+            ],
+          )
+          .then(
+            () => null,
+            (error) => error,
+          );
+        await waiting(advisoryWaiters, [phonePid]);
+        await hold.query("COMMIT");
+        const outcomeB = await staffB;
+        assert.deepEqual(
+          [outcomeB.value?.status, outcomeB.value?.acceptance],
+          ["Recorded", "Accepted"],
+        );
+        const refusedRetry = await retryB;
+        assert.equal(refusedRetry?.constraint, "card_machine_payment_recorded");
+        assert.equal(isPaidAtStoreRefusal(refusedRetry), true);
+        assert.equal((await recorded()).length, 6);
+      } finally {
+        await phone.query("ROLLBACK").catch(() => undefined);
+        await hold.query("ROLLBACK").catch(() => undefined);
+        await phone.end();
+        await hold.end();
+      }
       assert.deepEqual(
         await store.asApi(async (tx) => {
           const seen = await tx.query(
