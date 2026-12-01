@@ -2664,6 +2664,8 @@ async function exerciseCardMachinePartialRefund({
     ],
     ["CardMachine", "Captured", String(captured), "0", "0", true],
   );
+  // b69: a card-machine payment has no cash rounding (only a counter cash payment says one).
+  assert.equal(page.cashRoundingMinor, null);
   // Another Store of the Brand never reads it (row-level security on the Store scope).
   await assert.rejects(
     createMerchantRefundPaymentContext({

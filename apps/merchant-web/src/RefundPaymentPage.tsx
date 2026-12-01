@@ -1921,6 +1921,20 @@ export function nextFinancialSummary(
   if (event.kind === "Read") return { context: event.context, busy: false, message: "" };
   return { context: null, busy: false, message: event.message };
 }
+/**
+ * b69 (inventory 2026-11-30): what rounding a counter cash payment to 5 cents moved its amount by
+ * ($29.38 taken as $29.40: 2n); 0n for a card payment, an unknown amount or an older server.
+ */
+export function paymentCashRoundingMinor(context: Context | null): bigint {
+  return context?.paidInCash === true &&
+    context.capturedAmountMinor !== null &&
+    context.cashRoundingMinor !== undefined
+    ? BigInt(context.cashRoundingMinor)
+    : 0n;
+}
+/** A signed amount ("+$0.02", "−$0.02"), as Orders says its cash rounding. */
+const signedAmount = (value: bigint) =>
+  (value < 0n ? "−" : "+") + amount(String(value < 0n ? -value : value));
 export function PaymentFinancialSummary({
   initial,
   csrf,
@@ -1963,6 +1977,7 @@ export function PaymentFinancialSummary({
     return () => controller.abort();
     // onContext is the page's state setter (stable); a new initial value never rereads.
   }, [initial.paymentIntentReference, csrf, revision, refresh]);
+  const cashRounding = paymentCashRoundingMinor(context);
   return (
     <>
       {context ? (
@@ -1980,10 +1995,31 @@ export function PaymentFinancialSummary({
               <dt>{t("State")}</dt>
               <dd>{paymentStateLabel(context)}</dd>
             </div>
-            <div>
-              <dt>{t("Paid")}</dt>
-              <dd>{amount(context.capturedAmountMinor)}</dd>
-            </div>
+            {/* b69: a counter cash payment rounded to 5 cents says what the drawer took, its
+                rounding said, so the figures add up as on Orders and in the day's cash count. */}
+            {cashRounding !== 0n ? (
+              <>
+                <div>
+                  <dt>{t("Before cash rounding")}</dt>
+                  <dd>{amount(context.capturedAmountMinor)}</dd>
+                </div>
+                <div>
+                  <dt>{t("Cash rounding")}</dt>
+                  <dd>{signedAmount(cashRounding)}</dd>
+                </div>
+                <div>
+                  <dt>{t("Paid in cash")}</dt>
+                  <dd>
+                    {amount(String(BigInt(context.capturedAmountMinor ?? "0") + cashRounding))}
+                  </dd>
+                </div>
+              </>
+            ) : (
+              <div>
+                <dt>{t("Paid")}</dt>
+                <dd>{amount(context.capturedAmountMinor)}</dd>
+              </div>
+            )}
             <div>
               <dt>{t("Refunded")}</dt>
               <dd>{amount(context.confirmedRefundMinor)}</dd>

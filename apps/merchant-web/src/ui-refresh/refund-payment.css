@@ -98,9 +98,10 @@
   gap: 16px 32px;
   margin: 0;
 }
+/* b69: words that wrap to two lines (a phone) keep each row's amounts level. */
 .refund-summary dl > div {
   display: grid;
-  align-content: start;
+  align-content: space-between;
   gap: 4px;
   min-width: 0;
 }

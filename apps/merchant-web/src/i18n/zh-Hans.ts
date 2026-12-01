@@ -6493,6 +6493,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Paid bill for table {table}": "{table} 号桌已付账单",
   "Paid {time}": "付款时间 {time}",
   "Cash rounding": "现金取整",
+  "Before cash rounding": "现金取整前",
   "Total paid": "实付合计",
   "Paid by": "付款方式",
   "Paid in full. Close the table when the guests have left.": "已全部付清。客人离开后关台。",

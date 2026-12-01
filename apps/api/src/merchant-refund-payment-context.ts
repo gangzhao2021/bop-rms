@@ -311,6 +311,9 @@ export function createMerchantRefundPaymentContext(options: {
           // b13: the cash the drawer gave back for this payment's refunds (whole nickels), said
           // beside the refunded amount so both figures of one cash refund are on the page.
           cashGivenBackMinor: card.cash === undefined ? null : handedBack.toString(),
+          // b69: what rounding the cash to 5 cents moved the Order's amount by, as Payment
+          // recorded it ($29.38 taken as $29.40: "2"), so the page says what the drawer took.
+          cashRoundingMinor: card.cash === undefined ? null : card.cash.roundingMinor.toString(),
           currencyCode: "CAD" as const,
           capturedAmountMinor: captured.toString(),
           confirmedRefundMinor: confirmed.toString(),

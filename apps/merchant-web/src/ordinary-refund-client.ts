@@ -489,6 +489,9 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
         const withCashLeft = Object.hasOwn(reply, "cashLeftMinor");
         // b13: the cash given back for a cash payment's refunds (absent from an older server).
         const withCashGiven = Object.hasOwn(reply, "cashGivenBackMinor");
+        // b69: what rounding a cash payment to 5 cents moved its amount by (absent from an older
+        // server, and for a card payment: the page then says the amount paid alone).
+        const withRounding = Object.hasOwn(reply, "cashRoundingMinor");
         // b10: an order paid only in cash: the cash the guest can still hand back (absent from an
         // older server: the page falls back to the confirmed refunds).
         const withCashTakeBack = Object.hasOwn(reply, "cashTakeBackLeftMinor");
@@ -513,6 +516,7 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
           ...(withCash ? ["paidInCash"] : []),
           ...(withCashLeft ? ["cashLeftMinor"] : []),
           ...(withCashGiven ? ["cashGivenBackMinor"] : []),
+          ...(withRounding ? ["cashRoundingMinor"] : []),
           ...(withCashTakeBack ? ["cashTakeBackLeftMinor"] : []),
           ...(withUnreadable ? ["recoveryUnreadable"] : []),
         ]);
@@ -549,6 +553,14 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
             typeof cashGivenBackMinor !== "string" ||
             !/^(0|[1-9][0-9]{0,17})$/u.test(cashGivenBackMinor) ||
             BigInt(cashGivenBackMinor) % 5n !== 0n)
+        )
+          return fail();
+        const cashRoundingMinor = withRounding ? data.cashRoundingMinor : null;
+        if (
+          cashRoundingMinor !== null &&
+          (!paidInCash ||
+            typeof cashRoundingMinor !== "string" ||
+            !/^(0|-?[12])$/u.test(cashRoundingMinor))
         )
           return fail();
         const cashTakeBackLeftMinor = withCashTakeBack ? data.cashTakeBackLeftMinor : null;
@@ -597,6 +609,12 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
             BigInt(confirmedRefundMinor) + BigInt(pendingRefundMinor) > BigInt(capturedAmountMinor)
           )
             return fail();
+          // b69: the cash the drawer took is in whole nickels.
+          if (
+            cashRoundingMinor !== null &&
+            (BigInt(capturedAmountMinor) + BigInt(cashRoundingMinor as string)) % 5n !== 0n
+          )
+            return fail();
         } else if (
           data.currencyCode !== null ||
           data.capturedAmountMinor !== null ||
@@ -620,6 +638,11 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
           cashLeftMinor: cashLeftMinor as string | null,
           /** b13: the cash the drawer gave back for its refunds (null: not cash, older server). */
           cashGivenBackMinor: cashGivenBackMinor as string | null,
+          /**
+           * b69: a counter cash payment's rounding to 5 cents, as Payment recorded it ("2": $29.38
+           * taken as $29.40); absent for a card payment or from an older server.
+           */
+          ...(cashRoundingMinor === null ? {} : { cashRoundingMinor: cashRoundingMinor as string }),
           currencyCode: data.paymentState === "Captured" ? ("CAD" as const) : null,
           capturedAmountMinor,
           confirmedRefundMinor,

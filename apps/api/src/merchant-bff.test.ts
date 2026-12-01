@@ -5428,6 +5428,10 @@ it("protects refund payment context and preserves unknown amounts", async () => 
   expect(((await (await send()).json()) as Record<string, unknown>).cashTakeBackLeftMinor).toBe(
     "2245",
   );
+  // b69: a counter cash payment's rounding to 5 cents reaches the Payments page; none is not sent.
+  query.mockResolvedValueOnce({ ...data, paidInCash: true, cashRoundingMinor: "2" } as never);
+  expect(((await (await send()).json()) as Record<string, unknown>).cashRoundingMinor).toBe("2");
+  expect(Object.hasOwn((await (await send()).json()) as object, "cashRoundingMinor")).toBe(false);
   // b10: money taken back that could not be read is said so, not dropped.
   query.mockResolvedValueOnce({ ...data, recoveryUnreadable: true } as never);
   expect(((await (await send()).json()) as Record<string, unknown>).recoveryUnreadable).toBe(true);

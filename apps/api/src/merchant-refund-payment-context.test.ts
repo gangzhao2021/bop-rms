@@ -356,6 +356,29 @@ describe("a counter cash payment", () => {
       pendingRefundMinor: "0",
     });
   });
+  // b69 (inventory 2026-11-30): $29.38 taken as $29.40 in cash. The Payments page read "Paid
+  // $29.38" with no rounding, so a manager counting the drawer thought it was 2 cents short. The
+  // reply says the cash rounding Payment recorded, so the page can say what the drawer took.
+  it("b69: says the cash rounding the payment recorded, beside the Order's amount", async () => {
+    cash(card(2938n, 2n), []);
+    d.ordinary.mockResolvedValue({ confirmedMinor: 0n, pendingMinor: 0n });
+    const f = setup();
+    expect(await f.operation(f.input)).toMatchObject({
+      paidInCash: true,
+      capturedAmountMinor: "2938",
+      cashRoundingMinor: "2",
+      cashLeftMinor: "2940",
+    });
+    cash(card(367n, -2n), [refund("OrdinaryRefund", 365n, id(31))]);
+    d.ordinary.mockResolvedValue({ confirmedMinor: 367n, pendingMinor: 0n });
+    expect(await setup().operation(f.input)).toMatchObject({
+      capturedAmountMinor: "367",
+      cashRoundingMinor: "-2",
+      confirmedRefundMinor: "367",
+      cashGivenBackMinor: "365",
+      cashLeftMinor: "0",
+    });
+  });
   it("a cancellation still to give back owes the rest of the Order", async () => {
     cash(card(2243n, 2n), [refund("OrdinaryRefund", 435n, id(31))]);
     d.ordinary.mockResolvedValue({ confirmedMinor: 437n, pendingMinor: 0n });

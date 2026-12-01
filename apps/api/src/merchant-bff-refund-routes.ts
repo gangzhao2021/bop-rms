@@ -438,6 +438,10 @@ export function installMerchantRefundRoutes(
           cashLeftMinor: result.cashLeftMinor,
           // b13: the cash the drawer gave back for its refunds (null when not a cash payment).
           cashGivenBackMinor: result.cashGivenBackMinor,
+          // b69: a counter cash payment's rounding to 5 cents (sent only for a cash payment).
+          ...("cashRoundingMinor" in result && typeof result.cashRoundingMinor === "string"
+            ? { cashRoundingMinor: result.cashRoundingMinor }
+            : {}),
           currencyCode: result.currencyCode,
           capturedAmountMinor: result.capturedAmountMinor,
           confirmedRefundMinor: result.confirmedRefundMinor,
