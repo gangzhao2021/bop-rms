@@ -172,7 +172,8 @@ it("lists a comp undone with who, why and the money back, in zh-Hans too", async
   expect(container.textContent).toContain(
     "Mapo tofu · Comped · Food quality · Undone · Dish taken off the bill · by Li, 05:38",
   );
-  expect(container.textContent).toContain("+$14.13 incl. tax");
+  // Batch 76 (b70 live): its dish left the bill with the comp, so nothing went back on the bill.
+  expect(container.textContent).not.toContain("+$14.13");
   document.body.replaceChildren();
   setLanguageForTest("zh-Hans");
   const zh = await mount(<CompRecordsNote detail={detailWith(undone)} timeZone="UTC" />);

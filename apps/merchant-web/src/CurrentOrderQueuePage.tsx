@@ -76,7 +76,7 @@ import { useRememberedAlertSound } from "./alert-sound.js";
 import { serviceOperationReference } from "./service-control-client.js";
 import { StatePanel } from "@bop-rms/ui";
 import { playKitchenChime } from "./alert-chime.js";
-import { orderWhen, storeTime, unbrokenWhen } from "./StoreTime.js";
+import { orderWhen, roundWhen, storeTime, unbrokenWhen } from "./StoreTime.js";
 export { orderWhen };
 import { compedText, compRecordLabel, partCompedText } from "./ItemCompAction.js";
 import { CompUndoAction, compUndoneText } from "./CompUndoAction.js";
@@ -102,7 +102,7 @@ import { Fragment, useContext, useEffect, useId, useMemo, useRef, useState } fro
 import { useStaffSessionLive } from "./staff-session-reads.js";
 import { browserOffline, useStaleRetry } from "./stale-read.js";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
-import { StaffRoundPaymentAction } from "./StaffRoundPaymentAction.js";
+import { PhonePaymentStoppedContext, StaffRoundPaymentAction } from "./StaffRoundPaymentAction.js";
 import { createCounterOrderClient } from "./staff-order-entry.js";
 import { CounterCancelAction, counterCancelReasonText } from "./CounterCancelAction.js";
 import {
@@ -261,7 +261,11 @@ export function todayContinuesOnNextPage(
 export function statusTabCount(
   view: Pick<
     CurrentOrderQueue,
-    "items" | "nextAfterOrderReference" | "todayOrderCount" | "unreadable"
+    | "items"
+    | "nextAfterOrderReference"
+    | "todayOrderCount"
+    | "unreadable"
+    | "earlierDayNotListedCount"
   >,
   after: string | null,
   filters: CurrentOrderFilters,
@@ -273,8 +277,12 @@ export function statusTabCount(
   // not) is the earlier-day Orders listed with today's. The server lists at most 50 of them; at 50
   // more may stay on the page of the day they were opened and still show under Today there.
   const earlierListed = view.items.length + view.unreadable.length - ordersPageSize;
+  // Batch 76: the server lists every table still seated beside up to 50 other earlier-day Orders,
+  // and counts the others it left off (absent: none); those show under Today on later pages. An
+  // older server sends no count, and at 50 listed more may have been left off.
+  const notListed = view.earlierDayNotListedCount;
   if (
-    earlierListed >= ordersPageSize ||
+    (notListed === undefined && earlierListed >= ordersPageSize) ||
     after !== null ||
     today === null ||
     view.todayOrderCount === undefined ||
@@ -288,6 +296,7 @@ export function statusTabCount(
   // Today's orders are the server's count; fewer than 50 earlier days' listed means all are here.
   return (
     view.todayOrderCount +
+    (notListed ?? 0) +
     filterCurrentOrderItems(view.items, filters).filter(
       (order) => (order.businessDate ?? order.listedBusinessDate) !== today,
     ).length
@@ -598,6 +607,10 @@ export function CurrentOrderLines({
    */
   readonly counterCashRoundingMinor?: string | undefined;
 }) {
+  const phoneStopped = useContext(PhonePaymentStoppedContext).stopped;
+  // Batch 76 (b69 live): a round sent after midnight but before the business day's cutoff is
+  // today's work, dated as Orders files it.
+  const businessDay = useStoreBusinessDay();
   const totals = lines.totals;
   const cancelledRefund = cancelledItemsRefund(lines.items);
   const refunds: readonly OrderRefundRow[] =
@@ -783,7 +796,12 @@ export function CurrentOrderLines({
         ) : item.cancellation === null &&
           failedPaymentBatches?.has(item.orderBatchReference) === true ? (
           <span className="order-line-cancellation">
-            <strong>{t("Payment failed · don't prepare")}</strong>
+            <strong>
+              {/* Batch 76 (b72 live): staff stopped the guest's phone payment to take it here. */}
+              {phoneStopped.has(item.orderBatchReference)
+                ? t("Taking payment at the table · don't prepare yet")
+                : t("Payment failed · don't prepare")}
+            </strong>
           </span>
         ) : null}
         {item.cancellation !== null ? (
@@ -903,7 +921,12 @@ export function CurrentOrderLines({
                             : ""}
                         {batch.submittedAt === null ? null : (
                           <time className="order-round__time" dateTime={batch.submittedAt}>
-                            {orderWhen(batch.submittedAt, rounds.timeZone, rounds.today ?? null)}
+                            {roundWhen(
+                              batch.submittedAt,
+                              rounds.timeZone,
+                              rounds.today ?? null,
+                              businessDay,
+                            )}
                           </time>
                         )}
                       </h3>
@@ -1413,7 +1436,10 @@ export function orderRefundRows(
               : t("Refund not given yet")
             : toCard
               ? t("Round {sequence} refund on its way", { sequence })
-              : t("Round {sequence} not refunded yet", { sequence }),
+              : // Batch 76 (b75 live): cash is given back from the drawer, not refunded.
+                batch.paidWithStaff?.method === "Cash"
+                ? t("Round {sequence} cash not given back yet", { sequence })
+                : t("Round {sequence} not refunded yet", { sequence }),
         amount: money(amount),
         pending: true,
       });
@@ -1749,8 +1775,12 @@ export function cardMachinePaymentText(
   paid: bigint,
   refunded: bigint,
   toRefund = 0n,
-  /** WP-2423 M52: a counter order paid in cash ("Paid in cash $22.45 · change $27.55"). */
-  cash: { readonly changeMinor: string } | null = null,
+  /**
+   * WP-2423 M52: a counter order paid in cash ("Paid in cash $22.45 · change $27.55"). Batch 76
+   * (b73 live): `toGiveBack`, a table's cash rounds, whose cancellations still to give back from
+   * the drawer are said as the card machine's are ("· $7.75 to give back in cash").
+   */
+  cash: { readonly changeMinor: string; readonly toGiveBack?: boolean } | null = null,
 ): string {
   const money = (minor: bigint) =>
     orderMoney({ amountMinor: minor.toString(), currencyCode: "CAD" });
@@ -1767,11 +1797,15 @@ export function cardMachinePaymentText(
         : refunded > 0n
           ? t("Paid in cash {paid} · change {change} · {refunded} given back", values)
           : t("Paid in cash {paid} · change {change}", values);
+    const toGive =
+      cash.toGiveBack === true && toRefund > 0n && refunded < paid
+        ? t(" · {amount} to give back in cash", { amount: money(toRefund) })
+        : "";
     return refunded >= paid
       ? t("Paid in cash {paid} · given back in full", values)
       : refunded > 0n
-        ? t("Paid in cash {paid} · {refunded} given back", values)
-        : t("Paid in cash {paid}", values);
+        ? t("Paid in cash {paid} · {refunded} given back", values) + toGive
+        : t("Paid in cash {paid}", values) + toGive;
   }
   return (
     t("Paid on card machine ") +
@@ -1817,7 +1851,12 @@ export function cardMachineRoundsText(
   }
   return paid === 0n
     ? null
-    : cardMachinePaymentText(paid, refunded, toRefund, inCash ? { changeMinor: "0" } : null);
+    : cardMachinePaymentText(
+        paid,
+        refunded,
+        toRefund,
+        inCash ? { changeMinor: "0", toGiveBack: true } : null,
+      );
 }
 
 /**
@@ -1960,12 +1999,16 @@ export function CompRecordsNote({
               " · " +
               compUndoneText(entry, timeZone)}
           </span>{" "}
-          <span className="bop-amount">
-            {"+" +
-              orderMoney({ amountMinor: entry.amountMinor, currencyCode: "CAD" }) +
-              " " +
-              t("incl. tax")}
-          </span>
+          {/* Batch 76 (b70 live): a comp undone because its dish left the bill put nothing back
+              on it (the dish went with its comp), so no "+$7.06" is read as added. */}
+          {entry.reversalReasonCode === "DISH_REMOVED" ? null : (
+            <span className="bop-amount">
+              {"+" +
+                orderMoney({ amountMinor: entry.amountMinor, currencyCode: "CAD" }) +
+                " " +
+                t("incl. tax")}
+            </span>
+          )}
         </li>
       ))}
       {/* v15 batch 9 (DEC-TAX-WHOLE-RECEIPT): the bill's tax is worked out once, after the comps;
@@ -2034,11 +2077,32 @@ export function OnlineRefundNote({
       amountMinor: minor.toString(),
       currencyCode: order.paidOnline?.currencyCode ?? "CAD",
     });
+  // Batch 76 (b74 live, orders 10 and 13): an order paid online, on the card machine and in cash
+  // and refunded in full read "Refunded $5.37 of the online payment." above Total refunded
+  // −$22.02. With refunds on the card machine or in cash too, the first line says the whole amount
+  // and each way it went back.
+  const machineBack = BigInt(position.tenders?.cardMachine.refundedMinor ?? "0"),
+    cashBack = BigInt(position.tenders?.cash.refundedMinor ?? "0");
+  const refundedLine =
+    refunded > 0n && machineBack + cashBack > 0n
+      ? t("Refunded {total} across the ways it was paid: {parts}.", {
+          total: amount(refunded + machineBack + cashBack),
+          parts: [
+            t("{amount} online", { amount: amount(refunded) }),
+            machineBack > 0n
+              ? t("{amount} on the card machine", { amount: amount(machineBack) })
+              : "",
+            cashBack > 0n ? t("{amount} in cash", { amount: amount(cashBack) }) : "",
+          ]
+            .filter((part) => part !== "")
+            .join(" · "),
+        })
+      : refunded > 0n
+        ? t("Refunded {refunded} of the online payment.", { refunded: amount(refunded) })
+        : "";
   return (
     <p className="order-counter-note order-online-refunds" role="note">
-      {refunded > 0n
-        ? t("Refunded {refunded} of the online payment.", { refunded: amount(refunded) })
-        : ""}
+      {refundedLine}
       {/* WP-2423 M16: never sent, sent and waiting, and to be made on the card machine, apart. */}
       {awaiting > 0n
         ? wordGap() +
@@ -2161,7 +2225,8 @@ export function PaperSlipDifferenceNote({
                     : entry.method === "Cash"
                       ? t("Took the wrong amount")
                       : t("Charged the wrong amount"),
-                name: entry.recordedBy,
+                // Batch 76 (b70 live): the viewer's own entry in their language (zh "你").
+                name: entry.recordedBy === "You" ? t("You") : entry.recordedBy,
                 manager: entry.byManager ? t(" (a manager, above $5.00)") : "",
               },
             )}
@@ -2531,6 +2596,21 @@ export function unpaidGuestRoundGuidance(canCancel: boolean, canTakePayment = fa
 }
 
 /**
+ * Batch 76 (b72 live): a guest round whose phone payment staff stopped here to take it at the
+ * table. Never "ask them to finish paying on their phone": that phone can't pay it any more.
+ */
+export function stoppedPhoneRoundGuidance(canCancel: boolean): string {
+  return (
+    t(
+      " Don't prepare it yet: the guest's phone payment was stopped so it can be taken at the table, and nothing was charged on it. Take it below on the card machine or in cash; their phone can't pay this round any more.",
+    ) +
+    (canCancel
+      ? t(" If they won't pay, cancel it below.")
+      : t(" If they won't pay, ask a manager to cancel it."))
+  );
+}
+
+/**
  * WP-2423: an unpaid dine-in round. A failed payment — or, since item 5, a round with no payment
  * started (a round staff entered and nobody recorded as paid on the card machine) — is cancelled
  * automatically at its payment deadline; staff are told when, in Store time, before it happens, and
@@ -2541,6 +2621,8 @@ export function paymentDueText(
   timeZone: string | undefined,
   now?: number,
   staffRound = false,
+  /** Batch 76 (b72 live): staff stopped the guest's phone payment to take it at the table. */
+  stoppedForTable = false,
 ): string {
   if (due.cancelsAt === null)
     return staffRound
@@ -2548,6 +2630,10 @@ export function paymentDueText(
       : t("Awaiting payment");
   const passed = now !== undefined && Date.parse(due.cancelsAt) <= now;
   const at = storeTime(due.cancelsAt, timeZone);
+  if (stoppedForTable && !staffRound)
+    return passed
+      ? t("Not paid in time · being cancelled automatically")
+      : t("Taking payment at the table · cancelled automatically at {at} unless paid", { at });
   if (due.status === "Failed")
     return passed
       ? t("Payment failed · being cancelled automatically")
@@ -2864,7 +2950,20 @@ function QueuedOrderLines({
         position={state.detail.paymentPosition}
         fetcher={refundCheck?.fetcher}
       />
-      <CompRecordsNote detail={state.detail} timeZone={timeZone} />
+      {/* Batch 76 (b70 live): the side panel offers Undo too, as the order's full page does. */}
+      <CompRecordsNote
+        detail={state.detail}
+        timeZone={timeZone}
+        undo={
+          refundCheck === undefined
+            ? undefined
+            : {
+                csrf: refundCheck.csrf,
+                fetcher: refundCheck.fetcher,
+                onSettled: refundCheck.onChecked,
+              }
+        }
+      />
       <CurrentOrderLines
         lines={state.detail.lines}
         refundCheck={refundCheck}
@@ -3166,6 +3265,7 @@ function OrderStatusNotes({
   readonly position?: CurrentOrderDetail["paymentPosition"] | undefined;
 }) {
   const day = useOrdersBusinessDay();
+  const phoneStopped = useContext(PhonePaymentStoppedContext).stopped;
   return (
     <>
       {now === undefined ? null : <AcceptanceDeadline order={order} now={now} />}
@@ -3237,7 +3337,13 @@ function OrderStatusNotes({
             {order.batches.length > 1 || order.tableBill?.billRoundNumbers !== undefined
               ? t("Round {sequence}: ", { sequence: billRoundNumber(order, batch) })
               : ""}
-            {paymentDueText(batch.paymentDue, timeZone, now, batch.staffRound !== null)}
+            {paymentDueText(
+              batch.paymentDue,
+              timeZone,
+              now,
+              batch.staffRound !== null,
+              phoneStopped.has(batch.orderBatchReference),
+            )}
           </span>
         ),
       )}
@@ -3378,9 +3484,15 @@ export function orderAmountNote(
   const cash =
     order.counter?.paidOnCardMachine?.cash != null ||
     order.batches.some((batch) => batch.paidWithStaff?.method === "Cash");
-  const parts = [machine ? t("Card machine") : null, cash ? t("Cash") : null, refund].filter(
-    (part) => part !== null,
-  );
+  // Batch 76 (b72 live, order 5): with another way, a phone payment is named too, so the note
+  // lists every way the order was paid; a row paid only online still has no note.
+  const phone = order.paidOnline !== null && BigInt(order.paidOnline.amountMinor) > 0n;
+  const parts = [
+    phone && (machine || cash) ? t("Online") : null,
+    machine ? t("Card machine") : null,
+    cash ? t("Cash") : null,
+    refund,
+  ].filter((part) => part !== null);
   return parts.length === 0 ? null : parts.join(" · ");
 }
 
@@ -3514,7 +3626,8 @@ export function orderRecordRows(
    */
   roundNumber: (round: number) => number = (round) => round,
 ): readonly { readonly key: string; readonly label: string; readonly text: string }[] {
-  const when = (at: string) => orderWhen(at, timeZone, today);
+  // Batch 76 (b67 build, zh 390): a date and its time never part ("11月27日周" / "五 01:32").
+  const when = (at: string) => unbrokenWhen(orderWhen(at, timeZone, today));
   const rows: { key: string; label: string; text: string }[] = [];
   const table = orderType !== "Pickup";
   for (const accepted of record.accepted)
@@ -3663,6 +3776,7 @@ function OrderDetailBody({
   readonly action?:
     ((order: QueuedOrder, batch: QueuedOrder["batches"][number]) => React.ReactNode) | undefined;
 }) {
+  const phoneStopped = useContext(PhonePaymentStoppedContext).stopped;
   // Orders v3 (Owner 2026-10-26): what the panel says and offers for one round — its staff
   // entry, cancellation, payment or acceptance, then its step. A table's rounds carry it above
   // their items (see CurrentOrderLines), a pickup's one batch here.
@@ -3811,26 +3925,39 @@ function OrderDetailBody({
       ) : batch.paymentDue !== null ? (
         <p className="order-workbench-closed" role="note">
           <span className="order-accept-by" data-tier={paymentDueTier(batch.paymentDue, now)}>
-            {paymentDueText(batch.paymentDue, timeZone, now, batch.staffRound !== null)}
+            {paymentDueText(
+              batch.paymentDue,
+              timeZone,
+              now,
+              batch.staffRound !== null,
+              phoneStopped.has(batch.orderBatchReference),
+            )}
           </span>
-          {batch.paymentDue.status === "Failed"
-            ? order.canRecordCardMachinePayment &&
-              batch.staffRound === null &&
-              batch.paymentDue.cancelsAt !== null &&
-              (now === undefined || Date.parse(batch.paymentDue.cancelsAt) > now)
-              ? // Batch 72 (v15 b70 live): never "declined" unless the card was; a phone payment
-                // that ended may also have been stopped (by staff, to take it here).
-                t(
-                  " Don't prepare it yet: the guest's phone payment didn't go through, and nothing was charged on it. Take it below on the card machine or in cash. Unpaid, it is cancelled automatically and nobody is charged.",
-                )
-              : t(
-                  " Don't prepare it; it will not be charged. If the guest still wants these items, they can order them again.",
-                )
-            : batch.staffRound !== null
-              ? t(
-                  " Charge it on the card machine and record it below; the kitchen starts it once recorded. If it isn't recorded in time, it is cancelled and its items go back to stock.",
-                )
-              : unpaidGuestRoundGuidance(batch.canCancelUnpaid, order.canRecordCardMachinePayment)}
+          {phoneStopped.has(batch.orderBatchReference) &&
+          batch.staffRound === null &&
+          order.canRecordCardMachinePayment
+            ? stoppedPhoneRoundGuidance(batch.canCancelUnpaid)
+            : batch.paymentDue.status === "Failed"
+              ? order.canRecordCardMachinePayment &&
+                batch.staffRound === null &&
+                batch.paymentDue.cancelsAt !== null &&
+                (now === undefined || Date.parse(batch.paymentDue.cancelsAt) > now)
+                ? // Batch 72 (v15 b70 live): never "declined" unless the card was; a phone payment
+                  // that ended may also have been stopped (by staff, to take it here).
+                  t(
+                    " Don't prepare it yet: the guest's phone payment didn't go through, and nothing was charged on it. Take it below on the card machine or in cash. Unpaid, it is cancelled automatically and nobody is charged.",
+                  )
+                : t(
+                    " Don't prepare it; it will not be charged. If the guest still wants these items, they can order them again.",
+                  )
+              : batch.staffRound !== null
+                ? t(
+                    " Charge it on the card machine and record it below; the kitchen starts it once recorded. If it isn't recorded in time, it is cancelled and its items go back to stock.",
+                  )
+                : unpaidGuestRoundGuidance(
+                    batch.canCancelUnpaid,
+                    order.canRecordCardMachinePayment,
+                  )}
         </p>
       ) : batch.kitchenRelease !== null ? (
         // WP-2423 M04: accepted and paid, on its way to the kitchen (or late).
@@ -4694,7 +4821,9 @@ export function ordersSummaryParts(
   const earlierOrders = view.items.filter(
     (order) => earlierDayUnfinished(order, listedDay) || earlierDayStillOpen(order, today),
   );
-  const earlier = earlierOrders.length;
+  // Batch 76 (b69 live, TM2 "50 from earlier days" with ~65 open pickups): with those the first
+  // page could not list, as the server counted them.
+  const earlier = earlierOrders.length + (view.earlierDayNotListedCount ?? 0);
   // Batch 57 (v15 batch 56 live): "89 orders today · 1 to accept · 46 from earlier days" while the
   // one to accept was the earlier days' 11/4 table order. Each part says how many of its own
   // orders wait; together they are the To accept tab's orders.
@@ -4755,9 +4884,27 @@ function OrderAttention({
       order.heldStock === null && (order.earlierOpenPickup || earlierDayWaiting(order, day)),
   );
   const outage = view.items.some((order) => order.acceptanceHold !== null);
-  if (holding.length === 0 && unfinished.length === 0 && !outage) return null;
+  // Batch 76 (b69 live, TM2): those the first page could not list are counted too, and said where
+  // they are, so "45 orders from earlier days" is never read as all of them.
+  const notListed = view.earlierDayNotListedCount ?? 0;
+  if (holding.length === 0 && unfinished.length === 0 && notListed === 0 && !outage) return null;
+  const unfinishedCount = unfinished.length + notListed;
   const unfinishedList = (
     <ul>
+      {notListed === 0 ? null : (
+        <li key="not-listed">
+          <p className="order-attention__hint">
+            {notListed === 1
+              ? t(
+                  "1 more from an earlier day isn't listed here. It is on a later page, under the day it was ordered.",
+                )
+              : t(
+                  "{count} more from earlier days aren't listed here. They are on later pages, under the day they were ordered.",
+                  { count: notListed },
+                )}
+          </p>
+        </li>
+      )}
       {unfinished.map((order) => (
         <li key={order.orderReference}>
           <div>
@@ -4784,14 +4931,14 @@ function OrderAttention({
   return (
     <section className="order-attention" aria-labelledby="order-attention-heading">
       <h2 id="order-attention-heading">{t("Needs attention")}</h2>
-      {unfinished.length === 0 ? null : unfinished.length === 1 ? (
+      {unfinishedCount === 0 ? null : unfinishedCount === 1 && notListed === 0 ? (
         unfinishedList
       ) : (
         // Batch 55 (v15 batch 54 live, 46 of them): as on the kitchen display, many earlier days'
         // orders are one line that opens, so today's orders stay on the first screen.
         <details className="order-attention__earlier">
           <summary>
-            {t("{count} orders from earlier days aren't finished", { count: unfinished.length })}
+            {t("{count} orders from earlier days aren't finished", { count: unfinishedCount })}
           </summary>
           {unfinishedList}
         </details>
@@ -4956,6 +5103,18 @@ export function CurrentOrderQueuePage({
   const unknownOutcomes = useRef(new Set<string>());
   const servingOrders = useRef(new Set<string>());
   const [servingBusy, setServingBusy] = useState(false);
+  // Batch 76 (b72 live): rounds whose phone payment staff stopped here to take it at the table.
+  const [stoppedRounds, setStoppedRounds] = useState<ReadonlySet<string>>(() => new Set());
+  const phoneStoppedRounds = useMemo(
+    () => ({
+      stopped: stoppedRounds,
+      onStopped: (orderBatchReference: string) =>
+        setStoppedRounds((current) =>
+          current.has(orderBatchReference) ? current : new Set(current).add(orderBatchReference),
+        ),
+    }),
+    [stoppedRounds],
+  );
   // Coordinator 2026-10-30: per round, dishes that couldn't come off the bill and what to do.
   const [removeRefusals, setRemoveRefusals] = useState<
     Readonly<Record<string, PayLaterRemoveRefusal>>
@@ -5779,977 +5938,985 @@ export function CurrentOrderQueuePage({
     </fieldset>
   );
   return (
-    <WorkspacePage
-      className="orders-page"
-      back={
-        single ? (
-          <Link
-            to={{
-              pathname: "/operations/orders",
-              // The list as staff left it, when they came from it.
-              search: ordersListSearch(readOrdersListSearch(listSearchFromLink(location.state))),
-            }}
-          >
-            <span aria-hidden="true">←</span> {t("All orders")}
-          </Link>
-        ) : null
-      }
-      title={
-        single
-          ? detail === undefined
-            ? t("Order")
-            : t("Order {orderNumber}", { orderNumber: orderLabel(detail.order, businessDay) })
-          : t("Orders")
-      }
-      meta={
-        single ? (
-          detail === undefined ? (
-            storeLabel
-          ) : (
-            `${orderTypeLabel[detail.order.orderType]} · ${orderChannelLabel(orderChannel(detail.order))}`
+    <PhonePaymentStoppedContext.Provider value={phoneStoppedRounds}>
+      <WorkspacePage
+        className="orders-page"
+        back={
+          single ? (
+            <Link
+              to={{
+                pathname: "/operations/orders",
+                // The list as staff left it, when they came from it.
+                search: ordersListSearch(readOrdersListSearch(listSearchFromLink(location.state))),
+              }}
+            >
+              <span aria-hidden="true">←</span> {t("All orders")}
+            </Link>
+          ) : null
+        }
+        title={
+          single
+            ? detail === undefined
+              ? t("Order")
+              : t("Order {orderNumber}", { orderNumber: orderLabel(detail.order, businessDay) })
+            : t("Orders")
+        }
+        meta={
+          single ? (
+            detail === undefined ? (
+              storeLabel
+            ) : (
+              `${orderTypeLabel[detail.order.orderType]} · ${orderChannelLabel(orderChannel(detail.order))}`
+            )
+          ) : state.kind === "Ready" ? (
+            <OrdersSummaryLine
+              parts={ordersSummaryParts(state.view, today, awaitingCount, ordersDay)}
+            />
+          ) : null
+        }
+        status={
+          updatedAt === null ? null : (
+            <span className="orders-page__updated">
+              {t("Updated {time}", {
+                time: storeTime(new Date(updatedAt).toISOString(), timeZone),
+              })}
+            </span>
           )
-        ) : state.kind === "Ready" ? (
-          <OrdersSummaryLine
-            parts={ordersSummaryParts(state.view, today, awaitingCount, ordersDay)}
-          />
-        ) : null
-      }
-      status={
-        updatedAt === null ? null : (
-          <span className="orders-page__updated">
-            {t("Updated {time}", {
-              time: storeTime(new Date(updatedAt).toISOString(), timeZone),
-            })}
-          </span>
-        )
-      }
-      actions={
+        }
+        actions={
+          <>
+            <button
+              ref={refreshButton}
+              type="button"
+              className="orders-page__quiet"
+              aria-label={single ? t("Refresh order") : t("Refresh orders")}
+              onClick={() => reload(null)}
+              disabled={state.kind === "Loading" || servingBusy}
+            >
+              {t("Refresh")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={soundOn}
+              className="order-sound-toggle"
+              onClick={toggleSound}
+            >
+              <SoundIcon on={soundOn} />
+              {soundOn ? t("Sound on") : t("Sound off")}
+            </button>
+          </>
+        }
+      >
         <>
-          <button
-            ref={refreshButton}
-            type="button"
-            className="orders-page__quiet"
-            aria-label={single ? t("Refresh order") : t("Refresh orders")}
-            onClick={() => reload(null)}
-            disabled={state.kind === "Loading" || servingBusy}
-          >
-            {t("Refresh")}
-          </button>
-          <button
-            type="button"
-            aria-pressed={soundOn}
-            className="order-sound-toggle"
-            onClick={toggleSound}
-          >
-            <SoundIcon on={soundOn} />
-            {soundOn ? t("Sound on") : t("Sound off")}
-          </button>
-        </>
-      }
-    >
-      <>
-        {state.kind === "Ready" ? (
-          <CurrentOrderQueueRows
-            single={single}
-            pageLink={(order) => (
-              <Link
-                className="order-panel__page-link"
-                to={`/operations/orders/${order.orderReference}`}
-                state={{ ordersListSearch: listSearch }}
-              >
-                {t("Open full page")}
-              </Link>
-            )}
-            view={sortedView ?? state.view}
-            fresh={fresh}
-            timeZone={timeZone}
-            now={now}
-            paymentPosition={detail?.paymentPosition}
-            paymentPositions={positions}
-            records={
-              detail === undefined
-                ? records
-                : new Map([[detail.order.orderReference, detail.record]])
-            }
-            itemRefunds={
-              detail === undefined
-                ? itemRefunds
-                : new Map([[detail.order.orderReference, batchesRefundedEarlier(detail)]])
-            }
-            expanded={expanded}
-            visibleOrderReferences={visibleOrderReferences}
-            before={
-              <>
-                {/* WP-2423 store-service-controls (v15 M30 live check): the Store's pause and its
+          {state.kind === "Ready" ? (
+            <CurrentOrderQueueRows
+              single={single}
+              pageLink={(order) => (
+                <Link
+                  className="order-panel__page-link"
+                  to={`/operations/orders/${order.orderReference}`}
+                  state={{ ordersListSearch: listSearch }}
+                >
+                  {t("Open full page")}
+                </Link>
+              )}
+              view={sortedView ?? state.view}
+              fresh={fresh}
+              timeZone={timeZone}
+              now={now}
+              paymentPosition={detail?.paymentPosition}
+              paymentPositions={positions}
+              records={
+                detail === undefined
+                  ? records
+                  : new Map([[detail.order.orderReference, detail.record]])
+              }
+              itemRefunds={
+                detail === undefined
+                  ? itemRefunds
+                  : new Map([[detail.order.orderReference, batchesRefundedEarlier(detail)]])
+              }
+              expanded={expanded}
+              visibleOrderReferences={visibleOrderReferences}
+              before={
+                <>
+                  {/* WP-2423 store-service-controls (v15 M30 live check): the Store's pause and its
                     5-minute warning come first, above the earlier days' orders that need
                     attention, so staff see on the first screen that guests can't order. */}
-                {single ? null : (
-                  <>
-                    <PaidOrderSwitchLine csrf={csrf} {...(fetcher ? { fetcher } : {})} />
-                    {pauseStoreReference === undefined ? null : (
-                      <PauseOrderingControl
-                        csrf={csrf}
-                        storeReference={pauseStoreReference}
-                        fetcher={fetcher}
-                      />
-                    )}
-                    {state.view.pickupHour === undefined ? null : (
-                      <PickupHourNoticeLine notice={state.view.pickupHour} timeZone={timeZone} />
-                    )}
-                  </>
-                )}
-                {released !== null ? (
-                  <p className="order-queue-released" role="status">
-                    {released}
-                  </p>
-                ) : null}
-                {state.view.unreadable.length > 0 ? (
-                  <p className="order-queue-stale" role="alert">
-                    {state.view.unreadable.length === 1 &&
-                    state.view.unreadable[0]?.orderNumber != null
-                      ? t(
-                          "Order {number} can't be shown here right now. The other orders are up to date. Tell the store's owner.",
-                          { number: state.view.unreadable[0].orderNumber },
-                        )
-                      : t(
-                          "{count} orders can't be shown here right now. The other orders are up to date. Tell the store's owner.",
-                          { count: String(state.view.unreadable.length) },
-                        )}
-                  </p>
-                ) : null}
-                {!soundOn && !single && awaitingCount > 0 ? (
-                  <div className="order-sound-notice" role="status">
-                    <p>
-                      {soundResumes
-                        ? t("Sound turns back on at your next tap on this screen.")
-                        : t("Sound is off. New orders won't ring on this screen.")}
-                    </p>
-                    {soundResumes ? null : (
-                      <button type="button" onClick={toggleSound}>
-                        {t("Turn sound on")}
-                      </button>
-                    )}
-                  </div>
-                ) : null}
-                {acceptAllTargets.length >= 2 || acceptAll.summary !== null ? (
-                  <div className="order-accept-all">
-                    {acceptAllTargets.length >= 2 ? (
-                      <button
-                        type="button"
-                        disabled={acceptAll.running || offline || servingBusy}
-                        onClick={() => void runAcceptAll()}
-                      >
-                        {acceptAll.running
-                          ? t("Accepting…")
-                          : t("Accept all {count}", { count: acceptAllTargets.length })}
-                      </button>
-                    ) : null}
-                    <SlowWaitNotice busy={acceptAll.running} />
-                    {acceptAll.summary === null ? null : <p role="status">{acceptAll.summary}</p>}
-                  </div>
-                ) : null}
-                {stale === "No" ? null : (
-                  <p className="order-queue-stale" role="status">
-                    {stale === "ServerProblem"
-                      ? floorServerProblemText + wordGap() + t("Showing the last update.")
-                      : t(
-                          "Orders could not be refreshed. Showing the last update; retrying automatically.",
-                        )}
-                  </p>
-                )}
-                {single ? null : (
-                  <OrderAttention
-                    view={state.view}
-                    today={businessDay}
-                    onOpen={openOrder}
-                    onShowHeld={() => setPhaseFilter("OutageHeld")}
-                  />
-                )}
-                {single ? null : (
-                  <div className="order-toolbar">
-                    {/* Figma v2: the statuses staff switch between most, with how many are here. */}
-                    <div
-                      className="order-status-filters"
-                      role="group"
-                      aria-label={t("Show orders")}
-                    >
-                      {segments.map(([phase, label]) => {
-                        const counted = statusTabCount(state.view, after, {
-                          orderNumber: orderNumberSearch,
-                          type: typeFilter,
-                          channel: channelFilter,
-                          phase,
-                          day: dayFilter,
-                          today,
-                        });
-                        // Batch 63 (F21, v15: "To accept" had no number while the header said
-                        // "1 to accept"): with more pages, To accept still says the header's count.
-                        const count =
-                          counted === null &&
-                          phase === "AwaitingAcceptance" &&
-                          after === null &&
-                          orderNumberSearch.trim() === "" &&
-                          typeFilter === "All" &&
-                          channelFilter === "All"
-                            ? awaitingCount
-                            : counted;
-                        return (
-                          <button
-                            key={phase}
-                            type="button"
-                            aria-pressed={phaseFilter === phase}
-                            onClick={() => setPhaseFilter(phase)}
-                            // Batch 63 (F21): on a phone the tabs scroll sideways in their own row;
-                            // a tab reached by Tab is brought fully into it, ring and all.
-                            onFocus={(event) =>
-                              event.currentTarget.scrollIntoView?.({
-                                block: "nearest",
-                                inline: "nearest",
-                              })
-                            }
-                          >
-                            {label}
-                            {count === null ? null : (
-                              <span className="order-status-filters__count">{count}</span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="order-toolbar__tools">
-                      <div className="order-filter">
-                        <button
-                          ref={filterButton}
-                          type="button"
-                          className="order-filter__toggle"
-                          aria-expanded={filtersOpen}
-                          aria-controls="order-filter-panel"
-                          onClick={() => setFiltersOpen((value) => !value)}
-                        >
-                          {t("Filter")}
-                          {filtersApplied === 0 ? null : (
-                            <span className="order-filter__applied">{filtersApplied}</span>
-                          )}
-                        </button>
-                        {filtersOpen ? (
-                          <div
-                            id="order-filter-panel"
-                            ref={filterPanel}
-                            className="order-filter__panel"
-                            role="dialog"
-                            aria-label={t("Filter orders on this page")}
-                            onKeyDown={(event) => {
-                              if (event.key !== "Escape") return;
-                              event.stopPropagation();
-                              closeFilters();
-                            }}
-                          >
-                            <div className="order-filter__head">
-                              <h2>{t("Filter")}</h2>
-                              <button
-                                type="button"
-                                className="order-panel__close"
-                                onClick={closeFilters}
-                              >
-                                <span aria-hidden="true">×</span>
-                                <span className="visually-hidden">{t("Close filters")}</span>
-                              </button>
-                            </div>
-                            {today === null
-                              ? null
-                              : chips(
-                                  t("Date"),
-                                  dayFilter,
-                                  (value) => setDayFilter(value === "All" ? "All" : "Today"),
-                                  [
-                                    ["Today", t("Today")],
-                                    ["All", t("All days")],
-                                  ],
-                                )}
-                            {chips(t("Order type"), typeFilter, setTypeFilter, [
-                              ["All", t("All types")],
-                              ["DineIn", t("Dine-in")],
-                              ["Pickup", t("Pickup")],
-                            ])}
-                            {chips(t("Channel"), channelFilter, setChannelFilter, [
-                              ["All", t("All channels")],
-                              // Batch 63 (F30): only the channels this store's orders come in by
-                              // (and the one chosen), never one it does not use.
-                              ...orderChannelFilterOptions
-                                .filter(
-                                  (option) =>
-                                    option.value === channelFilter ||
-                                    state.view.items.some(
-                                      (order) => orderChannel(order) === option.value,
-                                    ),
-                                )
-                                .map((option) => [option.value, option.label] as const),
-                            ])}
-                            {chips(t("Order status"), phaseFilter, setPhaseFilter, [
-                              ["All", t("All statuses")],
-                              ["Submitted", t("Submitted")],
-                              ["Accepted", t("Accepted")],
-                              ["Rejected", t("Rejected")],
-                              ["Cancelled", t("Cancelled")],
-                              ["OutageHeld", t("Taken offline — needs a decision")],
-                              ["Expired", t("Expired · refunded")],
-                              ["AwaitingPayment", t("Awaiting payment")],
-                              ["NotCollected", t("Not collected")],
-                              ["ReEntered", t("Paid on paper · entered again")],
-                            ])}
-                            <p className="order-filter__scope">
-                              {t("Filters look only at the orders loaded on this page.")}
-                            </p>
-                            <div className="order-filter__actions">
-                              <button
-                                type="button"
-                                onClick={clearOrderFilters}
-                                disabled={!hasOrderFilters}
-                              >
-                                {t("Clear filters")}
-                              </button>
-                              <button
-                                type="button"
-                                className="order-filter__show"
-                                onClick={closeFilters}
-                              >
-                                {/* Batch 63 (F23, v15: "Show 96 orders" beside "All 131"): the
-                                    tab's own count for the same filters. */}
-                                {(filterShowCount ?? filteredOrders.length) === 1
-                                  ? t("Show 1 order")
-                                  : t("Show {count} orders", {
-                                      count: filterShowCount ?? filteredOrders.length,
-                                    })}
-                              </button>
-                            </div>
-                          </div>
-                        ) : null}
-                      </div>
-                      <input
-                        className="order-toolbar__search"
-                        type="search"
-                        aria-label={t("Exact order number")}
-                        placeholder={t("Search order number")}
-                        value={orderNumberSearch}
-                        maxLength={40}
-                        autoComplete="off"
-                        onChange={(event) => setOrderNumberSearch(event.target.value)}
-                      />
-                    </div>
-                  </div>
-                )}
-                {!single && state.view.items.length > 0 && filteredOrders.length === 0 ? (
-                  <StatePanel heading={t("No orders match these filters")} status>
-                    <p>
-                      {t(
-                        "Filters look only at the orders loaded on this page. Clear the filters, or look for older orders on the next page.",
-                      )}
-                    </p>
-                  </StatePanel>
-                ) : null}
-              </>
-            }
-            after={(() => {
-              if (single) return null;
-              // Orders v2 (Owner 2026-10-26): the count and the pager speak only where they add
-              // something — history (all days, an older page), a filtered view, or a busy day whose
-              // earlier orders run onto the next page. Today's view that fits says nothing.
-              const history = today === null || dayFilter === "All" || after !== null;
-              const todaySpills = !history && todayContinuesOnNextPage(state.view, today);
-              const pager = (history || todaySpills) && state.view.nextAfterOrderReference !== null;
-              if (!history && !todaySpills && !hasOrderFilters) return null;
-              return (
-                <div className="order-paging">
-                  <p className="order-queue-filter-count" aria-live="polite">
-                    {todaySpills && !hasOrderFilters
-                      ? t("Today's earlier orders are on the next page.")
-                      : orderCountText({
-                          shown: filteredOrders.length,
-                          total: viewOrderCount(
-                            state.view.items,
-                            orderNumberSearch,
-                            dayFilter,
-                            today,
-                          ),
-                          filtered: hasOrderFilters,
-                          olderPage: after !== null,
-                          morePages: state.view.nextAfterOrderReference !== null,
-                        })}
-                  </p>
-                  {hasOrderFilters ? (
-                    <button type="button" onClick={clearOrderFilters}>
-                      {t("Clear order filters")}
-                    </button>
-                  ) : null}
-                  {after !== null ? (
-                    <button type="button" onClick={() => reload(null)} disabled={servingBusy}>
-                      {t("First page")}
-                    </button>
-                  ) : null}
-                  {pager ? (
-                    <button
-                      type="button"
-                      disabled={servingBusy}
-                      onClick={() => reload(state.view.nextAfterOrderReference)}
-                    >
-                      {t("Next page")}
-                    </button>
-                  ) : null}
-                </div>
-              );
-            })()}
-            detail={(order, open, roundHead) => (
-              <CurrentOrderDetails
-                revision={linesRevision}
-                fetcher={fetcher}
-                lines={
-                  detail !== undefined ? (
+                  {single ? null : (
                     <>
-                      <PickupContactPanel
-                        contact={detail.pickupContact}
-                        timeZone={timeZone}
-                        orderReference={detail.order.orderReference}
-                        csrf={csrf}
-                        fetcher={fetcher}
-                        onRemoved={rereadAfterContactRemoval}
-                      />
-                      <LiveOnlineRefundNote
-                        order={detail.order}
-                        position={detail.paymentPosition}
-                        fetcher={fetcher}
-                      />
-                      <CompRecordsNote
-                        detail={detail}
-                        timeZone={timeZone}
-                        undo={{ csrf, fetcher, onSettled: () => reload(after) }}
-                      />
-                      <WithRoundPhones
-                        csrf={csrf}
-                        diningSessionReference={detail.order.diningSessionReference}
-                        fetcher={fetcher}
-                      >
-                        {(phones) => (
-                          <TableRefundReasonsContext.Consumer>
-                            {(refundReasons) => (
-                              <CurrentOrderLines
-                                lines={detail.lines}
-                                cancelledBatches={storeCancelledBatches(detail.view)}
-                                refusedBatches={storeRefusedBatches(detail.view)}
-                                unpaidCancelledBatches={unpaidCancelledBatches(detail.view)}
-                                failedPaymentBatches={failedPaymentBatches(detail.view)}
-                                removedItems={removedUnpaidItems(detail.view)}
-                                soldOutItems={soldOutRemovedItems(detail.view)}
-                                removedFromBillMinor={detail.order.tableBill?.removedMinor}
-                                waitingBatches={waitingForStaffBatches(detail.view)}
-                                refundRows={orderRefundRows(
-                                  detail.order,
-                                  detail.lines,
-                                  detail.paymentPosition,
-                                  detail.record,
-                                  (at) => orderWhen(at, timeZone, businessDay),
-                                  refundReasons,
-                                )}
-                                billRounding={orderBill(detail.order)}
-                                tableTaken={orderTableTaken(detail.order)}
-                                counterCashRoundingMinor={orderCounterCashRoundingMinor(
-                                  detail.order,
-                                )}
-                                rounds={
-                                  detail.order.orderType === "DineIn"
-                                    ? {
-                                        batches: detail.order.batches,
-                                        head: roundHead,
-                                        timeZone,
-                                        today: businessDay,
-                                        phones,
-                                        number: (batch) => billRoundNumber(order, batch),
-                                        // b22: under the round's dishes, as on Tables.
-                                        action: (batch) =>
-                                          roundTakeOff(
-                                            order,
-                                            batch,
-                                            detail.lines.items,
-                                            orderBill(detail.order)?.rounds?.get(
-                                              batch.orderBatchReference,
-                                            )?.totalMinor,
-                                          ),
-                                      }
-                                    : undefined
-                                }
-                                refundCheck={{
-                                  orderReference: order.orderReference,
-                                  csrf,
-                                  fetcher,
-                                  onChecked: () => reload(after),
-                                }}
-                              />
-                            )}
-                          </TableRefundReasonsContext.Consumer>
-                        )}
-                      </WithRoundPhones>
-                    </>
-                  ) : open ? (
-                    <>
-                      <QueuedOrderLines
-                        orderReference={order.orderReference}
-                        client={client}
-                        revision={linesRevision}
-                        roundHead={roundHead}
-                        roundAction={(batch, read, loading) =>
-                          roundTakeOff(
-                            order,
-                            batch,
-                            read?.lines.items,
-                            read === undefined
-                              ? undefined
-                              : orderBill(read.order)?.rounds?.get(batch.orderBatchReference)
-                                  ?.totalMinor,
-                            loading,
-                          )
-                        }
-                        timeZone={timeZone}
-                        today={businessDay}
-                        batches={order.batches}
-                        roundNumber={(batch) => billRoundNumber(order, batch)}
-                        onDetail={(read) => {
-                          setPositions((current) =>
-                            current.get(order.orderReference) === read.paymentPosition
-                              ? current
-                              : new Map(current).set(order.orderReference, read.paymentPosition),
-                          );
-                          setRecords((current) =>
-                            new Map(current).set(order.orderReference, read.record),
-                          );
-                          const refunded = batchesRefundedEarlier(read);
-                          setItemRefunds((current) =>
-                            sameSet(current.get(order.orderReference), refunded)
-                              ? current
-                              : new Map(current).set(order.orderReference, refunded),
-                          );
-                        }}
-                        refundCheck={{
-                          orderReference: order.orderReference,
-                          csrf,
-                          fetcher,
-                          onChecked: () => reload(after),
-                        }}
-                      />
-                    </>
-                  ) : null
-                }
-                order={order}
-                csrf={csrf}
-                locked={servingBusy}
-                onChanged={refreshInPlace}
-                onBusy={(busy) => {
-                  if (busy) servingOrders.current.add(order.orderReference);
-                  else servingOrders.current.delete(order.orderReference);
-                  setServingBusy(servingOrders.current.size > 0);
-                  if (servingOrders.current.size === 0 && refreshAfterServing.current) {
-                    refreshAfterServing.current = false;
-                    refreshInPlace();
-                  }
-                }}
-              />
-            )}
-            rowAction={
-              single
-                ? undefined
-                : (order) => {
-                    const batches = order.batches.filter((batch) =>
-                      acceptsInRow(order, batch, now ?? Date.now()),
-                    );
-                    if (batches.length > 0)
-                      return (
-                        <fieldset disabled={servingBusy}>
-                          {batches.map((batch) => acceptAction(order, batch))}
-                        </fieldset>
-                      );
-                    // Orders v2: a counter order to charge opens the order, where the payment is
-                    // recorded with its amount.
-                    if (
-                      order.canRecordCardMachinePayment &&
-                      counterAwaitingCardMachine(order, now ?? Date.now())
-                    )
-                      return (
-                        <button
-                          type="button"
-                          className="order-next-fill"
-                          onClick={() => openOrder(order)}
-                        >
-                          {/* A paper order was paid then: its payment is recorded, never charged. */}
-                          {order.counter?.recordedAfterOutage
-                            ? t("Record paper payment")
-                            : t("Charge")}
-                        </button>
-                      );
-                    // Orders v2: an accepted pickup is handed over on Pickup (the code is checked there).
-                    return handoverReady(order, now ?? Date.now()) ? (
-                      <HandoverLink order={order} className="order-next-text" />
-                    ) : null;
-                  }
-            }
-            action={(order, batch) => (
-              <>
-                {actionDone[batch.orderBatchReference] !== undefined ? (
-                  <p role="status" className="order-action-done">
-                    {actionDone[batch.orderBatchReference]}
-                  </p>
-                ) : null}
-                {
-                  // WP-2423 (2026-10-16): an ended earlier-day Order still holding stock.
-                  heldStockStep(order, batch) ? (
-                    <fieldset disabled={servingBusy}>
-                      <HeldStockReleaseAction
-                        key={"held-" + batch.orderBatchReference}
-                        order={order}
-                        csrf={csrf}
-                        fetcher={fetcher}
-                        onSettled={(outcome) => {
-                          // WP-2423 (2026-10-16 v15): confirm the release; the reread then drops
-                          // the order from "still holding stock".
-                          if (outcome === "Released")
-                            setReleased(
-                              heldStockReleasedText(
-                                order,
-                                order.businessDate === null
-                                  ? null
-                                  : businessDateLabel(order.businessDate, businessDay),
-                              ),
-                            );
-                          reload(after);
-                        }}
-                      />
-                    </fieldset>
-                  ) : // WP-2423 (v15 751dd768): a sent counter order not paid yet is charged and
-                  // recorded here too (the counter page may have been reloaded or closed).
-                  counterPaymentStep(order, batch) ? (
-                    <fieldset disabled={servingBusy}>
-                      <StaffRoundPaymentAction
-                        key={"counter-pay-" + batch.orderBatchReference}
-                        subject="order"
-                        label={
-                          order.counter?.recordedAfterOutage
-                            ? t("Record the paper order's payment")
-                            : t("Take payment")
-                        }
-                        csrf={csrf}
-                        fetcher={fetcher}
-                        orderReference={order.orderReference}
-                        orderBatchReference={batch.orderBatchReference}
-                        amountDueMinor={order.counter?.amountDueMinor ?? null}
-                        payBy={order.counter?.payBy ?? null}
-                        loadAmountDue={(signal) =>
-                          client
-                            .loadDetail(order.orderReference, signal)
-                            .then((detail) => detail.order.counter?.amountDueMinor ?? null)
-                        }
-                        recordedAfterOutage={order.counter?.recordedAfterOutage ?? false}
-                        timeZone={timeZone}
-                        onRecorded={() => reload(after)}
-                      />
-                      {/* WP-2423 M127: a guest who isn't paying: cancel it, items back to stock. */}
-                      {order.counter?.canCancelUnpaid === true && order.currentVersion !== null ? (
-                        <CounterCancelAction
-                          orderReference={order.orderReference}
-                          orderBatchReference={batch.orderBatchReference}
-                          orderNumber={order.orderNumber}
-                          expectedOrderVersion={order.currentVersion}
+                      <PaidOrderSwitchLine csrf={csrf} {...(fetcher ? { fetcher } : {})} />
+                      {pauseStoreReference === undefined ? null : (
+                        <PauseOrderingControl
                           csrf={csrf}
-                          {...(fetcher === undefined ? {} : { fetcher })}
-                          onCancelled={() => reload(after)}
-                        />
-                      ) : null}
-                    </fieldset>
-                  ) : // WP-2423 D5: an unpaid round staff entered is recorded as paid here too. The list
-                  // leaves its amount out (the one-order read builds it when the form is opened).
-                  staffRoundPaymentStep(order, batch) && batch.staffRound != null ? (
-                    <fieldset disabled={servingBusy}>
-                      <StaffRoundPaymentAction
-                        key={"round-pay-" + batch.orderBatchReference}
-                        csrf={csrf}
-                        fetcher={fetcher}
-                        orderReference={order.orderReference}
-                        orderBatchReference={batch.orderBatchReference}
-                        amountDueMinor={batch.staffRound.amountDueMinor}
-                        loadAmountDue={(signal) =>
-                          client
-                            .loadDetail(order.orderReference, signal)
-                            .then(
-                              (detail) =>
-                                detail.order.batches.find(
-                                  (entry) =>
-                                    entry.orderBatchReference === batch.orderBatchReference,
-                                )?.staffRound?.amountDueMinor ?? null,
-                            )
-                        }
-                        recordedAfterOutage={batch.staffRound.recordedAfterOutage}
-                        timeZone={timeZone}
-                        onRecorded={() => reload(after)}
-                      />
-                    </fieldset>
-                  ) : guestRoundPaymentStep(order, batch) ? (
-                    <fieldset disabled={servingBusy}>
-                      <StaffRoundPaymentAction
-                        key={"guest-round-pay-" + batch.orderBatchReference}
-                        label={t("Take payment at the table")}
-                        csrf={csrf}
-                        fetcher={fetcher}
-                        orderReference={order.orderReference}
-                        orderBatchReference={batch.orderBatchReference}
-                        amountDueMinor={null}
-                        loadRoundDue={(signal) =>
-                          createCounterOrderClient(csrf, fetcher ?? fetch).previewRoundPayment(
-                            order.orderReference,
-                            batch.orderBatchReference,
-                            signal,
-                          )
-                        }
-                        stopPhonePayment={(signal) =>
-                          createCounterOrderClient(csrf, fetcher ?? fetch).stopRoundPhonePayment(
-                            order.orderReference,
-                            batch.orderBatchReference,
-                            signal,
-                          )
-                        }
-                        payBy={batch.paymentDue?.cancelsAt ?? null}
-                        recordedAfterOutage={false}
-                        timeZone={timeZone}
-                        onRecorded={() => reload(after)}
-                      />
-                    </fieldset>
-                  ) : cardMachineRefundStep(order, batch) ? (
-                    <fieldset disabled={servingBusy}>
-                      <CardMachineRefundAction
-                        key={"card-refund-" + batch.orderBatchReference}
-                        order={order}
-                        batch={batch}
-                        owedMinor={cardMachineOwed(order)}
-                        csrf={csrf}
-                        fetcher={fetcher}
-                        onSettled={refreshInPlace}
-                      />
-                    </fieldset>
-                  ) : // b22: taking dishes off the bill sits under the round's dishes (roundTakeOff).
-                  takeOffInLines(order, batch) ? null : !batch.canRequestAcceptance &&
-                    (batch.canCancel ||
-                      batch.canCancelItems ||
-                      batch.canCantMake ||
-                      batch.canKeep) ? (
-                    <fieldset disabled={servingBusy} className="order-cancel-actions">
-                      {/* DEC-PAID-ORDER-AUTO-ACCEPT: stops a pickup's automatic refund. */}
-                      {batch.canKeep ? (
-                        <MakingByHandAction
-                          key={"keep-" + batch.orderBatchReference}
-                          order={order}
-                          batch={batch}
-                          csrf={csrf}
+                          storeReference={pauseStoreReference}
                           fetcher={fetcher}
-                          onSettled={settledWith(batch.orderBatchReference)}
-                          failure={actionFailed[batch.orderBatchReference] ?? null}
-                          onFailed={failedWith(batch.orderBatchReference)}
                         />
-                      ) : null}
-                      {batch.canCantMake ? (
-                        <CantMakeRefundAction
-                          key={"cant-make-" + batch.orderBatchReference}
-                          order={order}
-                          batch={batch}
-                          csrf={csrf}
-                          fetcher={fetcher}
-                          onSettled={settledWith(batch.orderBatchReference)}
-                        />
-                      ) : batch.canCancel ? (
-                        <StaffOrderCancelAction
-                          key={batch.orderBatchReference + ":" + String(order.currentVersion)}
-                          order={order}
-                          batch={batch}
-                          csrf={csrf}
-                          fetcher={fetcher}
-                          onSettled={() => reload(after)}
-                        />
-                      ) : null}
-                      {/* WP-2423 Q6 step 2: items are chosen from the order's lines (order detail). */}
-                      {!batch.canCancelItems ? null : detail !== undefined ? (
-                        <StaffItemCancelAction
-                          key={
-                            "items-" +
-                            batch.orderBatchReference +
-                            ":" +
-                            String(order.currentVersion)
-                          }
-                          order={order}
-                          batch={batch}
-                          lines={detail.lines.items}
-                          csrf={csrf}
-                          fetcher={fetcher}
-                          onSettled={() => reload(after)}
-                        />
-                      ) : (
-                        <Link
-                          className="order-cancel-items-link"
-                          to={`/operations/orders/${order.orderReference}`}
-                          state={{ ordersListSearch: listSearch }}
-                        >
-                          {t("Cancel items")}
-                        </Link>
                       )}
-                    </fieldset>
-                  ) : batch.canRequestAcceptance ? (
-                    <fieldset disabled={servingBusy}>
-                      {order.acceptanceHold !== null &&
-                      order.acceptanceHold.orderBatchReference === batch.orderBatchReference ? (
-                        // WP-2423 Q9-G1: paid during an outage — accept or refund.
-                        <AcceptanceHoldDecision
-                          order={order}
-                          hold={order.acceptanceHold}
-                          csrf={csrf}
-                          timeZone={timeZone}
-                          fetcher={fetcher}
-                          onSettled={() => reload(after)}
-                          accept={
-                            <OrderAcceptanceAction
-                              key={batch.orderBatchReference}
-                              resumeUnknown={unknownOutcomes.current.has(batch.orderBatchReference)}
-                              paused={offline}
-                              held={acceptAll.running}
-                              accepted={acceptedByAll.has(batch.orderBatchReference)}
-                              csrf={csrf}
-                              closeWith="RefundInstead"
-                              orderNumber={acceptRoundNumber(order.orderNumber, batch.sequence)}
-                              operation={() => {
-                                let operation = operations.current.get(batch.orderBatchReference);
-                                if (!operation) {
-                                  operation = createOrderAcceptanceClient(fetcher).prepare({
-                                    acceptanceReference: serviceOperationReference(),
-                                    operationReference: serviceOperationReference(),
-                                    orderReference: order.orderReference,
-                                    orderBatchReference: batch.orderBatchReference,
-                                    expectedOrderVersion: order.currentVersion ?? 0,
-                                  });
-                                  operations.current.set(batch.orderBatchReference, operation);
-                                }
-                                return operation;
-                              }}
-                              onUnknown={() =>
-                                unknownOutcomes.current.add(batch.orderBatchReference)
-                              }
-                              onRejected={() => {
-                                operations.current.delete(batch.orderBatchReference);
-                                unknownOutcomes.current.delete(batch.orderBatchReference);
-                              }}
-                              onChanged={refreshInPlace}
-                              onAccepted={() => {
-                                operations.current.delete(batch.orderBatchReference);
-                                unknownOutcomes.current.delete(batch.orderBatchReference);
-                                reload(after);
-                              }}
-                            />
-                          }
-                        />
-                      ) : (
-                        <>
-                          {acceptAction(order, batch)}
-                          {/* v15 2026-11-01: a Store that can't make it refuses and refunds here. */}
-                          {/* WP-2423 M10/M14: whoever may accept may decline it, refunded in full. */}
-                          {batch.canCantMake && !batch.canCancel ? (
-                            <div className="order-cancel-actions">
-                              <CantMakeRefundAction
-                                key={"cant-make-" + batch.orderBatchReference}
-                                order={order}
-                                batch={batch}
-                                csrf={csrf}
-                                fetcher={fetcher}
-                                onSettled={settledWith(batch.orderBatchReference)}
-                              />
-                            </div>
-                          ) : batch.canCancel ? (
-                            <div className="order-cancel-actions">
-                              <StaffOrderCancelAction
-                                key={batch.orderBatchReference + ":" + String(order.currentVersion)}
-                                order={order}
-                                batch={batch}
-                                csrf={csrf}
-                                fetcher={fetcher}
-                                onSettled={() => reload(after)}
-                              />
-                            </div>
-                          ) : null}
-                        </>
+                      {state.view.pickupHour === undefined ? null : (
+                        <PickupHourNoticeLine notice={state.view.pickupHour} timeZone={timeZone} />
                       )}
-                    </fieldset>
-                  ) : null
-                }
-                {/* WP-2423 abandoned payment: a manager cancels a round nobody paid for. */}
-                {batch.canCancelUnpaid ? (
-                  <fieldset disabled={servingBusy}>
-                    <UnpaidRoundCancelAction
-                      key={
-                        "unpaid-" + batch.orderBatchReference + ":" + String(order.currentVersion)
-                      }
-                      orderReference={order.orderReference}
-                      orderBatchReference={batch.orderBatchReference}
-                      roundNumber={billRoundNumber(order, batch)}
-                      orderLabel={t("order {orderNumber}", { orderNumber: order.orderNumber })}
-                      csrf={csrf}
-                      fetcher={fetcher}
-                      cardMachine={batch.staffRound != null}
-                      paymentUnconfirmed={
-                        batch.staffRound == null &&
-                        batch.paymentDue?.status === "Awaiting" &&
-                        isPaymentUnconfirmed(batch.paymentDue.cancelsAt, now)
-                      }
-                      onSettled={() => reload(after)}
-                    />
-                  </fieldset>
-                ) : null}
-              </>
-            )}
-          />
-        ) : (
-          <StatePanel
-            heading={
-              state.kind === "Loading"
-                ? single
-                  ? t("Loading order")
-                  : t("Loading orders")
-                : state.kind === "PermissionDenied"
-                  ? noAccessHeading
-                  : state.kind === "NotFound"
-                    ? t("Order not found")
-                    : state.kind === "ServerProblem"
-                      ? floorServerProblemHeading
-                      : single
-                        ? t("Order unavailable")
-                        : t("Orders unavailable")
-            }
-            status
-          >
-            {state.kind === "PermissionDenied" ? (
-              <NoAccessNotice />
-            ) : (
-              <p>
-                {state.kind === "Loading"
-                  ? single
-                    ? t("Reading the order…")
-                    : t("Reading current orders…")
-                  : state.kind === "NotFound"
-                    ? t("This order is not at the selected Store.")
-                    : state.kind === "ServerProblem"
-                      ? floorServerProblemText
-                      : browserOffline()
+                    </>
+                  )}
+                  {released !== null ? (
+                    <p className="order-queue-released" role="status">
+                      {released}
+                    </p>
+                  ) : null}
+                  {state.view.unreadable.length > 0 ? (
+                    <p className="order-queue-stale" role="alert">
+                      {state.view.unreadable.length === 1 &&
+                      state.view.unreadable[0]?.orderNumber != null
                         ? t(
-                            "This device is offline. The orders show by themselves as soon as the network is back.",
+                            "Order {number} can't be shown here right now. The other orders are up to date. Tell the store's owner.",
+                            { number: state.view.unreadable[0].orderNumber },
                           )
                         : t(
-                            "Orders can't be read right now. Retrying on its own; they show as soon as the connection is back.",
+                            "{count} orders can't be shown here right now. The other orders are up to date. Tell the store's owner.",
+                            { count: String(state.view.unreadable.length) },
                           )}
-              </p>
-            )}
-          </StatePanel>
-        )}
-      </>
-    </WorkspacePage>
+                    </p>
+                  ) : null}
+                  {!soundOn && !single && awaitingCount > 0 ? (
+                    <div className="order-sound-notice" role="status">
+                      <p>
+                        {soundResumes
+                          ? t("Sound turns back on at your next tap on this screen.")
+                          : t("Sound is off. New orders won't ring on this screen.")}
+                      </p>
+                      {soundResumes ? null : (
+                        <button type="button" onClick={toggleSound}>
+                          {t("Turn sound on")}
+                        </button>
+                      )}
+                    </div>
+                  ) : null}
+                  {acceptAllTargets.length >= 2 || acceptAll.summary !== null ? (
+                    <div className="order-accept-all">
+                      {acceptAllTargets.length >= 2 ? (
+                        <button
+                          type="button"
+                          disabled={acceptAll.running || offline || servingBusy}
+                          onClick={() => void runAcceptAll()}
+                        >
+                          {acceptAll.running
+                            ? t("Accepting…")
+                            : t("Accept all {count}", { count: acceptAllTargets.length })}
+                        </button>
+                      ) : null}
+                      <SlowWaitNotice busy={acceptAll.running} />
+                      {acceptAll.summary === null ? null : <p role="status">{acceptAll.summary}</p>}
+                    </div>
+                  ) : null}
+                  {stale === "No" ? null : (
+                    <p className="order-queue-stale" role="status">
+                      {stale === "ServerProblem"
+                        ? floorServerProblemText + wordGap() + t("Showing the last update.")
+                        : t(
+                            "Orders could not be refreshed. Showing the last update; retrying automatically.",
+                          )}
+                    </p>
+                  )}
+                  {single ? null : (
+                    <OrderAttention
+                      view={state.view}
+                      today={businessDay}
+                      onOpen={openOrder}
+                      onShowHeld={() => setPhaseFilter("OutageHeld")}
+                    />
+                  )}
+                  {single ? null : (
+                    <div className="order-toolbar">
+                      {/* Figma v2: the statuses staff switch between most, with how many are here. */}
+                      <div
+                        className="order-status-filters"
+                        role="group"
+                        aria-label={t("Show orders")}
+                      >
+                        {segments.map(([phase, label]) => {
+                          const counted = statusTabCount(state.view, after, {
+                            orderNumber: orderNumberSearch,
+                            type: typeFilter,
+                            channel: channelFilter,
+                            phase,
+                            day: dayFilter,
+                            today,
+                          });
+                          // Batch 63 (F21, v15: "To accept" had no number while the header said
+                          // "1 to accept"): with more pages, To accept still says the header's count.
+                          const count =
+                            counted === null &&
+                            phase === "AwaitingAcceptance" &&
+                            after === null &&
+                            orderNumberSearch.trim() === "" &&
+                            typeFilter === "All" &&
+                            channelFilter === "All"
+                              ? awaitingCount
+                              : counted;
+                          return (
+                            <button
+                              key={phase}
+                              type="button"
+                              aria-pressed={phaseFilter === phase}
+                              onClick={() => setPhaseFilter(phase)}
+                              // Batch 63 (F21): on a phone the tabs scroll sideways in their own row;
+                              // a tab reached by Tab is brought fully into it, ring and all.
+                              onFocus={(event) =>
+                                event.currentTarget.scrollIntoView?.({
+                                  block: "nearest",
+                                  inline: "nearest",
+                                })
+                              }
+                            >
+                              {label}
+                              {count === null ? null : (
+                                <span className="order-status-filters__count">{count}</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="order-toolbar__tools">
+                        <div className="order-filter">
+                          <button
+                            ref={filterButton}
+                            type="button"
+                            className="order-filter__toggle"
+                            aria-expanded={filtersOpen}
+                            aria-controls="order-filter-panel"
+                            onClick={() => setFiltersOpen((value) => !value)}
+                          >
+                            {t("Filter")}
+                            {filtersApplied === 0 ? null : (
+                              <span className="order-filter__applied">{filtersApplied}</span>
+                            )}
+                          </button>
+                          {filtersOpen ? (
+                            <div
+                              id="order-filter-panel"
+                              ref={filterPanel}
+                              className="order-filter__panel"
+                              role="dialog"
+                              aria-label={t("Filter orders on this page")}
+                              onKeyDown={(event) => {
+                                if (event.key !== "Escape") return;
+                                event.stopPropagation();
+                                closeFilters();
+                              }}
+                            >
+                              <div className="order-filter__head">
+                                <h2>{t("Filter")}</h2>
+                                <button
+                                  type="button"
+                                  className="order-panel__close"
+                                  onClick={closeFilters}
+                                >
+                                  <span aria-hidden="true">×</span>
+                                  <span className="visually-hidden">{t("Close filters")}</span>
+                                </button>
+                              </div>
+                              {today === null
+                                ? null
+                                : chips(
+                                    t("Date"),
+                                    dayFilter,
+                                    (value) => setDayFilter(value === "All" ? "All" : "Today"),
+                                    [
+                                      ["Today", t("Today")],
+                                      ["All", t("All days")],
+                                    ],
+                                  )}
+                              {chips(t("Order type"), typeFilter, setTypeFilter, [
+                                ["All", t("All types")],
+                                ["DineIn", t("Dine-in")],
+                                ["Pickup", t("Pickup")],
+                              ])}
+                              {chips(t("Channel"), channelFilter, setChannelFilter, [
+                                ["All", t("All channels")],
+                                // Batch 63 (F30): only the channels this store's orders come in by
+                                // (and the one chosen), never one it does not use.
+                                ...orderChannelFilterOptions
+                                  .filter(
+                                    (option) =>
+                                      option.value === channelFilter ||
+                                      state.view.items.some(
+                                        (order) => orderChannel(order) === option.value,
+                                      ),
+                                  )
+                                  .map((option) => [option.value, option.label] as const),
+                              ])}
+                              {chips(t("Order status"), phaseFilter, setPhaseFilter, [
+                                ["All", t("All statuses")],
+                                ["Submitted", t("Submitted")],
+                                ["Accepted", t("Accepted")],
+                                ["Rejected", t("Rejected")],
+                                ["Cancelled", t("Cancelled")],
+                                ["OutageHeld", t("Taken offline — needs a decision")],
+                                ["Expired", t("Expired · refunded")],
+                                ["AwaitingPayment", t("Awaiting payment")],
+                                ["NotCollected", t("Not collected")],
+                                ["ReEntered", t("Paid on paper · entered again")],
+                              ])}
+                              <p className="order-filter__scope">
+                                {t("Filters look only at the orders loaded on this page.")}
+                              </p>
+                              <div className="order-filter__actions">
+                                <button
+                                  type="button"
+                                  onClick={clearOrderFilters}
+                                  disabled={!hasOrderFilters}
+                                >
+                                  {t("Clear filters")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="order-filter__show"
+                                  onClick={closeFilters}
+                                >
+                                  {/* Batch 63 (F23, v15: "Show 96 orders" beside "All 131"): the
+                                    tab's own count for the same filters. */}
+                                  {(filterShowCount ?? filteredOrders.length) === 1
+                                    ? t("Show 1 order")
+                                    : t("Show {count} orders", {
+                                        count: filterShowCount ?? filteredOrders.length,
+                                      })}
+                                </button>
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                        <input
+                          className="order-toolbar__search"
+                          type="search"
+                          aria-label={t("Exact order number")}
+                          placeholder={t("Search order number")}
+                          value={orderNumberSearch}
+                          maxLength={40}
+                          autoComplete="off"
+                          onChange={(event) => setOrderNumberSearch(event.target.value)}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {!single && state.view.items.length > 0 && filteredOrders.length === 0 ? (
+                    <StatePanel heading={t("No orders match these filters")} status>
+                      <p>
+                        {t(
+                          "Filters look only at the orders loaded on this page. Clear the filters, or look for older orders on the next page.",
+                        )}
+                      </p>
+                    </StatePanel>
+                  ) : null}
+                </>
+              }
+              after={(() => {
+                if (single) return null;
+                // Orders v2 (Owner 2026-10-26): the count and the pager speak only where they add
+                // something — history (all days, an older page), a filtered view, or a busy day whose
+                // earlier orders run onto the next page. Today's view that fits says nothing.
+                const history = today === null || dayFilter === "All" || after !== null;
+                const todaySpills = !history && todayContinuesOnNextPage(state.view, today);
+                const pager =
+                  (history || todaySpills) && state.view.nextAfterOrderReference !== null;
+                if (!history && !todaySpills && !hasOrderFilters) return null;
+                return (
+                  <div className="order-paging">
+                    <p className="order-queue-filter-count" aria-live="polite">
+                      {todaySpills && !hasOrderFilters
+                        ? t("Today's earlier orders are on the next page.")
+                        : orderCountText({
+                            shown: filteredOrders.length,
+                            total: viewOrderCount(
+                              state.view.items,
+                              orderNumberSearch,
+                              dayFilter,
+                              today,
+                            ),
+                            filtered: hasOrderFilters,
+                            olderPage: after !== null,
+                            morePages: state.view.nextAfterOrderReference !== null,
+                          })}
+                    </p>
+                    {hasOrderFilters ? (
+                      <button type="button" onClick={clearOrderFilters}>
+                        {t("Clear order filters")}
+                      </button>
+                    ) : null}
+                    {after !== null ? (
+                      <button type="button" onClick={() => reload(null)} disabled={servingBusy}>
+                        {t("First page")}
+                      </button>
+                    ) : null}
+                    {pager ? (
+                      <button
+                        type="button"
+                        disabled={servingBusy}
+                        onClick={() => reload(state.view.nextAfterOrderReference)}
+                      >
+                        {t("Next page")}
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })()}
+              detail={(order, open, roundHead) => (
+                <CurrentOrderDetails
+                  revision={linesRevision}
+                  fetcher={fetcher}
+                  lines={
+                    detail !== undefined ? (
+                      <>
+                        <PickupContactPanel
+                          contact={detail.pickupContact}
+                          timeZone={timeZone}
+                          orderReference={detail.order.orderReference}
+                          csrf={csrf}
+                          fetcher={fetcher}
+                          onRemoved={rereadAfterContactRemoval}
+                        />
+                        <LiveOnlineRefundNote
+                          order={detail.order}
+                          position={detail.paymentPosition}
+                          fetcher={fetcher}
+                        />
+                        <CompRecordsNote
+                          detail={detail}
+                          timeZone={timeZone}
+                          undo={{ csrf, fetcher, onSettled: () => reload(after) }}
+                        />
+                        <WithRoundPhones
+                          csrf={csrf}
+                          diningSessionReference={detail.order.diningSessionReference}
+                          fetcher={fetcher}
+                        >
+                          {(phones) => (
+                            <TableRefundReasonsContext.Consumer>
+                              {(refundReasons) => (
+                                <CurrentOrderLines
+                                  lines={detail.lines}
+                                  cancelledBatches={storeCancelledBatches(detail.view)}
+                                  refusedBatches={storeRefusedBatches(detail.view)}
+                                  unpaidCancelledBatches={unpaidCancelledBatches(detail.view)}
+                                  failedPaymentBatches={failedPaymentBatches(detail.view)}
+                                  removedItems={removedUnpaidItems(detail.view)}
+                                  soldOutItems={soldOutRemovedItems(detail.view)}
+                                  removedFromBillMinor={detail.order.tableBill?.removedMinor}
+                                  waitingBatches={waitingForStaffBatches(detail.view)}
+                                  refundRows={orderRefundRows(
+                                    detail.order,
+                                    detail.lines,
+                                    detail.paymentPosition,
+                                    detail.record,
+                                    (at) => orderWhen(at, timeZone, businessDay),
+                                    refundReasons,
+                                  )}
+                                  billRounding={orderBill(detail.order)}
+                                  tableTaken={orderTableTaken(detail.order)}
+                                  counterCashRoundingMinor={orderCounterCashRoundingMinor(
+                                    detail.order,
+                                  )}
+                                  rounds={
+                                    detail.order.orderType === "DineIn"
+                                      ? {
+                                          batches: detail.order.batches,
+                                          head: roundHead,
+                                          timeZone,
+                                          today: businessDay,
+                                          phones,
+                                          number: (batch) => billRoundNumber(order, batch),
+                                          // b22: under the round's dishes, as on Tables.
+                                          action: (batch) =>
+                                            roundTakeOff(
+                                              order,
+                                              batch,
+                                              detail.lines.items,
+                                              orderBill(detail.order)?.rounds?.get(
+                                                batch.orderBatchReference,
+                                              )?.totalMinor,
+                                            ),
+                                        }
+                                      : undefined
+                                  }
+                                  refundCheck={{
+                                    orderReference: order.orderReference,
+                                    csrf,
+                                    fetcher,
+                                    onChecked: () => reload(after),
+                                  }}
+                                />
+                              )}
+                            </TableRefundReasonsContext.Consumer>
+                          )}
+                        </WithRoundPhones>
+                      </>
+                    ) : open ? (
+                      <>
+                        <QueuedOrderLines
+                          orderReference={order.orderReference}
+                          client={client}
+                          revision={linesRevision}
+                          roundHead={roundHead}
+                          roundAction={(batch, read, loading) =>
+                            roundTakeOff(
+                              order,
+                              batch,
+                              read?.lines.items,
+                              read === undefined
+                                ? undefined
+                                : orderBill(read.order)?.rounds?.get(batch.orderBatchReference)
+                                    ?.totalMinor,
+                              loading,
+                            )
+                          }
+                          timeZone={timeZone}
+                          today={businessDay}
+                          batches={order.batches}
+                          roundNumber={(batch) => billRoundNumber(order, batch)}
+                          onDetail={(read) => {
+                            setPositions((current) =>
+                              current.get(order.orderReference) === read.paymentPosition
+                                ? current
+                                : new Map(current).set(order.orderReference, read.paymentPosition),
+                            );
+                            setRecords((current) =>
+                              new Map(current).set(order.orderReference, read.record),
+                            );
+                            const refunded = batchesRefundedEarlier(read);
+                            setItemRefunds((current) =>
+                              sameSet(current.get(order.orderReference), refunded)
+                                ? current
+                                : new Map(current).set(order.orderReference, refunded),
+                            );
+                          }}
+                          refundCheck={{
+                            orderReference: order.orderReference,
+                            csrf,
+                            fetcher,
+                            onChecked: () => reload(after),
+                          }}
+                        />
+                      </>
+                    ) : null
+                  }
+                  order={order}
+                  csrf={csrf}
+                  locked={servingBusy}
+                  onChanged={refreshInPlace}
+                  onBusy={(busy) => {
+                    if (busy) servingOrders.current.add(order.orderReference);
+                    else servingOrders.current.delete(order.orderReference);
+                    setServingBusy(servingOrders.current.size > 0);
+                    if (servingOrders.current.size === 0 && refreshAfterServing.current) {
+                      refreshAfterServing.current = false;
+                      refreshInPlace();
+                    }
+                  }}
+                />
+              )}
+              rowAction={
+                single
+                  ? undefined
+                  : (order) => {
+                      const batches = order.batches.filter((batch) =>
+                        acceptsInRow(order, batch, now ?? Date.now()),
+                      );
+                      if (batches.length > 0)
+                        return (
+                          <fieldset disabled={servingBusy}>
+                            {batches.map((batch) => acceptAction(order, batch))}
+                          </fieldset>
+                        );
+                      // Orders v2: a counter order to charge opens the order, where the payment is
+                      // recorded with its amount.
+                      if (
+                        order.canRecordCardMachinePayment &&
+                        counterAwaitingCardMachine(order, now ?? Date.now())
+                      )
+                        return (
+                          <button
+                            type="button"
+                            className="order-next-fill"
+                            onClick={() => openOrder(order)}
+                          >
+                            {/* A paper order was paid then: its payment is recorded, never charged. */}
+                            {order.counter?.recordedAfterOutage
+                              ? t("Record paper payment")
+                              : t("Charge")}
+                          </button>
+                        );
+                      // Orders v2: an accepted pickup is handed over on Pickup (the code is checked there).
+                      return handoverReady(order, now ?? Date.now()) ? (
+                        <HandoverLink order={order} className="order-next-text" />
+                      ) : null;
+                    }
+              }
+              action={(order, batch) => (
+                <>
+                  {actionDone[batch.orderBatchReference] !== undefined ? (
+                    <p role="status" className="order-action-done">
+                      {actionDone[batch.orderBatchReference]}
+                    </p>
+                  ) : null}
+                  {
+                    // WP-2423 (2026-10-16): an ended earlier-day Order still holding stock.
+                    heldStockStep(order, batch) ? (
+                      <fieldset disabled={servingBusy}>
+                        <HeldStockReleaseAction
+                          key={"held-" + batch.orderBatchReference}
+                          order={order}
+                          csrf={csrf}
+                          fetcher={fetcher}
+                          onSettled={(outcome) => {
+                            // WP-2423 (2026-10-16 v15): confirm the release; the reread then drops
+                            // the order from "still holding stock".
+                            if (outcome === "Released")
+                              setReleased(
+                                heldStockReleasedText(
+                                  order,
+                                  order.businessDate === null
+                                    ? null
+                                    : businessDateLabel(order.businessDate, businessDay),
+                                ),
+                              );
+                            reload(after);
+                          }}
+                        />
+                      </fieldset>
+                    ) : // WP-2423 (v15 751dd768): a sent counter order not paid yet is charged and
+                    // recorded here too (the counter page may have been reloaded or closed).
+                    counterPaymentStep(order, batch) ? (
+                      <fieldset disabled={servingBusy}>
+                        <StaffRoundPaymentAction
+                          key={"counter-pay-" + batch.orderBatchReference}
+                          subject="order"
+                          label={
+                            order.counter?.recordedAfterOutage
+                              ? t("Record the paper order's payment")
+                              : t("Take payment")
+                          }
+                          csrf={csrf}
+                          fetcher={fetcher}
+                          orderReference={order.orderReference}
+                          orderBatchReference={batch.orderBatchReference}
+                          amountDueMinor={order.counter?.amountDueMinor ?? null}
+                          payBy={order.counter?.payBy ?? null}
+                          loadAmountDue={(signal) =>
+                            client
+                              .loadDetail(order.orderReference, signal)
+                              .then((detail) => detail.order.counter?.amountDueMinor ?? null)
+                          }
+                          recordedAfterOutage={order.counter?.recordedAfterOutage ?? false}
+                          timeZone={timeZone}
+                          onRecorded={() => reload(after)}
+                        />
+                        {/* WP-2423 M127: a guest who isn't paying: cancel it, items back to stock. */}
+                        {order.counter?.canCancelUnpaid === true &&
+                        order.currentVersion !== null ? (
+                          <CounterCancelAction
+                            orderReference={order.orderReference}
+                            orderBatchReference={batch.orderBatchReference}
+                            orderNumber={order.orderNumber}
+                            expectedOrderVersion={order.currentVersion}
+                            csrf={csrf}
+                            {...(fetcher === undefined ? {} : { fetcher })}
+                            onCancelled={() => reload(after)}
+                          />
+                        ) : null}
+                      </fieldset>
+                    ) : // WP-2423 D5: an unpaid round staff entered is recorded as paid here too. The list
+                    // leaves its amount out (the one-order read builds it when the form is opened).
+                    staffRoundPaymentStep(order, batch) && batch.staffRound != null ? (
+                      <fieldset disabled={servingBusy}>
+                        <StaffRoundPaymentAction
+                          key={"round-pay-" + batch.orderBatchReference}
+                          csrf={csrf}
+                          fetcher={fetcher}
+                          orderReference={order.orderReference}
+                          orderBatchReference={batch.orderBatchReference}
+                          amountDueMinor={batch.staffRound.amountDueMinor}
+                          loadAmountDue={(signal) =>
+                            client
+                              .loadDetail(order.orderReference, signal)
+                              .then(
+                                (detail) =>
+                                  detail.order.batches.find(
+                                    (entry) =>
+                                      entry.orderBatchReference === batch.orderBatchReference,
+                                  )?.staffRound?.amountDueMinor ?? null,
+                              )
+                          }
+                          recordedAfterOutage={batch.staffRound.recordedAfterOutage}
+                          timeZone={timeZone}
+                          onRecorded={() => reload(after)}
+                        />
+                      </fieldset>
+                    ) : guestRoundPaymentStep(order, batch) ? (
+                      <fieldset disabled={servingBusy}>
+                        <StaffRoundPaymentAction
+                          key={"guest-round-pay-" + batch.orderBatchReference}
+                          label={t("Take payment at the table")}
+                          csrf={csrf}
+                          fetcher={fetcher}
+                          orderReference={order.orderReference}
+                          orderBatchReference={batch.orderBatchReference}
+                          amountDueMinor={null}
+                          loadRoundDue={(signal) =>
+                            createCounterOrderClient(csrf, fetcher ?? fetch).previewRoundPayment(
+                              order.orderReference,
+                              batch.orderBatchReference,
+                              signal,
+                            )
+                          }
+                          stopPhonePayment={(signal) =>
+                            createCounterOrderClient(csrf, fetcher ?? fetch).stopRoundPhonePayment(
+                              order.orderReference,
+                              batch.orderBatchReference,
+                              signal,
+                            )
+                          }
+                          payBy={batch.paymentDue?.cancelsAt ?? null}
+                          recordedAfterOutage={false}
+                          timeZone={timeZone}
+                          onRecorded={() => reload(after)}
+                        />
+                      </fieldset>
+                    ) : cardMachineRefundStep(order, batch) ? (
+                      <fieldset disabled={servingBusy}>
+                        <CardMachineRefundAction
+                          key={"card-refund-" + batch.orderBatchReference}
+                          order={order}
+                          batch={batch}
+                          owedMinor={cardMachineOwed(order)}
+                          csrf={csrf}
+                          fetcher={fetcher}
+                          onSettled={refreshInPlace}
+                        />
+                      </fieldset>
+                    ) : // b22: taking dishes off the bill sits under the round's dishes (roundTakeOff).
+                    takeOffInLines(order, batch) ? null : !batch.canRequestAcceptance &&
+                      (batch.canCancel ||
+                        batch.canCancelItems ||
+                        batch.canCantMake ||
+                        batch.canKeep) ? (
+                      <fieldset disabled={servingBusy} className="order-cancel-actions">
+                        {/* DEC-PAID-ORDER-AUTO-ACCEPT: stops a pickup's automatic refund. */}
+                        {batch.canKeep ? (
+                          <MakingByHandAction
+                            key={"keep-" + batch.orderBatchReference}
+                            order={order}
+                            batch={batch}
+                            csrf={csrf}
+                            fetcher={fetcher}
+                            onSettled={settledWith(batch.orderBatchReference)}
+                            failure={actionFailed[batch.orderBatchReference] ?? null}
+                            onFailed={failedWith(batch.orderBatchReference)}
+                          />
+                        ) : null}
+                        {batch.canCantMake ? (
+                          <CantMakeRefundAction
+                            key={"cant-make-" + batch.orderBatchReference}
+                            order={order}
+                            batch={batch}
+                            csrf={csrf}
+                            fetcher={fetcher}
+                            onSettled={settledWith(batch.orderBatchReference)}
+                          />
+                        ) : batch.canCancel ? (
+                          <StaffOrderCancelAction
+                            key={batch.orderBatchReference + ":" + String(order.currentVersion)}
+                            order={order}
+                            batch={batch}
+                            csrf={csrf}
+                            fetcher={fetcher}
+                            onSettled={() => reload(after)}
+                          />
+                        ) : null}
+                        {/* WP-2423 Q6 step 2: items are chosen from the order's lines (order detail). */}
+                        {!batch.canCancelItems ? null : detail !== undefined ? (
+                          <StaffItemCancelAction
+                            key={
+                              "items-" +
+                              batch.orderBatchReference +
+                              ":" +
+                              String(order.currentVersion)
+                            }
+                            order={order}
+                            batch={batch}
+                            lines={detail.lines.items}
+                            csrf={csrf}
+                            fetcher={fetcher}
+                            onSettled={() => reload(after)}
+                          />
+                        ) : (
+                          <Link
+                            className="order-cancel-items-link"
+                            to={`/operations/orders/${order.orderReference}`}
+                            state={{ ordersListSearch: listSearch }}
+                          >
+                            {t("Cancel items")}
+                          </Link>
+                        )}
+                      </fieldset>
+                    ) : batch.canRequestAcceptance ? (
+                      <fieldset disabled={servingBusy}>
+                        {order.acceptanceHold !== null &&
+                        order.acceptanceHold.orderBatchReference === batch.orderBatchReference ? (
+                          // WP-2423 Q9-G1: paid during an outage — accept or refund.
+                          <AcceptanceHoldDecision
+                            order={order}
+                            hold={order.acceptanceHold}
+                            csrf={csrf}
+                            timeZone={timeZone}
+                            fetcher={fetcher}
+                            onSettled={() => reload(after)}
+                            accept={
+                              <OrderAcceptanceAction
+                                key={batch.orderBatchReference}
+                                resumeUnknown={unknownOutcomes.current.has(
+                                  batch.orderBatchReference,
+                                )}
+                                paused={offline}
+                                held={acceptAll.running}
+                                accepted={acceptedByAll.has(batch.orderBatchReference)}
+                                csrf={csrf}
+                                closeWith="RefundInstead"
+                                orderNumber={acceptRoundNumber(order.orderNumber, batch.sequence)}
+                                operation={() => {
+                                  let operation = operations.current.get(batch.orderBatchReference);
+                                  if (!operation) {
+                                    operation = createOrderAcceptanceClient(fetcher).prepare({
+                                      acceptanceReference: serviceOperationReference(),
+                                      operationReference: serviceOperationReference(),
+                                      orderReference: order.orderReference,
+                                      orderBatchReference: batch.orderBatchReference,
+                                      expectedOrderVersion: order.currentVersion ?? 0,
+                                    });
+                                    operations.current.set(batch.orderBatchReference, operation);
+                                  }
+                                  return operation;
+                                }}
+                                onUnknown={() =>
+                                  unknownOutcomes.current.add(batch.orderBatchReference)
+                                }
+                                onRejected={() => {
+                                  operations.current.delete(batch.orderBatchReference);
+                                  unknownOutcomes.current.delete(batch.orderBatchReference);
+                                }}
+                                onChanged={refreshInPlace}
+                                onAccepted={() => {
+                                  operations.current.delete(batch.orderBatchReference);
+                                  unknownOutcomes.current.delete(batch.orderBatchReference);
+                                  reload(after);
+                                }}
+                              />
+                            }
+                          />
+                        ) : (
+                          <>
+                            {acceptAction(order, batch)}
+                            {/* v15 2026-11-01: a Store that can't make it refuses and refunds here. */}
+                            {/* WP-2423 M10/M14: whoever may accept may decline it, refunded in full. */}
+                            {batch.canCantMake && !batch.canCancel ? (
+                              <div className="order-cancel-actions">
+                                <CantMakeRefundAction
+                                  key={"cant-make-" + batch.orderBatchReference}
+                                  order={order}
+                                  batch={batch}
+                                  csrf={csrf}
+                                  fetcher={fetcher}
+                                  onSettled={settledWith(batch.orderBatchReference)}
+                                />
+                              </div>
+                            ) : batch.canCancel ? (
+                              <div className="order-cancel-actions">
+                                <StaffOrderCancelAction
+                                  key={
+                                    batch.orderBatchReference + ":" + String(order.currentVersion)
+                                  }
+                                  order={order}
+                                  batch={batch}
+                                  csrf={csrf}
+                                  fetcher={fetcher}
+                                  onSettled={() => reload(after)}
+                                />
+                              </div>
+                            ) : null}
+                          </>
+                        )}
+                      </fieldset>
+                    ) : null
+                  }
+                  {/* WP-2423 abandoned payment: a manager cancels a round nobody paid for. */}
+                  {batch.canCancelUnpaid ? (
+                    <fieldset disabled={servingBusy}>
+                      <UnpaidRoundCancelAction
+                        key={
+                          "unpaid-" + batch.orderBatchReference + ":" + String(order.currentVersion)
+                        }
+                        orderReference={order.orderReference}
+                        orderBatchReference={batch.orderBatchReference}
+                        roundNumber={billRoundNumber(order, batch)}
+                        orderLabel={t("order {orderNumber}", { orderNumber: order.orderNumber })}
+                        csrf={csrf}
+                        fetcher={fetcher}
+                        cardMachine={batch.staffRound != null}
+                        paymentUnconfirmed={
+                          batch.staffRound == null &&
+                          batch.paymentDue?.status === "Awaiting" &&
+                          isPaymentUnconfirmed(batch.paymentDue.cancelsAt, now)
+                        }
+                        onSettled={() => reload(after)}
+                      />
+                    </fieldset>
+                  ) : null}
+                </>
+              )}
+            />
+          ) : (
+            <StatePanel
+              heading={
+                state.kind === "Loading"
+                  ? single
+                    ? t("Loading order")
+                    : t("Loading orders")
+                  : state.kind === "PermissionDenied"
+                    ? noAccessHeading
+                    : state.kind === "NotFound"
+                      ? t("Order not found")
+                      : state.kind === "ServerProblem"
+                        ? floorServerProblemHeading
+                        : single
+                          ? t("Order unavailable")
+                          : t("Orders unavailable")
+              }
+              status
+            >
+              {state.kind === "PermissionDenied" ? (
+                <NoAccessNotice />
+              ) : (
+                <p>
+                  {state.kind === "Loading"
+                    ? single
+                      ? t("Reading the order…")
+                      : t("Reading current orders…")
+                    : state.kind === "NotFound"
+                      ? t("This order is not at the selected Store.")
+                      : state.kind === "ServerProblem"
+                        ? floorServerProblemText
+                        : browserOffline()
+                          ? t(
+                              "This device is offline. The orders show by themselves as soon as the network is back.",
+                            )
+                          : t(
+                              "Orders can't be read right now. Retrying on its own; they show as soon as the connection is back.",
+                            )}
+                </p>
+              )}
+            </StatePanel>
+          )}
+        </>
+      </WorkspacePage>
+    </PhonePaymentStoppedContext.Provider>
   );
 }
 

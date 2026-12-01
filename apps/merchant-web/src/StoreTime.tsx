@@ -316,7 +316,13 @@ export function StoreDate({ value }: { readonly value: string }) {
  * Orders v2: when an order was placed, in one style — the time today, else the date with the
  * weekday ("Sat, Oct 24 20:00"), with the year only when it is not this year.
  */
-export function orderWhen(instant: string, timeZone: string | undefined, today: string | null) {
+export function orderWhen(
+  instant: string,
+  timeZone: string | undefined,
+  today: string | null,
+  /** Batch 76: dated even on today's calendar date (a time of an earlier business day). */
+  dated = false,
+) {
   const time = storeTime(instant, timeZone);
   if (timeZone === undefined) return time;
   const date = new Intl.DateTimeFormat("en-CA", {
@@ -325,7 +331,7 @@ export function orderWhen(instant: string, timeZone: string | undefined, today: 
     month: "2-digit",
     day: "2-digit",
   }).format(new Date(instant));
-  if (date === today) return time;
+  if (date === today && !dated) return time;
   const label = new Intl.DateTimeFormat(displayLocale(), {
     timeZone,
     ...(today !== null && date.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" }),
@@ -334,6 +340,40 @@ export function orderWhen(instant: string, timeZone: string | undefined, today: 
     weekday: "short",
   }).format(new Date(instant));
   return `${label} ${time}`;
+}
+/**
+ * Batch 76 (b69 live, TM2 at 00:21 Toronto): a round's time on its header. Orders files a round
+ * sent after midnight but before the business day's cutoff under that business day ("Today · Mon,
+ * Nov 30"), so its header says the time alone, never "Tue, Dec 1 00:21" beside it. A round of
+ * an earlier business day keeps its date, even one sent on today's calendar date before the day
+ * began. Without the Store's business day, as `orderWhen`.
+ */
+export function roundWhen(
+  instant: string,
+  timeZone: string | undefined,
+  today: string | null,
+  day: {
+    readonly businessDate: string;
+    readonly startsAt: string | null;
+    readonly endsAt: string | null;
+  } | null,
+): string {
+  if (
+    timeZone !== undefined &&
+    day !== null &&
+    day.startsAt !== null &&
+    day.endsAt !== null &&
+    (today === null || today === day.businessDate) &&
+    Date.parse(instant) >= Date.parse(day.startsAt) &&
+    Date.parse(instant) < Date.parse(day.endsAt)
+  )
+    return storeTime(instant, timeZone);
+  // Before today's start it is an earlier business day's, even on today's calendar date.
+  const earlier =
+    day?.startsAt != null &&
+    (today === null || today === day.businessDate) &&
+    Date.parse(instant) < Date.parse(day.startsAt);
+  return orderWhen(instant, timeZone, today, earlier);
 }
 /**
  * Batch 67 (v15 b65 live, zh 390): a date and time said at the end of a line ("11月27日周五 01:32",

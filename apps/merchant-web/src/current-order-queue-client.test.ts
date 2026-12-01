@@ -190,10 +190,42 @@ it("uses same-origin no-store GET and only cursor in URL", async () => {
       credentials: "same-origin",
       redirect: "error",
       cache: "no-store",
-      // Batch 56: asks for the Store's orders of the day (the server sends it only then).
-      headers: { Accept: "application/json", "X-Bop-Orders-Count": "today" },
+      // Batch 56: asks for the Store's orders of the day (the server sends it only then). Batch
+      // 76: and for how many earlier days' unfinished orders the first page left off.
+      headers: {
+        Accept: "application/json",
+        "X-Bop-Orders-Count": "today",
+        "X-Bop-Orders-Earlier": "count",
+      },
     }),
   );
+});
+it("batch 76: reads how many earlier days' unfinished orders the first page left off", () => {
+  const view = parseCurrentOrderQueue({
+    items: [row(1)],
+    nextAfterOrderReference: null,
+    todayOrderCount: 74,
+    earlierDayNotListedCount: 16,
+  });
+  expect(view.earlierDayNotListedCount).toBe(16);
+  expect(
+    parseCurrentOrderQueue({ items: [row(1)], nextAfterOrderReference: null }),
+  ).not.toHaveProperty("earlierDayNotListedCount");
+  for (const bad of [0, -1, 1.5, "16", null])
+    expect(() =>
+      parseCurrentOrderQueue({
+        items: [row(1)],
+        nextAfterOrderReference: null,
+        earlierDayNotListedCount: bad,
+      }),
+    ).toThrow();
+  // Only the first page says it.
+  expect(() =>
+    parseCurrentOrderQueue(
+      { items: [row(1)], nextAfterOrderReference: null, earlierDayNotListedCount: 3 },
+      id(9),
+    ),
+  ).toThrow();
 });
 it("shows a full page of Orders larger than 64 KiB", async () => {
   const name = "Large item name ".repeat(12).trim();

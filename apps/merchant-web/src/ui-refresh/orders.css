@@ -1034,10 +1034,16 @@
 .orders-page .order-row__when .order-workbench-time {
   font-size: 14px;
 }
+/* Batch 76 (b67 build): no coloured side bar (merchant visual rules); the open order's hairlines
+   are drawn dark, so it reads as the selected row, and its open word stays in the accent. */
 .orders-page .order-row[data-open="true"] {
   outline: 0;
   border-radius: 0;
-  box-shadow: inset 3px 0 0 var(--bop-color-accent);
+  box-shadow: none;
+}
+.orders-page .order-row + .order-row[data-open="true"],
+.orders-page .order-row[data-open="true"] + .order-row {
+  border-top-color: var(--bop-color-text-default);
 }
 .orders-page .order-row[data-open="true"] .order-row__open {
   color: var(--bop-color-accent);
@@ -1199,6 +1205,29 @@
 .orders-page .order-panel__next .order-next-primary {
   width: 100%;
   min-height: 44px;
+}
+/* Batch 76 (b70 live): Undo comp is a text button in the accent, apart from the comp's amount
+   (it read "incl. taxUndo comp"); an open undo panel keeps a gap above the next record. */
+.orders-page .order-comp-records .comp-undo__open {
+  min-height: 36px;
+  margin-inline-start: var(--bop-space-4);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--bop-color-accent);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.orders-page .order-comp-records .comp-undo {
+  margin: var(--bop-space-2) 0 var(--bop-space-4);
+}
+/* Batch 76 (b70 live): the take-payment panel's Cancel sits under its record button, at the same
+   left edge (the shell's space between plain buttons pushed it 8px right and, at 390, past the
+   panel's edge). */
+.orders-page .staff-round-payment > .card-actions > button {
+  margin: 0;
 }
 .orders-page .order-panel__next fieldset {
   margin: 0;
@@ -1636,12 +1665,6 @@
 }
 .orders-page .order-workbench-detail > .order-panel__next {
   padding-top: 0;
-}
-/* Phones: the open row's accent bar sits beside its number, never over it. */
-@container order-list (max-width: 512px) {
-  .orders-page .order-row[data-open="true"] {
-    padding-left: 12px;
-  }
 }
 
 /* merchant-outage-recovery M43: an order that arrived since the page loaded. Words and a dot, no

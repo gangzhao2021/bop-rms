@@ -71,7 +71,8 @@ describe("batch 72: a pay-first table's Orders row counts the rounds staff took 
     const order = tableOrder([card, cash, null], "537");
     expect(orderAmountTaken(order)).toEqual({ amountMinor: "2202", currencyCode: "CAD" });
     expect(orderAmountRefunded(order)).toBe(0n);
-    expect(orderAmountNote(order)).toBe("Card machine · Cash");
+    // Batch 76 (b72 live, order 5): with another way, the phone payment is named too.
+    expect(orderAmountNote(order)).toBe("Online · Card machine · Cash");
   });
 
   it("shows what staff took before any phone payment, never a dash or 'No payment recorded'", () => {
@@ -100,7 +101,7 @@ describe("batch 72: a pay-first table's Orders row counts the rounds staff took 
     expect(cardMachineRoundsText(order)).toBe("Paid on card machine $8.90");
     expect(cardMachineRoundsText(order, true)).toBe("Paid in cash $7.75");
     setLanguageForTest("zh-Hans");
-    expect(orderAmountNote(order)).toBe("刷卡机 · 现金");
+    expect(orderAmountNote(order)).toBe("线上 · 刷卡机 · 现金");
     expect(cardMachineRoundsText(order, true)).toBe("现金付款 $7.75");
   });
 

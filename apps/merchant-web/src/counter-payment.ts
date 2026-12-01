@@ -324,7 +324,7 @@ function paymentWindowNoticeText(input: {
     ended: false,
     text: input.tableMode
       ? t(
-          "Record the payment by {at}. The kitchen starts this order once it is recorded here; if it isn't recorded by then, the round is cancelled.",
+          "Record the payment by {at}. The kitchen starts this round once it is recorded here; if it isn't recorded by then, the round is cancelled.",
           { at: at },
         )
       : t(

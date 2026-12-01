@@ -344,7 +344,7 @@ test("@production staff take an order for a table from the Tables page, charge i
   });
   await expect(
     page.getByText(
-      /Record the payment by .+ The kitchen starts this order once it is recorded here; if it isn't recorded by then, the round is cancelled\./u,
+      /Record the payment by .+ The kitchen starts this round once it is recorded here; if it isn't recorded by then, the round is cancelled\./u,
     ),
   ).toBeVisible();
   await page.getByRole("textbox", { name: "Slip reference (optional)" }).fill("AUTH 771204");

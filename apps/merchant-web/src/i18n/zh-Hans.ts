@@ -3424,7 +3424,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Record the card machine refund": "记录刷卡机退款",
   "Record the payment by {at}. If it isn't paid by then the order is released and its items go back to stock.":
     "请在 {at} 前记录付款。未付款的订单将被释放，商品退回库存。",
-  "Record the payment by {at}. The kitchen starts this order once it is recorded here; if it isn't recorded by then, the round is cancelled.":
+  "Record the payment by {at}. The kitchen starts this round once it is recorded here; if it isn't recorded by then, the round is cancelled.":
     "请在 {at} 前记录付款。在此记录后厨房才开始制作；到时仍未记录，这一轮会被取消。",
   "Record this allergen list for approval": "记录这份过敏原清单以待批准",
   "Record waste": "记录报损",
@@ -9747,7 +9747,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Cash total (rounded to 5 cents)": "现金合计（按 5 分取整）",
   "Sent and paid in cash: {amount} with tax and tip.": "已送出并现金付款：{amount}，含税和小费。",
   "Take {amount} in cash (rounded to 5 cents), count it, then record it here. The kitchen starts this order once it is recorded.":
-    "收现金 {amount}（按 5 分取整），点清后在这里记录。记录厨房房才开始做这单。",
+    "收现金 {amount}（按 5 分取整），点清后在这里记录。记录后厨房才开始做这单。",
   "Awaiting payment at the counter": "等待柜台收款",
   "Paid in cash": "现金付款",
   "These paper orders were paid during the outage, but their payment isn't recorded yet. Record each from its paper slip before its time ends; don't charge again.":
@@ -10870,4 +10870,21 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "等待员工从钱箱退还现金 {amount}，并在订单上记录。",
   "Waiting for staff to refund {amount} on the card machine and record it on the order.":
     "等待员工在刷卡机上退款 {amount}，并在订单上记录。",
+  // Batch 76 (polish-orders-workbench): Orders list, side panel, full page and take-payment panel.
+  "1 more from an earlier day isn't listed here. It is on a later page, under the day it was ordered.":
+    "另有 1 张较早营业日的订单没有列在这里，在后面的页里、它下单那天的日期下。",
+  "{count} more from earlier days aren't listed here. They are on later pages, under the day they were ordered.":
+    "另有 {count} 张较早营业日的订单没有列在这里，在后面的页里、各自下单那天的日期下。",
+  "Taking payment at the table · don't prepare yet": "在桌边收款 · 先不要做",
+  " Don't prepare it yet: the guest's phone payment was stopped so it can be taken at the table, and nothing was charged on it. Take it below on the card machine or in cash; their phone can't pay this round any more.":
+    " 先不要制作：顾客的手机付款已停止，改在桌边收款，手机上没有扣款。请在下方用刷卡机或现金收款；顾客的手机已不能再付这一轮。",
+  "Refunded {total} across the ways it was paid: {parts}.":
+    "已按原付款方式共退款 {total}：{parts}。",
+  "{amount} online": "线上 {amount}",
+  "{amount} on the card machine": "刷卡机 {amount}",
+  "{amount} in cash": "现金 {amount}",
+  " · {amount} to give back in cash": " · 需从钱箱退还现金 {amount}",
+  "Round {sequence} cash not given back yet": "第 {sequence} 轮现金尚未退还",
+  "Taking payment at the table · cancelled automatically at {at} unless paid":
+    "在桌边收款 · 若未付款将于 {at} 自动取消",
 });

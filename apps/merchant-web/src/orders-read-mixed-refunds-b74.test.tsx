@@ -168,7 +168,8 @@ describe("batch 74: a table paid three ways stays readable while its refunds are
       const toGive = rows.filter((entry) => entry.pending === true);
       expect(toGive.map((entry) => [entry.label, entry.amount?.amountMinor])).toEqual([
         ...(step.refunds.card === "Pending" ? [["Round 2 not refunded yet", "890"]] : []),
-        ...(step.refunds.cash === "Pending" ? [["Round 3 not refunded yet", "775"]] : []),
+        // Batch 76 (b75 live): cash is given back from the drawer, never "refunded".
+        ...(step.refunds.cash === "Pending" ? [["Round 3 cash not given back yet", "775"]] : []),
       ]);
     }
   });

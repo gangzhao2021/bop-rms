@@ -1069,7 +1069,7 @@ describe("WP-2423 item 5: warns before the time to record the payment ends", () 
     ).toEqual({
       tier: "warning",
       ended: false,
-      text: "Record the payment by 16:30. The kitchen starts this order once it is recorded here; if it isn't recorded by then, the round is cancelled.",
+      text: "Record the payment by 16:30. The kitchen starts this round once it is recorded here; if it isn't recorded by then, the round is cancelled.",
     });
     expect(
       paymentWindowNotice({

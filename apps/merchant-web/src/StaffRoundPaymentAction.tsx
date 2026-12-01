@@ -1,5 +1,5 @@
 import { t } from "./i18n/i18n.js";
-import { useEffect, useId, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { validSlipReference } from "./CardMachineRefundAction.js";
 import { orderMoney } from "./order-money.js";
 import { CashTenderFields, cashTender } from "./CashTenderFields.js";
@@ -28,6 +28,22 @@ import {
 import { cashTotalMinor } from "./table-checkout-client.js";
 
 const cad = (amountMinor: string) => orderMoney({ amountMinor, currencyCode: "CAD" });
+
+/**
+ * Batch 76 (b72 live): the guest rounds whose phone payment staff stopped here to take it at the
+ * table. The server reads such a round as a phone payment that ended (as if it failed), so the
+ * page around the payment form says what really happened from this: "Taking payment at the table",
+ * never "Payment failed" or "ask them to finish paying on their phone". Outside a provider
+ * (another screen) nothing is known and the round reads as before.
+ */
+export const PhonePaymentStoppedContext = createContext<{
+  readonly stopped: ReadonlySet<string>;
+  readonly onStopped: (orderBatchReference: string) => void;
+}>({ stopped: new Set(), onStopped: () => undefined });
+/** Batch 76: whether staff stopped this round's phone payment here to take it at the table. */
+export function usePhonePaymentStopped(orderBatchReference: string): boolean {
+  return useContext(PhonePaymentStoppedContext).stopped.has(orderBatchReference);
+}
 
 /**
  * WP-2423 (v15 fabf0261 F3): what staff do first, a whole sentence for an order or a round (the
@@ -153,6 +169,7 @@ export function StaffRoundPaymentAction({
     ((signal: AbortSignal) => Promise<RoundPaymentDue | null>) | undefined;
 }) {
   const [open, setOpen] = useState(false);
+  const phoneStopped = useContext(PhonePaymentStoppedContext);
   const openChange = useRef(onOpenChange);
   openChange.current = onOpenChange;
   useEffect(() => {
@@ -225,6 +242,8 @@ export function StaffRoundPaymentAction({
             setRoundDue(due);
             setAmount(due.totalMinor);
             setReading("Idle");
+            // Batch 76: staff stopped it (now or by an earlier stop): the round is taken here.
+            if (stop) phoneStopped.onStopped(orderBatchReference);
           }
         })
         .catch(() => {

@@ -969,11 +969,16 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
   // while the server can't count them).
   const withTodayCount =
     value !== null && typeof value === "object" && Object.hasOwn(value, "todayOrderCount");
+  // Batch 76: the earlier days' unfinished Orders the first page could not list (absent: none, or
+  // an older server).
+  const withNotListed =
+    value !== null && typeof value === "object" && Object.hasOwn(value, "earlierDayNotListedCount");
   const raw = exact(value, [
     ...(withEarlier ? ["earlierDayItems"] : []),
     ...(withWatch ? ["paidOrderWatch"] : []),
     ...(withPickupHour ? ["pickupHour"] : []),
     ...(withTodayCount ? ["todayOrderCount"] : []),
+    ...(withNotListed ? ["earlierDayNotListedCount"] : []),
     "items",
     "nextAfterOrderReference",
   ]);
@@ -982,6 +987,14 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
     (typeof raw.todayOrderCount !== "number" ||
       !Number.isSafeInteger(raw.todayOrderCount) ||
       raw.todayOrderCount < 0)
+  )
+    return fail();
+  if (
+    withNotListed &&
+    (after !== null ||
+      typeof raw.earlierDayNotListedCount !== "number" ||
+      !Number.isSafeInteger(raw.earlierDayNotListedCount) ||
+      raw.earlierDayNotListedCount < 1)
   )
     return fail();
   const paidOrderWatch = parsePaidOrderWatch(raw.paidOrderWatch);
@@ -1858,6 +1871,10 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
     ...((withTodayCount ? { todayOrderCount: raw.todayOrderCount } : {}) as {
       readonly todayOrderCount?: number;
     }),
+    ...((withNotListed ? { earlierDayNotListedCount: raw.earlierDayNotListedCount } : {}) as {
+      /** Batch 76: earlier days' unfinished Orders left off the first page (first page only). */
+      readonly earlierDayNotListedCount?: number;
+    }),
     unreadable: Object.freeze(unreadable),
   });
 }
@@ -2512,6 +2529,8 @@ export function createCurrentOrderQueueClient(fetcher: typeof fetch = fetch) {
           get(fetcher, path, shared, (value) => parseCurrentOrderQueue(value, after), {
             // Batch 56: the Store's orders on its business day, for the Orders header.
             "X-Bop-Orders-Count": "today",
+            // Batch 76: and how many earlier days' unfinished orders the first page left off.
+            "X-Bop-Orders-Earlier": "count",
           }),
         // A cancelled read is refused as before, never shown.
         () => new CurrentOrderQueueError("Unavailable"),

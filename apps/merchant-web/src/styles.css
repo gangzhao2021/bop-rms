@@ -8128,6 +8128,9 @@ body:has(.product-complete-draft) .bop-shell__header,
 }
 .cash-tender__quick button {
   min-height: 44px;
+  /* Batch 76 (b70 live): the row's gap spaces the amounts; the shell's space between plain
+     buttons indented every row after the first. */
+  margin: 0;
   font-variant-numeric: tabular-nums;
 }
 .cash-tender__change {
