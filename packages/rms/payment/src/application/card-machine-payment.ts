@@ -48,6 +48,16 @@ export const cardMachinePaymentErrorCodes = [
    * paper order or round of the Store (within the paper back-entry window). Nothing was recorded.
    */
   "CARD_MACHINE_SLIP_ALREADY_RECORDED",
+  /**
+   * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): the paper slip took another amount than the order and
+   * staff did not say why. Nothing was recorded.
+   */
+  "CARD_MACHINE_SLIP_AMOUNT_DIFFERS",
+  /**
+   * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): the slip differs from the order by more than the staff
+   * limit; a manager (`payment.refund.approve`) records it. Nothing was recorded.
+   */
+  "CARD_MACHINE_SLIP_DIFFERENCE_NEEDS_MANAGER",
   "CARD_MACHINE_UNAVAILABLE",
 ] as const;
 export type CardMachinePaymentErrorCode = (typeof cardMachinePaymentErrorCodes)[number];
@@ -184,6 +194,66 @@ export function planCounterCashTender(
     if (error instanceof CardMachinePaymentError) throw error;
     return invalid();
   }
+}
+
+/**
+ * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT, runbook gap G4): why a paper slip took another amount
+ * than the order entered from it — a menu price changed since the slip was written, or staff charged
+ * a wrong amount on the machine (or took the wrong cash).
+ */
+export const paperSlipDifferenceReasons = ["PriceChanged", "ChargedWrongAmount"] as const;
+export type PaperSlipDifferenceReason = (typeof paperSlipDifferenceReasons)[number];
+/** Up to this difference either way, the staff member entering the paper order records it. */
+export const paperSlipDifferenceStaffLimitMinor = 500n;
+
+/** What a paper slip actually took, against the server's amount for the same payment. */
+export interface PaperSlipDifference {
+  readonly slipTakenMinor: bigint;
+  readonly systemTakenMinor: bigint;
+  /** Slip less the server's amount: positive when the slip took more. Never zero. */
+  readonly differenceMinor: bigint;
+  readonly reason: PaperSlipDifferenceReason;
+  readonly approval: "WithinStaffLimit" | "Manager";
+}
+
+/**
+ * The difference a paper payment records when its slip took `slipTakenMinor` and the server's
+ * amount is `systemTakenMinor` (the card charge, or the cash total). Null when they agree. Refuses a
+ * difference without a reason (CARD_MACHINE_SLIP_AMOUNT_DIFFERS), one above the staff limit when the
+ * recorder is no manager (CARD_MACHINE_SLIP_DIFFERENCE_NEEDS_MANAGER), more than twice the order,
+ * and cash that is not whole nickels.
+ */
+export function planPaperSlipDifference(input: {
+  readonly slipTakenMinor: bigint;
+  readonly systemTakenMinor: bigint;
+  readonly reason: PaperSlipDifferenceReason | null;
+  readonly tender: "CardMachine" | "Cash";
+  readonly manager: boolean;
+}): PaperSlipDifference | null {
+  const { slipTakenMinor, systemTakenMinor } = input;
+  if (
+    slipTakenMinor <= 0n ||
+    slipTakenMinor > 100_000_000n ||
+    systemTakenMinor <= 0n ||
+    (input.tender === "Cash" && slipTakenMinor % 5n !== 0n)
+  )
+    return invalid();
+  const differenceMinor = slipTakenMinor - systemTakenMinor;
+  if (differenceMinor === 0n) return null;
+  if (slipTakenMinor > 2n * systemTakenMinor) return invalid();
+  if (input.reason === null) throw new CardMachinePaymentError("CARD_MACHINE_SLIP_AMOUNT_DIFFERS");
+  const over =
+    differenceMinor > paperSlipDifferenceStaffLimitMinor ||
+    -differenceMinor > paperSlipDifferenceStaffLimitMinor;
+  if (over && !input.manager)
+    throw new CardMachinePaymentError("CARD_MACHINE_SLIP_DIFFERENCE_NEEDS_MANAGER");
+  return Object.freeze({
+    slipTakenMinor,
+    systemTakenMinor,
+    differenceMinor,
+    reason: input.reason,
+    approval: over ? ("Manager" as const) : ("WithinStaffLimit" as const),
+  });
 }
 
 /** What the payment took: the card-machine charge, or the cash total (rounding included). */

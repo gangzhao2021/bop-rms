@@ -6248,6 +6248,24 @@
     },
     {
       "type": "table",
+      "schema": "rms_payment",
+      "object": "paper_slip_difference",
+      "column": null,
+      "privilege": "SELECT",
+      "principal": "api",
+      "approval": "Owner standing approval 2026-10-14 (\"我都批准，之后不需要问我\"); WP-2423 batch 70 DEC-PAPER-SLIP-AMOUNT (runbook gap G4): a paper order entered after an outage records what its slip actually took when that differs from the order, with why and who (a manager above 5 dollars), so the card machine batch and the drawer match; payment and order never change (append-only)"
+    },
+    {
+      "type": "table",
+      "schema": "rms_payment",
+      "object": "paper_slip_difference",
+      "column": null,
+      "privilege": "INSERT",
+      "principal": "api",
+      "approval": "Owner standing approval 2026-10-14 (\"我都批准，之后不需要问我\"); WP-2423 batch 70 DEC-PAPER-SLIP-AMOUNT (runbook gap G4): a paper order entered after an outage records what its slip actually took when that differs from the order, with why and who (a manager above 5 dollars), so the card machine batch and the drawer match; payment and order never change (append-only)"
+    },
+    {
+      "type": "table",
       "schema": "rms_ordering",
       "object": "cart_staff_line_removal",
       "column": null,

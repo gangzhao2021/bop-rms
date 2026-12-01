@@ -13,6 +13,7 @@ import {
   type CardMachinePaymentRecord,
   type CardMachineSlipConfirmation,
   type CardMachineRefundRecord,
+  type PaperSlipDifference,
 } from "../../application/card-machine-payment.js";
 import { parsePaymentReference } from "../../application/payment-provider-adapter.js";
 import { parsePaymentInstant } from "../../application/payment-intent-creation.js";
@@ -182,6 +183,39 @@ export function createPostgresCardMachinePaymentStore(options: {
     ).map((row) => refundFrom(row));
   };
   /**
+   * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): the paper slip difference recorded with a payment, or
+   * null when the slip took the order's amount.
+   */
+  const slipDifferenceOf = async (
+    tx: AuditTransaction,
+    payment: string,
+  ): Promise<PaperSlipDifference | null> => {
+    await context(tx);
+    const found = rows(
+      await tx.query(
+        `SELECT slip_taken_minor::text AS slip,system_taken_minor::text AS system,
+ difference_minor::text AS difference,reason_code,approval FROM rms_payment.paper_slip_difference
+ WHERE brand_id=$1 AND store_id=$2 AND card_machine_payment_id=$3`,
+        [brand, store, String(parsePaymentReference(payment))],
+      ),
+    );
+    const row = found[0];
+    if (row === undefined) return null;
+    if (
+      found.length > 1 ||
+      (row.reason_code !== "PriceChanged" && row.reason_code !== "ChargedWrongAmount") ||
+      (row.approval !== "WithinStaffLimit" && row.approval !== "Manager")
+    )
+      return fail();
+    return Object.freeze({
+      slipTakenMinor: minor(row.slip),
+      systemTakenMinor: minor(row.system),
+      differenceMinor: minor(row.difference),
+      reason: row.reason_code,
+      approval: row.approval,
+    });
+  };
+  /**
    * DEC-PAPER-SEND-IDEMPOTENT (b11): a paper payment of the Store recorded with this slip reference
    * (spaces and letter case aside) and taken within the back-entry window of `takenAt`, on an
    * order other than `exceptOrder` (one swipe may pay several rounds of one table order). Only
@@ -229,6 +263,8 @@ export function createPostgresCardMachinePaymentStore(options: {
       takenAt: string,
       exceptOrder: string | null = null,
     ) => findPaperSlip(tx, slipReference, takenAt, exceptOrder),
+    /** WP-2423 batch 70: what a paper payment's slip took when it differs from the order. */
+    slipDifference: slipDifferenceOf,
     loadByOperation: (tx: AuditTransaction, operationReference: string) =>
       one(tx, "p.operation_id=$3", [String(parsePaymentReference(operationReference))]),
     loadByPaymentOperation: (tx: AuditTransaction, paymentOperationReference: string) =>
@@ -458,7 +494,17 @@ export function createPostgresCardMachinePaymentStore(options: {
        * with another order also paid this one, or is another slip printed with the same reference.
        * The payment is then recorded, and the audit names the confirmation and the other order.
        */
-      paper: { readonly slipConfirmation: CardMachineSlipConfirmation | null } = {
+      paper: {
+        readonly slipConfirmation: CardMachineSlipConfirmation | null;
+        /**
+         * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): a paper payment whose slip took another amount;
+         * recorded with the payment, in the recorder's name, with its own audit.
+         */
+        readonly slipDifference?: {
+          readonly difference: PaperSlipDifference;
+          readonly auditReference: string;
+        } | null;
+      } = {
         slipConfirmation: null,
       },
     ) {
@@ -501,6 +547,16 @@ export function createPostgresCardMachinePaymentStore(options: {
         record.slipReference !== null
           ? await findPaperSlip(tx, record.slipReference, record.takenAt, null)
           : null;
+      const slipDifference = paper.slipDifference ?? null;
+      if (
+        slipDifference !== null &&
+        (record.recordingReason !== "RecordedAfterOutage" ||
+          slipDifference.difference.systemTakenMinor !== cardMachinePaymentTakenMinor(record) ||
+          slipDifference.difference.differenceMinor !==
+            slipDifference.difference.slipTakenMinor - slipDifference.difference.systemTakenMinor ||
+          slipDifference.difference.differenceMinor === 0n)
+      )
+        return fail("CARD_MACHINE_INPUT_INVALID");
       const event = createCardMachinePaymentEnvelope(record);
       count(
         await tx.query(
@@ -597,6 +653,57 @@ export function createPostgresCardMachinePaymentStore(options: {
         { query: async (sql, values) => ({ rowCount: count(await tx.query(sql, values)) }) },
         event,
       );
+      if (slipDifference !== null) {
+        const difference = slipDifference.difference;
+        count(
+          await tx.query(
+            `INSERT INTO rms_payment.paper_slip_difference (tenant_id,brand_id,store_id,card_machine_payment_id,
+ order_id,tender,slip_taken_minor,system_taken_minor,difference_minor,currency_code,reason_code,approval,
+ actor_id,recorded_at,audit_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'CAD',$10,$11,$12,$13,$14)`,
+            [
+              tenant,
+              brand,
+              store,
+              record.cardMachinePaymentReference,
+              record.orderReference,
+              record.cash === undefined ? "CardMachine" : "Cash",
+              difference.slipTakenMinor.toString(),
+              difference.systemTakenMinor.toString(),
+              difference.differenceMinor.toString(),
+              difference.reason,
+              difference.approval,
+              record.actorReference,
+              record.recordedAt,
+              slipDifference.auditReference,
+            ],
+          ),
+        );
+        // Who recorded what the slip took, why, and whether a manager did (above the staff limit).
+        await appendAuditRecordInTransaction(tx, {
+          auditId: slipDifference.auditReference,
+          brandId: brand,
+          storeId: store,
+          actor: { type: "User", reference: record.actorReference },
+          actionCode: "PAYMENT_PAPER_SLIP_DIFFERENCE_RECORDED",
+          targetType: "PaymentIntent",
+          targetId: record.paymentIntentReference,
+          beforeSummary: { systemTakenMinor: difference.systemTakenMinor.toString() },
+          afterSummary: {
+            slipTakenMinor: difference.slipTakenMinor.toString(),
+            differenceMinor: difference.differenceMinor.toString(),
+            approval: difference.approval,
+            tender: record.cash === undefined ? "CardMachine" : "Cash",
+          },
+          reasonCode:
+            difference.reason === "PriceChanged" ? "PRICE_CHANGED" : "CHARGED_WRONG_AMOUNT",
+          correlationId: record.paymentOperationReference,
+          occurredAt: record.recordedAt,
+          sourceChannel: "MERCHANT_WEB",
+          dataClassification: "Restricted",
+          retentionPolicyCode: "FINANCIAL_COMPLIANCE",
+          retentionPolicyVersion: 1,
+        });
+      }
       const saved = await one(tx, "p.operation_id=$3", [record.operationReference]);
       if (saved === null || !samePayment(saved, record)) return fail();
       return Object.freeze({ status: "Created" as const, record: saved });
@@ -738,6 +845,18 @@ export function createPostgresCardMachinePaymentStore(options: {
           [brand, store, tenant, from, to],
         ),
       );
+      // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): what paper slips took above or below their orders,
+      // on the day the payment was taken, so the net matches the machine's batch and the drawer.
+      const differences = rows(
+        await tx.query(
+          `SELECT d.tender,count(*)::text AS count,COALESCE(sum(d.difference_minor),0)::text AS total
+ FROM rms_payment.paper_slip_difference d JOIN rms_payment.card_machine_payment p
+ ON p.brand_id=d.brand_id AND p.store_id=d.store_id AND p.card_machine_payment_id=d.card_machine_payment_id
+ WHERE d.brand_id=$1 AND d.store_id=$2 AND d.tenant_id=$3
+ AND p.taken_at>=$4::timestamptz AND p.taken_at<$5::timestamptz GROUP BY d.tender`,
+          [brand, store, tenant, from, to],
+        ),
+      );
       const integer = (value: unknown) => {
         if (typeof value !== "string" || !/^-?(0|[1-9][0-9]{0,18})$/u.test(value)) return fail();
         return BigInt(value);
@@ -745,9 +864,11 @@ export function createPostgresCardMachinePaymentStore(options: {
       const of = (tender: "CardMachine" | "Cash") => {
         const taken = payments.filter((row) => row.tender === tender);
         const back = refunds.filter((row) => row.tender === tender);
-        if (taken.length > 1 || back.length > 1) return fail();
+        const slips = differences.filter((row) => row.tender === tender);
+        if (taken.length > 1 || back.length > 1 || slips.length > 1) return fail();
         const [paid] = taken,
-          [given] = back;
+          [given] = back,
+          [slip] = slips;
         return Object.freeze({
           paymentCount: paid === undefined ? 0 : Number(integer(paid.count)),
           backEnteredCount: paid === undefined ? 0 : Number(integer(paid.back_entered)),
@@ -756,11 +877,14 @@ export function createPostgresCardMachinePaymentStore(options: {
           roundingMinor: paid === undefined ? 0n : integer(paid.rounding),
           refundCount: given === undefined ? 0 : Number(integer(given.count)),
           refundedMinor: given === undefined ? 0n : integer(given.total),
+          slipDifferenceCount: slip === undefined ? 0 : Number(integer(slip.count)),
+          slipDifferenceMinor: slip === undefined ? 0n : integer(slip.total),
         });
       };
       if (
         payments.some((row) => row.tender !== "CardMachine" && row.tender !== "Cash") ||
-        refunds.some((row) => row.tender !== "CardMachine" && row.tender !== "Cash")
+        refunds.some((row) => row.tender !== "CardMachine" && row.tender !== "Cash") ||
+        differences.some((row) => row.tender !== "CardMachine" && row.tender !== "Cash")
       )
         return fail();
       const card = of("CardMachine");
@@ -771,6 +895,9 @@ export function createPostgresCardMachinePaymentStore(options: {
         tipMinor: card.tipMinor,
         refundCount: card.refundCount,
         refundedMinor: card.refundedMinor,
+        /** WP-2423 batch 70: paper slips that took another amount (signed, slip less order). */
+        slipDifferenceCount: card.slipDifferenceCount,
+        slipDifferenceMinor: card.slipDifferenceMinor,
         /** WP-2423 M52: counter orders paid in cash (taken includes the cash rounding). */
         cash: of("Cash"),
       });

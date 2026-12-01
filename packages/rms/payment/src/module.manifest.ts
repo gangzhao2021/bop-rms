@@ -52,6 +52,8 @@ const moduleManifestInput =
       tables: [
         "card_machine_payment",
         "card_machine_refund",
+        // WP-2423 batch 70: a paper slip that took another amount than the order.
+        "paper_slip_difference",
         "dining_table_settlement",
         "dining_table_settlement_round",
         "order_unpaid_write_off",

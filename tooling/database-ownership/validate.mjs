@@ -2461,7 +2461,7 @@ async function scanUnsupported(root, module, diagnostics) {
           // WP-2423 Q7: payments and refunds staff record from the Store's own card machine.
           "src/infrastructure/persistence/card-machine-payment-store.ts": {
             owner: "payment",
-            tables: ["card_machine_payment", "card_machine_refund"],
+            tables: ["card_machine_payment", "card_machine_refund", "paper_slip_difference"],
           },
           // WP-2423 DEC-DINE-IN-PAY-LATER: a table's one payment split by round, and write-offs.
           "src/infrastructure/persistence/dining-table-settlement-store.ts": {
