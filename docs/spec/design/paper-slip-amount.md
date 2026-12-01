@@ -2,7 +2,8 @@
 
 状态：**Accepted（按商用原则作出，2026-11-30，第 70 批）**。执行工作包：[WP-2423](../work-packages/WP-2423.md)。
 取代 [DEC-PAPER-ORDER-PAID-AT-SEND](paper-order-paid-at-send.md) 决定 5（"仍按系统总额录入，更正走退款"）。
-G4 与 G5 都已实现（复核后补齐 G4 的报表与订单详情、G5 的标记与各领域收尾，见文末）。
+G4 与 G5 都已实现（复核后补齐 G4 的报表与订单详情、G5 的标记与各领域收尾，见文末）；第 72 批把 G4 扩展到
+先吃后付的整桌账单（见"桌台结账"）。
 
 ## 问题（G4）
 
@@ -47,6 +48,37 @@ G4 与 G5 都已实现（复核后补齐 G4 的报表与订单详情、G5 的标
 迁移 `2001_005_create_paper_slip_difference`（新发布批次命名空间 `2001-release-002`：`2000` 批次的序号已用到 998，
 999 留给目录自检）；api 角色 `rms_payment.paper_slip_difference` SELECT/INSERT（`pilot-acl-additions.json`，
 Owner 2026-10-14 常设批准）。无权限目录变更。重建 API 与商户端 dist 后重启。
+
+## 桌台结账（先吃后付整桌账单，第 72 批，已实现）
+
+v15 第 70 批实测（major）：先吃后付的桌台在"结账 → 断网时已收款（现在按纸单补录）"只有付款时间和
+"已用刷卡机付款 · 账单金额"，不能填纸单实收，也不能说原因；断网时纸单收了别的金额，刷卡机批次又和日结对不上，
+只剩 G4 已经去掉的"假退款"凑平。上面第 1 条说的"桌台纸质轮次"只覆盖先付后吃的单轮，不覆盖整桌账单。决定：
+
+1. **同一规则用到整桌账单**：勾"断网时已收款"后多一个可选字段（刷卡机签购单上的金额 / 纸单上收的现金）和原因
+   （写纸单后价格改过；刷错了金额 / 收错了金额）。服务器照旧按账单记这桌的一笔付款
+   （`rms_payment.dining_table_settlement`，按轮拆分、小费与现金凑整都不变），同一事务另记一条只追加的
+   `rms_payment.dining_table_paper_slip_difference` 并写审计 `PAYMENT_PAPER_SLIP_DIFFERENCE_RECORDED`
+   （目标为订单）。分开付的账单每一部分各自一条。规则与柜台完全相同，复用 `planPaperSlipDifference`：
+   ≤ $5.00 由收款店员（`dining.operate`）记，超过只由持 `payment.refund.approve` 的人记；没说原因答
+   `slip_amount_differs`、超限答 `slip_difference_needs_manager`，都带账单金额（刷卡金额，或现金凑整后的总额），
+   什么都不写；超过账单两倍或现金不是 5 分整数倍答 `slip_amount_invalid`，页面让店员核对纸单金额（不是时间）。
+   超限时页面说"把纸单交给经理，经理在这张桌的结账里录入，不要再向客人收款"——桌台一直停在结账，不丢销售。
+2. **为什么另一张表**：`paper_slip_difference` 的主键和外键是柜台付款（`card_machine_payment`），整桌账单的付款是
+   `dining_table_settlement`；改主键要动已上线、只追加的行。所以桌台的差额是同列、同约束、同触发器规则的姊妹表，
+   正如桌台的退款（`dining_table_card_refund`）与柜台退款并列。触发器核对它属于同一店、同一订单、同一付款方式的
+   "停电后补录"付款，系统金额等于该付款总额（现金含凑整），录入人和时间相同。
+3. **读的地方一处合并**：`listPaperSlipDifferences` 与刷卡机日汇总把两张表合在一起（按付款的收款时间算营业日），
+   所以日结的刷卡机、现金两段，报表的"收款和订单不一样的纸单"，今晚汇总和订单详情都照柜台纸单一样显示桌台的差额，
+   不需要改页面。
+4. **纸单现金**：断网时现金和找零当时已经处理，补录时不再填"实收现金"、不算找零，按现金凑整后的总额记（与柜台
+   纸质单决定 2 一致）；差额走上面的字段。确认框里差额存在时，账单那一行写"按账单记为已付"，另列"纸单实收"和
+   "差额（连同原因记下）"，不再写"刷卡机实收 $账单"。
+
+v15 上线（第 72 批）：迁移 `2001_012_create_dining_table_paper_slip_difference`（`2001-release-002`）；
+api 角色 `rms_payment.dining_table_paper_slip_difference` SELECT/INSERT（`pilot-acl-additions.json`，Owner
+2026-10-14 常设批准）；无权限目录、角色或 compose 变更；重建 API 与商户端 dist 后重启。授权须在窗口内应用并复读
+成功后再重启（第 70 批教训）。
 
 ## G5（已实现，复核后补齐）：补录时标记"断网时已做好并交给客人/已上桌"
 

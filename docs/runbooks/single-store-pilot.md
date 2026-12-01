@@ -1246,9 +1246,14 @@ again: if you need time for these steps, pause first (`Orders` → `Pause orderi
         manager: its comp is undone with it). Both stay on the record ([DEC-COMP-REVERSAL](../spec/design/comp-reversal-b70.md));
      4. `Start checkout` if it was not started; check the bill matches the paper total; choose the tip
         the guests paid; tick "Paid while the system was down (enter it from paper now)" with the time
-        from the incident sheet (within 3 days); choose card machine (slip reference) or cash (amount
-        received); confirm the amounts shown, then record it. If the bill differs from the paper, stop
-        and give the slip to the incident lead;
+        from the incident sheet (within 3 days); choose card machine (slip reference) or cash (the
+        cash and change were handled then: nothing to type but the slip); copy the total the slip
+        took into "Amount on the card machine slip" / "Cash taken, from the slip". If it differs from
+        the bill (a price changed since the slip was written, or the wrong amount was charged or
+        taken), choose why: the bill is recorded as paid and the difference beside it, in your name,
+        so the card machine batch and the drawer match Settlement; more than $5.00 is recorded by a
+        manager at the same checkout. Never change the dishes or charge the guests again
+        ([DEC-PAPER-SLIP-AMOUNT](../spec/design/paper-slip-amount.md), table bills, batch 72);
      5. guests who left without paying: the manager records `Guests left without paying`;
      6. `Close table …`, then `Cleaned` once it is cleaned.
 6. **Expired online pickup orders** (rare since G1 is handled: only orders whose 30 minutes ended
@@ -1372,7 +1377,8 @@ STORE OUTAGE CHECKLIST                       keep at the counter
 [ ] 13 Refund any duplicate on the card machine, then record it.
 [ ] 11a Pay-at-the-end tables, one at a time: paper rounds -> Serve all ->
        manager: Comp or discount from the slips -> Start checkout -> tick
-       "Paid while the system was down", time, card ref or cash -> Close table.
+       "Paid while the system was down", time, card ref or cash, slip total
+       (and why it differs; > $5.00 a manager) -> Close table.
 [ ] 14 Tables: close sessions of guests who left.
 [ ] 15 Resume online ordering. Remove signs.
 [ ] 16 Refunds "not sent yet" / item refunds "pending" on the incident sheet:
