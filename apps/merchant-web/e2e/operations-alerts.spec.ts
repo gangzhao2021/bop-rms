@@ -1035,3 +1035,78 @@ test("@production Home lists a closed day not compared with the payment provider
   ).toBeVisible();
   await expectNoInternalText(page);
 });
+
+// DEC-PAYMENT-START-FAILURE-ALERT (runbook gap G14): guests' phone payments keep failing to start.
+// Staff learn it from Home, not from the guests: what happened, what to do instead (card machine
+// or cash, never a second payment), and the way to Tables; in English and Chinese, at every width.
+test("@production Home says guests' phone payments are not starting and what staff do instead (G14)", async ({
+  page,
+}) => {
+  const catalog = new URL("../../../tooling/environment/pilot-alerts.mjs", import.meta.url).href;
+  const { renderAlert } = (await import(catalog)) as {
+    readonly renderAlert: (
+      key: string,
+      params: unknown,
+    ) => { readonly title: string; readonly summary: string; readonly action: string };
+  };
+  const { title, summary, action } = renderAlert("payment.starts_failing", {
+    count: 4,
+    oldestAgeMs: 8 * 60_000,
+  });
+  const board = {
+    ...merchantBoard,
+    active: [
+      {
+        key: "payment.starts_failing",
+        severity: "warning",
+        title,
+        summary,
+        action,
+        raisedAt: "2026-10-15T15:56:00.000Z",
+      },
+    ],
+  };
+  const home = await pilotHome(page, "store-manager", () => board);
+  await page.goto("/app");
+  const needs = page.getByRole("region", { name: "Needs attention" });
+  await expect(needs.getByText("Guests' phone payments are not starting")).toBeVisible();
+  await expect(
+    needs.getByText(/What to do: Take payment on the card machine or in cash/u),
+  ).toBeVisible();
+  await expect(needs.getByText(/Never take a second payment/u)).toBeVisible();
+  const open = needs.locator('a[href="/operations/dining"]');
+  await expect(open).toHaveText("Go to Tables");
+  await needs.getByText("More about this").first().click();
+  await expect(needs.getByText(/4 phone payments failed to start/u)).toBeVisible();
+  await expectNoInternalText(page);
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await expect(open).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    await page.screenshot({
+      path: `test-results/home-payment-starts-failing-${width}.png`,
+      fullPage: true,
+    });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => window.localStorage.setItem("bop.merchant.language", "zh-Hans"));
+  await page.reload();
+  await expect(page.getByText("客人的手机付款开始不了", { exact: true })).toBeVisible();
+  await expect(page.getByText(/改用刷卡机或现金收款/u)).toBeVisible();
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await expect(page.getByText(/不要再收一次/u)).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    await page.screenshot({
+      path: `test-results/home-payment-starts-failing-zh-${width}.png`,
+      fullPage: true,
+    });
+  }
+  await expectNoInternalText(page);
+  expect(home.errors).toEqual([]);
+  expect(home.unexpected).toEqual([]);
+});

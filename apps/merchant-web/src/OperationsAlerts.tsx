@@ -126,6 +126,7 @@ export function alertTitle(title: string): string {
     ),
     "Pickup orders cannot be taken": t("Pickup orders cannot be taken"),
     "Pickup times are running out": t("Pickup times are running out"),
+    "Guests' phone payments are not starting": t("Guests' phone payments are not starting"),
     "Secure connection certificate has expired": t("Secure connection certificate has expired"),
     "Secure connection certificate expires soon": t("Secure connection certificate expires soon"),
     "The store's ordering setup has expired": t("The store's ordering setup has expired"),
@@ -353,6 +354,8 @@ function outboundNote(outbound: OperationsAlertView["outbound"]): string {
 const ALERT_PAGES: Readonly<Record<string, { readonly href: string; label(): string }>> = {
   "payment.updates": { href: "/operations/orders", label: () => t("Orders") },
   "orders.held_stock": { href: "/operations/orders", label: () => t("Orders") },
+  // DEC-PAYMENT-START-FAILURE-ALERT: tables that pay at the end pay on the card machine from Tables.
+  "payment.starts_failing": { href: "/operations/dining", label: () => t("Tables") },
   "reconciliation.differences": {
     href: "/operations/order-exceptions",
     label: () => t("Exceptions"),

@@ -434,6 +434,19 @@ export const ALERT_CATALOG = Object.freeze({
         : "Nothing changes for guests yet. Ask BOP support to check the pickup times today; if it reaches the last hour, take pickup orders on paper.",
     runbook: "alert-pickup-capacity-horizon",
   },
+  // WP-2423 gap G14 (DEC-PAYMENT-START-FAILURE-ALERT): guests' phone payments keep failing to start
+  // (the payment provider is down, or refuses this Store's payments) and none has started since.
+  // Staff take payment on the card machine or in cash; nothing was charged on a failed start.
+  "payment.starts_failing": {
+    severity: "warning",
+    raiseAfterMs: 0,
+    title: () => "Guests' phone payments are not starting",
+    summary: (p) =>
+      `${count(p.count, "phone payment", "phone payments")} failed to start, the first ${formatDuration(p.oldestAgeMs)} ago, and none has started since. The payment provider is not answering or is refusing this store's payments. Guests are told they cannot pay on their phone now; nothing was charged.`,
+    action: () =>
+      "Take payment on the card machine or in cash: tables that pay at the end pay from Tables; guests who pay before ordering order with staff instead. If it goes on, pause pickup in Hours & ordering. Never take a second payment from a guest whose phone says paid. Call BOP support. This clears once a guest's phone payment starts again.",
+    runbook: "alert-payment-starts-failing",
+  },
   // WP-2423 DEC-STORE-SETUP-PUBLICATION: the receipt template the Store's published settings
   // name cannot be used (receipts are money documents: none is issued with a guessed template).
   "receipts.template": {
@@ -713,6 +726,7 @@ const SOURCE_NAMES = Object.freeze({
   receipts: "the receipt template check",
   heldStock: "the check for orders holding stock",
   pickupCapacity: "the check for pickup times",
+  paymentStarts: "the check that phone payments are starting",
   quoteTax: "the check that orders can be priced",
   workflow: "the check of the store's order rules",
   reconciliation: "the check for payment differences",
@@ -740,6 +754,11 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
   retryingCriticalMs: 30 * MINUTE,
   pickupHorizonWarnMs: 24 * HOUR,
   pickupHorizonCriticalMs: HOUR,
+  // DEC-PAYMENT-START-FAILURE-ALERT: failed phone payment starts within 10 minutes, none started
+  // since (pilot-ops-observe PAYMENT_START_BURST_WINDOW_MS): 3 is no longer one guest's bad luck,
+  // 6 is a rush of guests turned away.
+  paymentStartFailures: 3,
+  paymentStartCriticalFailures: 6,
 });
 const natural = (value) => Number.isSafeInteger(value) && value >= 0;
 
@@ -838,6 +857,22 @@ export function evaluateBusinessConditions(
       "pickup.capacity_horizon",
       { coveredMs: Math.max(0, business.pickupCapacity.coveredMs) },
       business.pickupCapacity.coveredMs < thresholds.pickupHorizonCriticalMs
+        ? "critical"
+        : "warning",
+    );
+  // DEC-PAYMENT-START-FAILURE-ALERT: null when not composed; "unreadable" when the check failed.
+  if (business.paymentStarts === "unreadable") unreadable.push("paymentStarts");
+  else if (
+    natural(business.paymentStarts?.burst) &&
+    business.paymentStarts.burst >= thresholds.paymentStartFailures
+  )
+    raise(
+      "payment.starts_failing",
+      {
+        count: business.paymentStarts.count,
+        oldestAgeMs: business.paymentStarts.oldestAgeMs,
+      },
+      business.paymentStarts.burst >= thresholds.paymentStartCriticalFailures
         ? "critical"
         : "warning",
     );
@@ -1015,6 +1050,7 @@ const HELD_WHILE_UNREADABLE = Object.freeze({
     "orders.unpaid_rounds",
     "orders.held_stock",
     "pickup.capacity_horizon",
+    "payment.starts_failing",
     "reconciliation.differences",
     "settlement.exceptions",
     "settlement.not_run",
@@ -1024,6 +1060,7 @@ const HELD_WHILE_UNREADABLE = Object.freeze({
   workflow: ["orders.workflow", "orders.unpaid_rounds"],
   heldStock: ["orders.held_stock"],
   pickupCapacity: ["pickup.capacity_horizon"],
+  paymentStarts: ["payment.starts_failing"],
   reconciliation: ["reconciliation.differences"],
   settlement: ["settlement.exceptions", "settlement.not_run"],
 });
@@ -1163,6 +1200,7 @@ const STORE_OUTBOUND_KEYS = new Set([
   "orders.unpaid_rounds",
   "orders.held_stock",
   "pickup.capacity_horizon",
+  "payment.starts_failing",
   "reconciliation.differences",
   "settlement.exceptions",
   "settlement.not_run",

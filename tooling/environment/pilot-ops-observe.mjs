@@ -277,6 +277,34 @@ function closedWorkflowReadiness(readiness) {
   };
 }
 
+/**
+ * WP-2423 gap G14 (DEC-PAYMENT-START-FAILURE-ALERT): guests' phone payments that failed to start
+ * since the latest one that started are read back an hour; the alert counts the most of them
+ * within any 10 minutes (pilot-alerts thresholds), so a burst stays raised until a guest's phone
+ * payment starts again or an hour has passed with no new failure.
+ */
+export const PAYMENT_START_LOOKBACK_MS = 60 * 60_000;
+export const PAYMENT_START_BURST_WINDOW_MS = 10 * 60_000;
+/** The failed starts (instants, any order) as counts and ages only. */
+export function summarizePaymentStarts(failedAt, now) {
+  const times = failedAt
+    .map((value) => Date.parse(value))
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+  let burst = 0;
+  for (let first = 0, last = 0; last < times.length; last += 1) {
+    while (times[last] - times[first] >= PAYMENT_START_BURST_WINDOW_MS) first += 1;
+    burst = Math.max(burst, last - first + 1);
+  }
+  const age = (at) => (at === undefined ? 0 : Math.max(0, now - at));
+  return {
+    count: times.length,
+    burst,
+    oldestAgeMs: age(times[0]),
+    latestAgeMs: age(times.at(-1)),
+  };
+}
+
 export async function readBusinessSignals({
   resources,
   installation,
@@ -459,6 +487,22 @@ export async function readBusinessSignals({
       pickupCapacity = "unreadable";
     }
 
+  // WP-2423 gap G14 (DEC-PAYMENT-START-FAILURE-ALERT): guests' phone payments failing to start.
+  // null when not composed; "unreadable" when the check itself failed.
+  let paymentStarts = beforeOpening;
+  if (opened === true && typeof dependencies.readOnlinePaymentStarts === "function")
+    try {
+      const starts = await dependencies.readOnlinePaymentStarts(
+        resources,
+        new Date(now - PAYMENT_START_LOOKBACK_MS).toISOString(),
+      );
+      if (!Array.isArray(starts?.failedAt)) throw Error("PAYMENT_STARTS_UNREADABLE");
+      paymentStarts = summarizePaymentStarts(starts.failedAt, now);
+    } catch (error) {
+      reportCheck("paymentStarts", error);
+      paymentStarts = "unreadable";
+    }
+
   const signals = {
     stuckUpdates,
     retryingUpdates,
@@ -467,6 +511,7 @@ export async function readBusinessSignals({
     workflow,
     heldStock,
     pickupCapacity,
+    paymentStarts,
     reconciliationDifferences,
   };
   // WP-2423: a recent clean settlement answer may be reused (see createBusinessObserver).

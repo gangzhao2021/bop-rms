@@ -53,6 +53,11 @@ export function alertAction(english: string): string {
       t(
         'Open Orders: these orders are listed first with today\'s. Make and hand over one the guest still wants, or cancel it (the guest is refunded and the ingredients go back into stock). For an order that is already finished, choose "Release held ingredients".',
       ),
+    // DEC-PAYMENT-START-FAILURE-ALERT (gap G14).
+    "Take payment on the card machine or in cash: tables that pay at the end pay from Tables; guests who pay before ordering order with staff instead. If it goes on, pause pickup in Hours & ordering. Never take a second payment from a guest whose phone says paid. Call BOP support. This clears once a guest's phone payment starts again.":
+      t(
+        "Take payment on the card machine or in cash: tables that pay at the end pay from Tables; guests who pay before ordering order with staff instead. If it goes on, pause pickup in Hours & ordering. Never take a second payment from a guest whose phone says paid. Call BOP support. This clears once a guest's phone payment starts again.",
+      ),
     "Take pickup orders on paper (order sheet, items, name, time) and take payment on the card machine, then enter them once this clears. Ask BOP support to check the pickup times now.":
       t(
         "Take pickup orders on paper (order sheet, items, name, time) and take payment on the card machine, then enter them once this clears. Ask BOP support to check the pickup times now.",
@@ -390,6 +395,7 @@ function checkSource(english: string): string {
     "the receipt template check": t("the receipt template check"),
     "the check for orders holding stock": t("the check for orders holding stock"),
     "the check for pickup times": t("the check for pickup times"),
+    "the check that phone payments are starting": t("the check that phone payments are starting"),
     "the check that orders can be priced": t("the check that orders can be priced"),
     "the check of the store's order rules": t("the check of the store's order rules"),
     "the check for payment differences": t("the check for payment differences"),
@@ -489,6 +495,15 @@ const SUMMARY_RULES: readonly (readonly [RegExp, (match: Match) => string])[] = 
     (m) =>
       t(
         "{count} orders from earlier days still have ingredients set aside (the oldest for {duration}). Items made from them can show as sold out to guests although the stock is on the shelf.",
+        { count: m[1] as string, duration: duration(m[2] as string) },
+      ),
+  ],
+  // DEC-PAYMENT-START-FAILURE-ALERT (gap G14).
+  [
+    /^(\d+) phone payments? failed to start, the first (.+) ago, and none has started since\. The payment provider is not answering or is refusing this store's payments\. Guests are told they cannot pay on their phone now; nothing was charged\.$/u,
+    (m) =>
+      t(
+        "{count} phone payments failed to start, the first {duration} ago, and none has started since. The payment provider is not answering or is refusing this store's payments. Guests are told they cannot pay on their phone now; nothing was charged.",
         { count: m[1] as string, duration: duration(m[2] as string) },
       ),
   ],

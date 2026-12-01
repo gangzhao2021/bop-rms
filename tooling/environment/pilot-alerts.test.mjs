@@ -1175,6 +1175,74 @@ describe("WP-2423 Q13 messages are plain language and carry no private data", ()
     o.business.pickupCapacity = "unreadable";
     expect(keys(evaluateAlertConditions(o))).toEqual(["monitor.source"]);
   });
+  // DEC-PAYMENT-START-FAILURE-ALERT (runbook gap G14): staff hear it from the board, not the guests.
+  it("G14: raises when phone payments keep failing to start, urgent for a rush, in staff words", () => {
+    const o = healthy();
+    o.business.paymentStarts = { count: 0, burst: 0, oldestAgeMs: 0, latestAgeMs: 0 };
+    expect(keys(evaluateAlertConditions(o))).toEqual([]);
+    // Two failures (one guest tapping twice, or two guests): not yet a Store problem.
+    o.business.paymentStarts = { count: 2, burst: 2, oldestAgeMs: 4 * MIN, latestAgeMs: MIN };
+    expect(keys(evaluateAlertConditions(o))).toEqual([]);
+    // Four over the last hour but never three within 10 minutes: scattered, not raised.
+    o.business.paymentStarts = { count: 4, burst: 2, oldestAgeMs: 50 * MIN, latestAgeMs: MIN };
+    expect(keys(evaluateAlertConditions(o))).toEqual([]);
+    o.business.paymentStarts = { count: 3, burst: 3, oldestAgeMs: 7 * MIN, latestAgeMs: MIN };
+    let c = evaluateAlertConditions(o);
+    expect(keys(c)).toEqual(["payment.starts_failing"]);
+    expect(c.get("payment.starts_failing").severity).toBe("warning");
+    expect(c.get("payment.starts_failing").params).toEqual({ count: 3, oldestAgeMs: 7 * MIN });
+    const text = renderAlert("payment.starts_failing", c.get("payment.starts_failing").params);
+    expect(text.title).toBe("Guests' phone payments are not starting");
+    expect(text.summary).toBe(
+      "3 phone payments failed to start, the first 7 minutes ago, and none has started since. The payment provider is not answering or is refusing this store's payments. Guests are told they cannot pay on their phone now; nothing was charged.",
+    );
+    expect(text.action).toContain("card machine");
+    expect(text.action).toContain("Never take a second payment");
+    expect(text.action).toContain("clears once a guest's phone payment starts again");
+    expect(text.runbook).toBe("alert-payment-starts-failing");
+    for (const value of [text.title, text.summary, text.action])
+      expect(value).not.toMatch(/[A-Z]{2,}_[A-Z]|stripe|intent|provider_|http/iu);
+    expect(text.summary.length).toBeLessThanOrEqual(600);
+    expect(text.action.length).toBeLessThanOrEqual(400);
+    o.business.paymentStarts = { count: 7, burst: 6, oldestAgeMs: 9 * MIN, latestAgeMs: 0 };
+    c = evaluateAlertConditions(o);
+    expect(c.get("payment.starts_failing").severity).toBe("critical");
+    // Not composed (a monitor without the read): not checked, never "fine" or "failing".
+    o.business.paymentStarts = null;
+    expect(keys(evaluateAlertConditions(o))).toEqual([]);
+    o.business.paymentStarts = "unreadable";
+    c = evaluateAlertConditions(o);
+    expect(keys(c)).toEqual(["monitor.source"]);
+    expect(c.get("monitor.source").params.sources).toEqual([
+      "the check that phone payments are starting",
+    ]);
+  });
+  it("G14: a raised phone payment alert stays while its read cannot run, and clears once one starts", () => {
+    const o = healthy();
+    o.business.paymentStarts = { count: 3, burst: 3, oldestAgeMs: 5 * MIN, latestAgeMs: 0 };
+    let step = advanceAlertState(emptyAlertState(), evaluateAlertConditions(o), T0);
+    expect(step.notifications.map((n) => [n.kind, n.key])).toEqual([
+      ["raised", "payment.starts_failing"],
+    ]);
+    const store = (business, now) =>
+      evaluateStoreConditions({
+        now,
+        store: "tea",
+        business,
+        supervisor: { reportAgeMs: 0, attention: [] },
+        probes: {},
+        previous: step.state,
+      });
+    o.business.paymentStarts = "unreadable";
+    expect(keys(store(o.business, T0 + MIN))).toContain("payment.starts_failing");
+    // A guest's phone payment started: nothing failed since, so the row clears.
+    o.business.paymentStarts = { count: 0, burst: 0, oldestAgeMs: 0, latestAgeMs: 0 };
+    step = advanceAlertState(step.state, evaluateAlertConditions(o), T0 + 2 * MIN);
+    step = advanceAlertState(step.state, evaluateAlertConditions(o), T0 + 5 * MIN);
+    expect(step.notifications.map((n) => [n.kind, n.key])).toEqual([
+      ["cleared", "payment.starts_failing"],
+    ]);
+  });
   it("uses the same closed key list as the merchant Home read", () => {
     const api = readFileSync(
       new URL("../../apps/api/src/merchant-operations-alerts.ts", import.meta.url),
@@ -1656,6 +1724,7 @@ describe("a Store's own conditions", () => {
       "orders.unpaid_rounds": { sent: true, stays: true },
       "orders.held_stock": { sent: true, stays: true },
       "pickup.capacity_horizon": { sent: true, stays: true },
+      "payment.starts_failing": { sent: true, stays: true },
       "reconciliation.differences": { sent: true, stays: true },
       "settlement.exceptions": { sent: true, stays: true },
       "settlement.not_run": { sent: true, stays: true },

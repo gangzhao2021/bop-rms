@@ -8213,6 +8213,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "System details": "系统详情",
   "Pickup orders cannot be taken": "现在无法接自取订单",
   "Pickup times are running out": "自取时间快用完了",
+  "Guests' phone payments are not starting": "客人的手机付款开始不了",
   "Secure connection certificate has expired": "安全连接证书已过期",
   "Secure connection certificate expires soon": "安全连接证书快到期了",
   "The store's ordering setup has expired": "门店点单服务已到期",
@@ -8237,6 +8238,8 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "自取订单先记在纸上（点单纸、菜品、姓名、时间），在刷卡机上收款，等这条提醒消失后再录入系统。现在就请 BOP 技术支持检查自取时间。",
   "Nothing changes for guests yet. Ask BOP support to check the pickup times today; if it reaches the last hour, take pickup orders on paper.":
     "客人暂时不受影响。今天内请 BOP 技术支持检查自取时间；如果只剩最后一小时，自取订单改记在纸上。",
+  "Take payment on the card machine or in cash: tables that pay at the end pay from Tables; guests who pay before ordering order with staff instead. If it goes on, pause pickup in Hours & ordering. Never take a second payment from a guest whose phone says paid. Call BOP support. This clears once a guest's phone payment starts again.":
+    "改用刷卡机或现金收款：吃完再付的桌在“桌台”里收款；先付再点的客人改由员工点单。如果一直这样，在“营业时间与点单”里暂停自取。客人手机上显示已付款的，不要再收一次。请联系 BOP 技术支持。客人的手机付款能开始后，这条提醒会自动消失。",
   "Tell guests who ask that their receipt will appear on their order page once this is fixed. Owner: in Store setup, Settings that need approval, choose a published receipt template, then send, approve and publish the setup. Receipts for orders paid meanwhile then follow automatically; if this lasted over 30 minutes, ask BOP support to send stuck updates again.":
     "有客人问起，告诉他们修好后收据会显示在订单页面上。店主：在“门店设置”的“需审批的设置”里选择一个已发布的收据模板，然后发送、批准并发布设置。这段时间已付款订单的收据之后会自动补上；如果持续超过 30 分钟，请 BOP 技术支持重新发送卡住的更新。",
   "Pause all services in Hours & ordering until closing (can resume early). Tell seated tables to order with staff. New orders: paper slip, card machine. A guest who paid: no second payment; kitchen slip with order number. Call BOP support now; stay on paper until they say it is fixed. Then enter paper orders, refunded ones too; a slip whose order is open: accept it, mark it ready, don't remake it.":
@@ -8327,6 +8330,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "the receipt template check": "收据模板检查",
   "the check for orders holding stock": "订单占用库存的检查",
   "the check for pickup times": "自取时间检查",
+  "the check that phone payments are starting": "手机付款能否开始的检查",
   "the check that orders can be priced": "订单能否计价的检查",
   "the check of the store's order rules": "门店订单规则的检查",
   "the check for payment differences": "支付差异检查",
@@ -8357,6 +8361,8 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "现在没有设好的自取时间，所以客人无法在线下自取订单，员工也无法在柜台接自取订单。堂食不受影响。",
   "Pickup times are set up only for the next {duration}. After that, guests cannot place pickup orders online and staff cannot take them at the counter.":
     "自取时间只设到接下来的{duration}。之后客人无法在线下自取订单，员工也无法在柜台接自取订单。",
+  "{count} phone payments failed to start, the first {duration} ago, and none has started since. The payment provider is not answering or is refusing this store's payments. Guests are told they cannot pay on their phone now; nothing was charged.":
+    "有 {count} 笔手机付款没能开始，第一笔在 {duration}前，之后没有一笔开始成功。支付服务商没有回应，或者拒绝了本店的付款。客人会被告知现在不能用手机付款；没有扣款。",
   "The Store's published settings could not be read, so guests who pay now do not get a receipt yet.":
     "读取不到门店已发布的设置，所以现在付款的客人暂时拿不到收据。",
   "The receipt template chosen in Store setup cannot be used, so guests who pay now do not get a receipt. Orders, payments and the kitchen are not affected.":

@@ -79,6 +79,11 @@ const VARIANTS: Readonly<Record<string, readonly unknown[]>> = {
     { count: 2, oldestAgeMs: 30 * 60 * MIN },
   ],
   "pickup.capacity_horizon": [{ coveredMs: 0 }, { coveredMs: 5 * 60 * MIN }],
+  // DEC-PAYMENT-START-FAILURE-ALERT (gap G14).
+  "payment.starts_failing": [
+    { count: 1, oldestAgeMs: 30_000 },
+    { count: 3, oldestAgeMs: 7 * MIN },
+  ],
   "receipts.template": [
     { reason: "StoreConfigurationUnavailable" },
     { reason: "TemplateNotProven" },
@@ -281,6 +286,17 @@ describe("Owner 2026-11-03: system alerts in the store's language", () => {
     expect(action("pickup.capacity_horizon", { coveredMs: 0 })).toContain("刷卡机");
     expect(action("pickup.capacity_horizon", { coveredMs: 5 })).toContain("客人暂时不受影响");
     expect(action("orders.held_stock", { count: 1, oldestAgeMs: 1 })).toContain("释放占用的配料");
+    // G14: guests' phone payments keep failing to start: card machine or cash, never twice.
+    expect(action("payment.starts_failing", { count: 3, oldestAgeMs: 7 * MIN })).toBe(
+      "改用刷卡机或现金收款：吃完再付的桌在“桌台”里收款；先付再点的客人改由员工点单。如果一直这样，在“营业时间与点单”里暂停自取。客人手机上显示已付款的，不要再收一次。请联系 BOP 技术支持。客人的手机付款能开始后，这条提醒会自动消失。",
+    );
+    expect(
+      alertSummary(
+        renderAlert("payment.starts_failing", { count: 3, oldestAgeMs: 7 * MIN }).summary,
+      ),
+    ).toBe(
+      "有 3 笔手机付款没能开始，第一笔在 7 分钟前，之后没有一笔开始成功。支付服务商没有回应，或者拒绝了本店的付款。客人会被告知现在不能用手机付款；没有扣款。",
+    );
     expect(action("backup.restore_check")).toContain("保留之前的备份");
     expect(action("orders.workflow", { state: "Orders" })).toContain("刷卡机");
     expect(action("orders.workflow", { state: "Pickup" })).toContain("暂停自取");

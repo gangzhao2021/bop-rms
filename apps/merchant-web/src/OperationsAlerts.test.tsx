@@ -636,6 +636,29 @@ describe("a merchant's own Store on the Home", () => {
     expect(home).toContain('href="/operations/order-exceptions"');
     expect(home).toContain('href="/app/operations/payment-reconciliation"');
   });
+  // DEC-PAYMENT-START-FAILURE-ALERT (runbook gap G14): staff hear it on Home, not from guests.
+  it("G14: says guests' phone payments are not starting, what to do instead, and links Tables", () => {
+    const home = rows(
+      merchant({
+        active: [
+          {
+            key: "payment.starts_failing",
+            severity: "critical",
+            title: "Guests' phone payments are not starting",
+            summary:
+              "6 phone payments failed to start, the first 8 minutes ago, and none has started since. The payment provider is not answering or is refusing this store's payments. Guests are told they cannot pay on their phone now; nothing was charged.",
+            action:
+              "Take payment on the card machine or in cash: tables that pay at the end pay from Tables; guests who pay before ordering order with staff instead. If it goes on, pause pickup in Hours & ordering. Never take a second payment from a guest whose phone says paid. Call BOP support. This clears once a guest's phone payment starts again.",
+            raisedAt: "2026-10-15T11:56:00.000Z",
+          },
+        ],
+      }),
+    );
+    expect(home).toContain("Urgent");
+    expect(home).toContain("Guests&#x27; phone payments are not starting");
+    expect(home).toContain("Take payment on the card machine or in cash");
+    expect(home).toContain('href="/operations/dining"');
+  });
   it("reads what an older server sends, and refuses what it does not know", () => {
     const older: Record<string, unknown> = { ...view() };
     delete older.audience;

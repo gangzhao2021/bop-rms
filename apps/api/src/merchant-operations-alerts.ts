@@ -28,6 +28,7 @@ export const operationsAlertKeys = Object.freeze([
   "orders.unpaid_rounds",
   "orders.held_stock",
   "pickup.capacity_horizon",
+  "payment.starts_failing",
   "reconciliation.differences",
   "settlement.exceptions",
   "settlement.not_run",
@@ -72,6 +73,9 @@ export const merchantOperationsAlertKeys: ReadonlySet<OperationsAlertKey> = new 
   "orders.unpaid_rounds",
   "orders.held_stock",
   "pickup.capacity_horizon",
+  // DEC-PAYMENT-START-FAILURE-ALERT (gap G14): guests' phone payments keep failing to start; staff
+  // take payment on the card machine or in cash.
+  "payment.starts_failing",
   "reconciliation.differences",
   "settlement.exceptions",
   // WP-2423 (settlement-coverage): a closed day not compared with the payment provider yet; the

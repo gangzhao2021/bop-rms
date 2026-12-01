@@ -13,6 +13,8 @@ import {
   observeProbes,
   observeSupervisor,
   readBusinessSignals,
+  summarizePaymentStarts,
+  PAYMENT_START_LOOKBACK_MS,
 } from "./pilot-ops-observe.mjs";
 import { createPilotSupervisorHealthWriter } from "./pilot-supervisor.mjs";
 const CLEAN_SETTLEMENT = Object.freeze({
@@ -434,6 +436,97 @@ describe("WP-2423 Q13 observations", () => {
       }),
     ).toBe("unreadable");
   });
+  // DEC-PAYMENT-START-FAILURE-ALERT (runbook gap G14).
+  it("G14: counts failed phone payment starts as counts and ages, the most within any 10 minutes", () => {
+    const now = Date.parse("2026-11-30T19:00:00.000Z");
+    const at = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();
+    expect(summarizePaymentStarts([], now)).toEqual({
+      count: 0,
+      burst: 0,
+      oldestAgeMs: 0,
+      latestAgeMs: 0,
+    });
+    // Three within 10 minutes (given out of order), one earlier on its own.
+    expect(summarizePaymentStarts([at(2), at(45), at(9), at(5)], now)).toEqual({
+      count: 4,
+      burst: 3,
+      oldestAgeMs: 45 * 60_000,
+      latestAgeMs: 2 * 60_000,
+    });
+    // Exactly 10 minutes apart is two windows, not one.
+    expect(summarizePaymentStarts([at(20), at(10), at(0)], now).burst).toBe(1);
+    expect(summarizePaymentStarts([at(20), at(11), at(2)], now).burst).toBe(2);
+    expect(summarizePaymentStarts([at(19), at(10), at(10)], now).burst).toBe(3);
+  });
+  it("G14: reads the Store's phone payment starts of the last hour; a failed read is unreadable", async () => {
+    const now = Date.parse("2026-11-30T19:00:00.000Z");
+    const resources = {
+      scope: { brandReference: "b", storeReference: "s" },
+      transactions: {
+        run: async (work) =>
+          work({
+            query: async () => ({ rows: [{ count: 0, oldest: null, oldest_deadline: null }] }),
+          }),
+      },
+      database: {
+        transactions: () => ({
+          run: async (work) =>
+            work({
+              query: async () => ({ rows: [{ count: 0, oldest: null, oldest_deadline: null }] }),
+            }),
+        }),
+      },
+    };
+    const asked = [];
+    const base = {
+      createReconciliationExceptions: () => async () => ({
+        items: [],
+        nextAfterExceptionReference: null,
+      }),
+      readSettlementStatus: async () => ({ days: [] }),
+    };
+    const value = await readBusinessSignals({
+      resources,
+      installation: {},
+      now,
+      dependencies: {
+        ...base,
+        readOnlinePaymentStarts: async (current, since) => {
+          asked.push([current, since]);
+          return {
+            failedAt: [
+              "2026-11-30T18:52:00.000Z",
+              "2026-11-30T18:55:00.000Z",
+              "2026-11-30T18:58:30.000Z",
+            ],
+            lastStartedAt: "2026-11-30T18:40:00.000Z",
+          };
+        },
+      },
+    });
+    expect(asked).toEqual([[resources, new Date(now - PAYMENT_START_LOOKBACK_MS).toISOString()]]);
+    expect(value.paymentStarts).toEqual({
+      count: 3,
+      burst: 3,
+      oldestAgeMs: 8 * 60_000,
+      latestAgeMs: 90_000,
+    });
+    const checks = [];
+    const failed = await readBusinessSignals({
+      resources,
+      installation: {},
+      now,
+      reportCheck: (check) => checks.push(check),
+      dependencies: {
+        ...base,
+        readOnlinePaymentStarts: async () => {
+          throw Error("timeout");
+        },
+      },
+    });
+    expect(failed.paymentStarts).toBe("unreadable");
+    expect(checks).toEqual(["paymentStarts"]);
+  });
   it("summarises stuck updates, open differences and settlement problems as counts and ages only", async () => {
     const now = Date.parse("2026-10-15T16:00:00.000Z");
     // Each scope answers by statement: dead letters, consumer retries, outbox events.
@@ -512,6 +605,8 @@ describe("WP-2423 Q13 observations", () => {
       heldStock: null,
       // No pickup time check composed: not checked.
       pickupCapacity: null,
+      // No phone payment start check composed: not checked.
+      paymentStarts: null,
       reconciliationDifferences: { count: 2, oldestAgeMs: 24 * 3600_000 },
       // WP-2423: a recorded difference is the merchant's to review; a day with no run 6 h after
       // it closed is "not run" (BOP's to fix), never a settlement problem staff could resolve.

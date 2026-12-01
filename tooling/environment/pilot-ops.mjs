@@ -273,6 +273,7 @@ export async function composeBusinessDependencies({ installation, store = false 
     pricing,
     workflow,
     storeModule,
+    paymentStarts,
   ] = await Promise.all([
     import("./pilot-reconciliation-exceptions.mjs"),
     import("./pilot-ops-settlement.mjs"),
@@ -283,6 +284,7 @@ export async function composeBusinessDependencies({ installation, store = false 
     import("./pilot-pricing-policy.mjs"),
     import("./pilot-workflow-readiness.mjs"),
     import("../../packages/rms/store/src/index.ts"),
+    import("./pilot-payment-starts.mjs"),
   ]);
   return {
     createReconciliationExceptions: reconciliation.createInternalReconciliationExceptions,
@@ -290,6 +292,7 @@ export async function composeBusinessDependencies({ installation, store = false 
     readReceiptTemplate: receipt.readInternalReceiptTemplateReadiness,
     readHeldStockOrders: heldStock.readInternalHeldStockOrders,
     readPickupCapacityHorizon: pickupCapacity.readInternalPickupCapacityHorizon,
+    readOnlinePaymentStarts: paymentStarts.readInternalOnlinePaymentStarts,
     readWorkflowReadiness: (current) =>
       workflow.readInternalWorkflowReadiness(current, installation),
     readQuoteTaxConfiguration: (current) =>

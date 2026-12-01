@@ -278,6 +278,8 @@ describe("a merchant's projection of its own board", () => {
       "orders.unpaid_rounds",
       "orders.held_stock",
       "pickup.capacity_horizon",
+      // DEC-PAYMENT-START-FAILURE-ALERT (gap G14): staff switch guests to the card machine.
+      "payment.starts_failing",
       "reconciliation.differences",
       "settlement.exceptions",
       // WP-2423 (settlement-coverage): a closed day not compared yet; the Home never says all good.
