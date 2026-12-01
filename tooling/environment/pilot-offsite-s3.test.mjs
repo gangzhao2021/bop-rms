@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createS3OffsiteTarget } from "./pilot-offsite-s3.mjs";
 import { decryptFile, emptyBackupStatus, runBackupCycle } from "./pilot-ops-backup.mjs";
 import { parsePilotOpsConfig } from "./pilot-ops-config.mjs";
+import { extractRuntimeArchive } from "./pilot-runtime-archive.mjs";
 
 /** Decodes an aws-chunked body (signed or unsigned chunks, optional trailers). */
 function decodeChunked(raw) {
@@ -140,12 +141,16 @@ const target = (config = offsite(), options = {}) =>
 
 it("DEC-PILOT-OFFSITE-S3: a scheduled backup uploads encrypted copies, verifies them by reading back and keeps the newest", async () => {
   for (const name of ["db-20261001T083100Z.dump", "db-20261002T083100Z.dump"])
-    for (const suffix of ["", ".manifest.json", ".media.tar"])
+    for (const suffix of ["", ".manifest.json", ".media.tar", ".runtime.tar"])
       fake.objects.set(`store-1/${name}${suffix}.enc`, Buffer.from("old"));
   fake.objects.set("other-store/db-20261001T083100Z.dump.enc", Buffer.from("not ours"));
   await fs.writeFile(path.join(dumps, file), "dump bytes");
   await fs.writeFile(path.join(dumps, `${file}.manifest.json`), "{}");
   await fs.writeFile(path.join(dumps, `${file}.media.tar`), "photos");
+  // DEC-PILOT-HOST-LOSS-RESTORE: the runtime directory (here `root`, with the backup folder inside
+  // it, which is never archived) goes off-site with its dump so a lost host can be rebuilt.
+  await fs.writeFile(path.join(root, "installation.json"), "{}", { mode: 0o600 });
+  await fs.writeFile(path.join(root, "api.log"), "left out", { mode: 0o600 });
   const log = vi.fn();
   const next = await runBackupCycle({
     now: Date.parse("2026-10-15T08:31:00.000Z"),
@@ -171,28 +176,38 @@ it("DEC-PILOT-OFFSITE-S3: a scheduled backup uploads encrypted copies, verifies 
     createTarget: (config, options) => target(config, options),
     log,
   });
-  expect(next.offsite).toMatchObject({ result: "Copied", file });
-  // The newest two dumps (with their manifest and photos) remain; the other store is untouched.
+  expect(next.offsite).toMatchObject({ result: "Copied", file, runtimeFiles: 1 });
+  // The newest two dumps (with their manifest, photos and runtime archive) remain, the oldest goes
+  // with all four parts; the other store is untouched.
   expect([...fake.objects.keys()].sort()).toEqual(
     [
       "other-store/db-20261001T083100Z.dump.enc",
       "store-1/db-20261002T083100Z.dump.enc",
       "store-1/db-20261002T083100Z.dump.manifest.json.enc",
       "store-1/db-20261002T083100Z.dump.media.tar.enc",
+      "store-1/db-20261002T083100Z.dump.runtime.tar.enc",
       `store-1/${file}.enc`,
       `store-1/${file}.manifest.json.enc`,
       `store-1/${file}.media.tar.enc`,
+      `store-1/${file}.runtime.tar.enc`,
     ].sort(),
   );
   // Encrypted before upload: the bucket never holds the plaintext.
   expect(fake.objects.get(`store-1/${file}.enc`).includes(Buffer.from("dump bytes"))).toBe(false);
-  // Every upload was read back; nothing is left in the staging folder.
-  const puts = fake.requests.filter((r) => r.method === "PUT");
-  expect(puts).toHaveLength(3);
-  expect(puts.every((r) => typeof r.headers["x-amz-checksum-sha256"] === "string")).toBe(true);
   expect(
-    fake.requests.filter((r) => r.method === "GET" && r.key === `store-1/${file}.enc`),
-  ).toHaveLength(1);
+    fake.objects.get(`store-1/${file}.runtime.tar.enc`).includes(Buffer.from("installation.json")),
+  ).toBe(false);
+  // Every upload carries its checksum and was read back; the database parts go before the runtime
+  // archive; nothing is left in the staging folder.
+  const puts = fake.requests.filter((r) => r.method === "PUT");
+  expect(puts.map((r) => r.key)).toEqual(
+    ["", ".manifest.json", ".media.tar", ".runtime.tar"].map((s) => `store-1/${file}${s}.enc`),
+  );
+  expect(puts.every((r) => typeof r.headers["x-amz-checksum-sha256"] === "string")).toBe(true);
+  for (const suffix of ["", ".runtime.tar"])
+    expect(
+      fake.requests.filter((r) => r.method === "GET" && r.key === `store-1/${file}${suffix}.enc`),
+    ).toHaveLength(1);
   expect((await fs.readdir(dumps)).filter((name) => name.startsWith(".offsite"))).toEqual([]);
   // Restore path: fetch from the bucket and decrypt.
   const s3 = await target();
@@ -200,6 +215,14 @@ it("DEC-PILOT-OFFSITE-S3: a scheduled backup uploads encrypted copies, verifies 
   await s3.fetch(`${file}.enc`, fetched);
   await decryptFile(fetched, path.join(root, "restored.dump"), key, file);
   expect(await fs.readFile(path.join(root, "restored.dump"), "utf8")).toBe("dump bytes");
+  // Host-loss restore: the runtime archive comes back from the bucket and unpacks to the runtime.
+  const fetchedRuntime = path.join(root, "fetched-runtime.enc");
+  await s3.fetch(`${file}.runtime.tar.enc`, fetchedRuntime);
+  const archive = path.join(root, "runtime.tar");
+  await decryptFile(fetchedRuntime, archive, key, `${file}.runtime.tar`);
+  const restoredRuntime = path.join(root, "restored-runtime");
+  await extractRuntimeArchive({ archive, target: restoredRuntime });
+  expect(await fs.readdir(restoredRuntime)).toEqual(["installation.json"]);
   expect(JSON.stringify(log.mock.calls)).not.toContain("store-backups");
 });
 
