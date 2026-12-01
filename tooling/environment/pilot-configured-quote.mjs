@@ -152,8 +152,11 @@ export async function createInternalConfiguredQuote(resources, orderType, { load
         const evidence = new Set(
           line.catalogSelectionEvidence.ruleEvidence.map((rule) => rule.bindingReference),
         );
+        // Sale rules, as the cart and the order read them: a default off for now (WP-2423 item
+        // 16) or any other rule about the choices guests start with never stops a quote.
         const source = await createPostgresCurrentOptionBindingsStore(reads, {
           brandReference: scope.brandReference,
+          rules: "Sale",
         }).load({
           sellableReference: line.sellableReference,
           productVersionReference: line.catalogSelectionEvidence.productVersionReference,
