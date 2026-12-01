@@ -409,7 +409,12 @@ export function SessionPaymentResultPage({
           ) : null}
           {result?.status === "Failed" && !notCompleted && !stopped && !cancelled && !atTable ? (
             <p>
-              {t("Your card was declined. Try another card or ask staff to pay at the counter.")}
+              {/* Batch 76 (polish 58, v15 b72 live): staff take payment at a dine-in table. */}
+              {pickup
+                ? t("Your card was declined. Try another card or ask staff to pay at the counter.")
+                : t(
+                    "Your card was declined. Try another card or ask staff to take payment at your table.",
+                  )}
             </p>
           ) : null}
         </div>

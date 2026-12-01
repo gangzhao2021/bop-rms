@@ -1179,6 +1179,8 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Your card was declined. Nothing was charged.": "您的银行卡被拒，没有扣款。",
   "Your card was declined. Try another card or ask staff to pay at the counter.":
     "您的银行卡被拒。请换一张卡，或到柜台请店员收款。",
+  "Your card was declined. Try another card or ask staff to take payment at your table.":
+    "您的银行卡被拒。请换一张卡，或让店员在桌边收款。",
   "Your cart": "您的购物车",
   "Your cart can’t be changed from this session. See the message on this page.":
     "这个会话无法修改您的购物车，请查看本页提示。",
