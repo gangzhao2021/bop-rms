@@ -246,6 +246,39 @@ describe("WP-2423 Q13 scheduled backup cycle", () => {
     expect(next.restoreCheck.result).toBe("Failed");
     expect(next.offsite.result).toBe("Failed");
   });
+  it("copies the database off-site even when the runtime archive fails, and alerts on it", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ops-cycle-"));
+    const offsite = path.join(root, "offsite");
+    const dumps = path.join(root, "backups");
+    await fs.mkdir(offsite);
+    await fs.mkdir(dumps);
+    const file = "bop_rms_pilot_v15-20261015T083100Z.dump";
+    for (const name of [file, `${file}.manifest.json`, `${file}.media.tar`])
+      await fs.writeFile(path.join(dumps, name), "x");
+    const next = await runBackupCycle({
+      now: after,
+      runtimeDirectory: path.join(root, "missing-runtime"),
+      installation,
+      backup: {
+        ...backup,
+        restoreCheck: false,
+        directory: dumps,
+        offsite: { kind: "directory", path: offsite, keyFile: "k", keep: 2 },
+      },
+      status: emptyBackupStatus(),
+      script: async () => ({
+        ok: true,
+        line: `PILOT_BACKUP_CREATED ${file} tables=1 rows=1 bytes=1`,
+        reason: null,
+      }),
+      readKey: async () => Buffer.alloc(32, 1),
+    });
+    expect(next.offsite.result).toBe("Failed");
+    expect((await fs.readdir(offsite)).sort()).toEqual(
+      [`${file}.enc`, `${file}.manifest.json.enc`, `${file}.media.tar.enc`].sort(),
+    );
+    await fs.rm(root, { recursive: true });
+  });
   it("records the backup's own completion time, not the time the cycle started", async () => {
     const file = "bop_rms_pilot_v15-20261015T083100Z.dump";
     const finished = after + 17_000;

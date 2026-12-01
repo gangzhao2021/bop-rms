@@ -429,9 +429,16 @@ export async function runBackupCycle({
         staging: backup.directory,
         runtimeDirectory,
       });
+      // The dump, its manifest and its product photo archive, each encrypted the same way. They go
+      // first, so a runtime archive problem never holds back the database's off-site copy.
+      for (const name of [file, `${file}.manifest.json`, `${file}.media.tar`])
+        await target.put(`${name}.enc`, (destination) =>
+          encryptFile(path.join(backup.directory, name), destination, key, name),
+        );
       // DEC-PILOT-HOST-LOSS-RESTORE: the runtime directory (installation files, bindings, keys,
       // TLS, stores, ops.json) as an archive streamed straight into the same encryption; only the
-      // encrypted file is written, next to the dump and then off-site.
+      // encrypted file is written, next to the dump and then off-site. A failure here is the
+      // off-site alert: without it a lost host cannot be rebuilt.
       const runtimeName = `${file}.runtime.tar`;
       const runtimeCopy = path.join(backup.directory, `${runtimeName}.enc`);
       const runtime = {};
@@ -444,11 +451,6 @@ export async function runBackupCycle({
         exclude: [backup.directory, backup.offsite.path],
         summary: runtime,
       });
-      // The dump, its manifest and its product photo archive, each encrypted the same way.
-      for (const name of [file, `${file}.manifest.json`, `${file}.media.tar`])
-        await target.put(`${name}.enc`, (destination) =>
-          encryptFile(path.join(backup.directory, name), destination, key, name),
-        );
       await target.put(`${runtimeName}.enc`, (destination) =>
         fs.copyFile(runtimeCopy, destination, fsConstants.COPYFILE_EXCL),
       );
