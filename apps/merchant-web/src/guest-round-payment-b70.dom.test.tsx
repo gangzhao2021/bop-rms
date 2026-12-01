@@ -36,12 +36,14 @@ const json = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 
-function server(preview: Record<string, unknown>, answers: Response[]) {
+function server(preview: Record<string, unknown> | Record<string, unknown>[], answers: Response[]) {
   const bodies: { url: string; body: Record<string, unknown> }[] = [];
+  const previews = Array.isArray(preview) ? [...preview] : [preview];
   const fetcher = vi.fn<typeof fetch>(async (url, init) => {
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     bodies.push({ url: String(url), body });
-    if (String(url).endsWith("/merchant/orders/round-payment/preview")) return json(preview);
+    if (String(url).endsWith("/merchant/orders/round-payment/preview"))
+      return json(previews.length > 1 ? previews.shift() : previews[0]);
     expect(String(url)).toBe("/merchant/orders/card-machine-payment");
     return answers.shift() ?? json({}, 503);
   });
@@ -153,6 +155,35 @@ describe("taking a guest's unpaid round at the table", () => {
     expect(container.textContent).toContain("Give $1.55 change.");
   });
 
+  it("doesn't let staff charge while the phone payment may still go through, and says what to do", async () => {
+    const { fetcher, bodies } = server(
+      [due({ phonePayment: "Open" }), due({ phonePayment: "Started" })],
+      [paid()],
+    );
+    const { container } = await mount(action(fetcher));
+    button(container, "Take payment at the table").click();
+    await settle();
+    expect(container.textContent).toContain(
+      "The guest's phone payment for this round may still go through, so don't charge the card machine or take cash yet.",
+    );
+    // The way out when the card service stays down: never a dead end.
+    expect(container.textContent).toContain(
+      "a manager cancels the round after checking with the guest, then you enter it for the table and charge it on the card machine",
+    );
+    expect(button(container, "Paid on card machine")).toBeUndefined();
+    expect(radio(container, "Cash")).toBeUndefined();
+    // A minute later the card provider answered: the phone payment ended, so staff take it.
+    button(container, "Check again").click();
+    await settle();
+    expect(bodies.map((entry) => entry.url)).toEqual([
+      "/merchant/orders/round-payment/preview",
+      "/merchant/orders/round-payment/preview",
+    ]);
+    button(container, "Paid on card machine · $8.45").click();
+    await settle();
+    expect(container.textContent).toContain("Paid and sent to the kitchen.");
+  });
+
   it("warns that the guest started paying on the phone, and says when the phone's payment won", async () => {
     const { fetcher } = server(due({ phonePayment: "Started" }), [
       json({ error: "paid_online" }, 409),
@@ -161,7 +192,7 @@ describe("taking a guest's unpaid round at the table", () => {
     button(container, "Take payment at the table").click();
     await settle();
     expect(container.textContent).toContain(
-      "The guest started paying on their phone. Ask them first. Recording it here stops their phone payment, so they can't pay twice.",
+      "The guest tried to pay on their phone and it didn't go through, so it can't charge them now. Tell them you're taking it here; once it's recorded, their phone can't pay this round.",
     );
     button(container, "Paid on card machine · $8.45").click();
     await settle();
@@ -200,6 +231,7 @@ describe("taking a guest's unpaid round at the table", () => {
 describe("what staff read", () => {
   it("reads only a well-formed amount", () => {
     expect(parseRoundPaymentDue(due()).totalMinor).toBe("845");
+    expect(parseRoundPaymentDue(due({ phonePayment: "Open" })).phonePayment).toBe("Open");
     for (const bad of [
       due({ totalMinor: "8.45" }),
       due({ phonePayment: "Maybe" }),

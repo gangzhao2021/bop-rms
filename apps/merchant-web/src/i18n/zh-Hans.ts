@@ -3750,8 +3750,10 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Take {amount} in cash (rounded to 5 cents), count it, then record it here. The kitchen starts this round once it is recorded.":
     "收现金 {amount}（按 5 分取整），点清后在这里记录。记录后厨房才开始做这一轮。",
   "Includes the {tip} tip the guest chose on their phone.": "含顾客在手机上选的小费 {tip}。",
-  "The guest started paying on their phone. Ask them first. Recording it here stops their phone payment, so they can't pay twice.":
-    "顾客已在手机上开始付款，请先问一下顾客。在这里记录后，手机付款会被停止，顾客不会付两次。",
+  "The guest tried to pay on their phone and it didn't go through, so it can't charge them now. Tell them you're taking it here; once it's recorded, their phone can't pay this round.":
+    "顾客在手机上付款没有成功，现在不会再扣款。请告诉顾客由你在这里收款；记录后，顾客的手机就不能再为这一轮付款。",
+  "The guest's phone payment for this round may still go through, so don't charge the card machine or take cash yet. Ask the guest to check their phone, then check again in a minute. If the card service stays down until the round's time to pay ends, a manager cancels the round after checking with the guest, then you enter it for the table and charge it on the card machine; a phone charge that still arrives is refunded automatically.":
+    "顾客这一轮的手机付款可能还会成功，所以先不要刷卡，也不要收现金。请顾客看一下手机，一分钟后再查一次。如果到这一轮的付款时间结束时刷卡服务仍然不通，请店长先和顾客确认后取消这一轮，再由你为桌台点单并用刷卡机收款；之后如果手机扣款仍然到账，会自动退款。",
   "The guest already paid for this round on their phone. Don't charge it. The order list will update.":
     "顾客已在手机上为这一轮付款，不要再收款。订单列表会自动更新。",
   "The guest just paid for this round on their phone, so nothing was recorded here. If you charged the card machine for it, refund that charge on the machine.":

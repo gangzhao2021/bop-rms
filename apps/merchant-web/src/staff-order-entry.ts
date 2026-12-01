@@ -660,8 +660,12 @@ export interface RoundPaymentDue {
   readonly payBy: string;
   readonly enteredByStaff: boolean;
   readonly cashAllowed: boolean;
-  /** The guest's phone payment: never started, started (ended or maybe still going), or paid. */
-  readonly phonePayment: "None" | "Started" | "Paid";
+  /**
+   * The guest's phone payment, settled with the card provider when the form opened: never started,
+   * started and ended (it can't charge the guest now), may still go through (don't charge yet:
+   * the guest is confirming it or the card provider can't answer), or paid there.
+   */
+  readonly phonePayment: "None" | "Started" | "Open" | "Paid";
 }
 export function parseRoundPaymentDue(value: unknown): RoundPaymentDue {
   const raw = record(value, [
@@ -686,7 +690,10 @@ export function parseRoundPaymentDue(value: unknown): RoundPaymentDue {
     !Number.isFinite(Date.parse(raw.payBy)) ||
     typeof raw.enteredByStaff !== "boolean" ||
     typeof raw.cashAllowed !== "boolean" ||
-    (raw.phonePayment !== "None" && raw.phonePayment !== "Started" && raw.phonePayment !== "Paid")
+    (raw.phonePayment !== "None" &&
+      raw.phonePayment !== "Started" &&
+      raw.phonePayment !== "Open" &&
+      raw.phonePayment !== "Paid")
   )
     throw new CounterOrderClientError("Unavailable");
   return Object.freeze({

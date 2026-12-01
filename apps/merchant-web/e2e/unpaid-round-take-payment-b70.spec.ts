@@ -93,6 +93,9 @@ for (const lang of ["en", "zh-Hans"] as const)
     await page.route("**/merchant/orders/round-payment/preview", (route) => {
       expect(route.request().headers()["x-bop-csrf"]).toBe("a".repeat(43));
       posts.push({ url: "preview", body: route.request().postDataJSON() });
+      // Review (G13): the first read can't stop the guest's phone payment yet (the card provider
+      // isn't answering); "Check again" a minute later finds it ended.
+      const first = posts.filter((post) => post.url === "preview").length === 1;
       return route.fulfill({
         headers,
         json: {
@@ -105,7 +108,7 @@ for (const lang of ["en", "zh-Hans"] as const)
           payBy: cancelsAt,
           enteredByStaff: false,
           cashAllowed: true,
-          phonePayment: "Started",
+          phonePayment: first ? "Open" : "Started",
         },
       });
     });
@@ -145,6 +148,29 @@ for (const lang of ["en", "zh-Hans"] as const)
     await page
       .getByRole("button", { name: zh ? "在桌边收款" : "Take payment at the table" })
       .click();
+    // Nothing to charge while the phone payment may still go through, and the way out if the
+    // card service stays down.
+    await expect(
+      page.getByText(
+        zh
+          ? "顾客这一轮的手机付款可能还会成功，所以先不要刷卡，也不要收现金。"
+          : "The guest's phone payment for this round may still go through, so don't charge the card machine or take cash yet.",
+        { exact: false },
+      ),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: /\$28\.59/u })).toHaveCount(0);
+    for (const width of [1440, 1024, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
+      await page.screenshot({
+        path: `test-results/orders-guest-round-phone-open-${lang}-${width}.png`,
+        fullPage: true,
+      });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole("button", { name: zh ? "再次检查" : "Check again" }).click();
     await expect(
       page.getByText(
         zh
@@ -155,8 +181,8 @@ for (const lang of ["en", "zh-Hans"] as const)
     await expect(
       page.getByText(
         zh
-          ? "顾客已在手机上开始付款，请先问一下顾客。"
-          : "The guest started paying on their phone. Ask them first.",
+          ? "顾客在手机上付款没有成功，现在不会再扣款。"
+          : "The guest tried to pay on their phone and it didn't go through, so it can't charge them now.",
         { exact: false },
       ),
     ).toBeVisible();
@@ -189,6 +215,7 @@ for (const lang of ["en", "zh-Hans"] as const)
       page.getByRole("button", { name: zh ? "在桌边收款" : "Take payment at the table" }),
     ).toHaveCount(0);
     expect(posts).toEqual([
+      { url: "preview", body: { orderReference: id(1), orderBatchReference: id(2) } },
       { url: "preview", body: { orderReference: id(1), orderBatchReference: id(2) } },
       {
         url: "record",

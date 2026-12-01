@@ -53,6 +53,17 @@ export function chargeFirstText(
 }
 
 /**
+ * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT, review): the guest's phone payment could not be
+ * stopped when the form opened (the guest is confirming it, or the card provider isn't answering),
+ * so staff must not charge yet. What to do now, and the way out if the card service stays down.
+ */
+export function phoneOpenText(): string {
+  return t(
+    "The guest's phone payment for this round may still go through, so don't charge the card machine or take cash yet. Ask the guest to check their phone, then check again in a minute. If the card service stays down until the round's time to pay ends, a manager cancels the round after checking with the guest, then you enter it for the table and charge it on the card machine; a phone charge that still arrives is refunded automatically.",
+  );
+}
+
+/**
  * WP-2423 D5 (DEC-STAFF-DINE-IN-ROUND decision 4): a round staff entered for a table and not yet
  * paid can be recorded as paid on the card machine from Orders too — the order entry screen it was
  * sent from may be closed or on another device. Same server record as on that screen (the amount
@@ -137,7 +148,9 @@ export function StaffRoundPaymentAction({
   const [cashUnanswered, setCashUnanswered] = useState(false);
   const [paidAt, setPaidAt] = useState("");
   const [amount, setAmount] = useState(amountDueMinor);
-  const [reading, setReading] = useState<"Idle" | "Reading" | "Failed" | "NotDue">("Idle");
+  const [reading, setReading] = useState<"Idle" | "Reading" | "Failed" | "NotDue" | "PhoneOpen">(
+    "Idle",
+  );
   // Batch 70: what the server said about the round when the form opened (guest rounds).
   const [roundDue, setRoundDue] = useState<RoundPaymentDue | null>(null);
   const [busy, setBusy] = useState(false);
@@ -176,6 +189,11 @@ export function StaffRoundPaymentAction({
           if (due === null || due.phonePayment === "Paid") {
             setRoundDue(due);
             setReading("NotDue");
+          } else if (due.phonePayment === "Open") {
+            // The phone payment may still go through: nothing is charged until it is settled.
+            setRoundDue(due);
+            setAmount(null);
+            setReading("PhoneOpen");
           } else {
             setRoundDue(due);
             setAmount(due.totalMinor);
@@ -232,31 +250,34 @@ export function StaffRoundPaymentAction({
             ? t(
                 "The guest already paid for this round on their phone. Don't charge it. The order list will update.",
               )
-            : reading === "NotDue"
-              ? recordedAfterOutage
-                ? // DEC-PAPER-ORDER-PAID-AT-SEND: a paper order is recorded or taken off, never charged.
-                  t(
-                    "This paper order's payment is no longer waiting to be recorded (already recorded, or it was entered again). The list will update.",
-                  )
-                : subject === "order"
-                  ? t(
-                      "This order is no longer waiting for a card-machine payment (paid or released). The list will update.",
+            : reading === "PhoneOpen"
+              ? phoneOpenText()
+              : reading === "NotDue"
+                ? recordedAfterOutage
+                  ? // DEC-PAPER-ORDER-PAID-AT-SEND: a paper order is recorded or taken off, never charged.
+                    t(
+                      "This paper order's payment is no longer waiting to be recorded (already recorded, or it was entered again). The list will update.",
                     )
-                  : t(
-                      "This round is no longer waiting for a card-machine payment. The order list will update.",
-                    )
-              : reading === "Failed" || (loadAmountDue === undefined && loadRoundDue === undefined)
-                ? t("Couldn't read the amount to charge. Try again.")
-                : t("Reading the amount to charge…")}
+                  : subject === "order"
+                    ? t(
+                        "This order is no longer waiting for a card-machine payment (paid or released). The list will update.",
+                      )
+                    : t(
+                        "This round is no longer waiting for a card-machine payment. The order list will update.",
+                      )
+                : reading === "Failed" ||
+                    (loadAmountDue === undefined && loadRoundDue === undefined)
+                  ? t("Couldn't read the amount to charge. Try again.")
+                  : t("Reading the amount to charge…")}
         </p>
         <div className="card-actions">
-          {reading === "Failed" ? (
+          {reading === "Failed" || reading === "PhoneOpen" ? (
             <button
               type="button"
               className={counterStyle ? "counter-order__accent-text" : undefined}
               onClick={readAmount}
             >
-              {t("Try again")}
+              {reading === "PhoneOpen" ? t("Check again") : t("Try again")}
             </button>
           ) : null}
           <button
@@ -440,7 +461,7 @@ export function StaffRoundPaymentAction({
       {roundDue?.phonePayment === "Started" ? (
         <p className="order-accept-by" data-tier="warning" role="note">
           {t(
-            "The guest started paying on their phone. Ask them first. Recording it here stops their phone payment, so they can't pay twice.",
+            "The guest tried to pay on their phone and it didn't go through, so it can't charge them now. Tell them you're taking it here; once it's recorded, their phone can't pay this round.",
           )}
         </p>
       ) : null}
