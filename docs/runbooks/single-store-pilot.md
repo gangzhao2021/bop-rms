@@ -827,7 +827,11 @@ customer menu or `Orders` loads on mobile data, the host is up and only the stor
    and choose "Start kitchen display as …" so Finished and Start work on that device. Reload every
    kitchen tablet after a deploy: a page left open keeps the previous steps until it reloads.
 7. **Host down**: call the pilot operator. Operator restarts the pilot with the steps in
-   [v15 container recovery](#v15-container-recovery).
+   [v15 container recovery](#v15-container-recovery). If the host itself is lost (disk or machine
+   failed, cloud instance or account gone), the operator rebuilds it from the off-site copy:
+   [Whole host lost](#whole-host-lost-dec-pilot-host-loss-restore). That takes hours, not minutes:
+   stay on paper slips and the card machine for the rest of the day, keep every slip and the card
+   machine's batch report, and tell guests "our ordering system is down today, please order with us".
 
    **What staff see meanwhile (merchant-outage-recovery):** a screen that was open keeps what it last
    showed, marked "Orders could not be refreshed. Showing the last update; retrying automatically."
@@ -3259,7 +3263,8 @@ under the release's purpose and start a new family, and at the next restart that
 not start on Pickup and DineIn files naming different purposes (`INTERNAL_PAID_SCOPE_MISMATCH`). So
 the tool refuses when an order binding in the directory names another purpose. Restore the lost file
 instead: from the newest recovery snapshot (`<runtime>/recovery-*/installation/`; the nightly backup
-holds no runtime files), or copy the same file from another Store of that Brand and change only
+held no runtime files before batch 71; since then `<dump>.runtime.tar.enc` holds them: decrypt it
+with `decrypt-backup` and take the one file with `tar -xf <archive> <file>`), or copy the same file from another Store of that Brand and change only
 `scope.storeReference` (the Workflow is Brand-wide, and this is what the directory command does),
 mode `0600`, then restart as below. If all three order files of such a Store are gone the tool cannot
 tell, so restore them the same way and do not rerun. Its cancellation file can be rerun as usual.
@@ -3570,7 +3575,9 @@ default), the monitor runs `pilot-backup.sh backup` with the image's PostgreSQL 
 (`--client local`) including the runtime's product photos (`<runtime>/media/product-images`), then
 `drill` (restore into a scratch database `<db>_drill_<time>`, every table's row count compared, the
 photo archive restored and checked, scratch database dropped), then the encrypted off-site copy of
-the dump, its manifest and its photo archive, keeping `keep`
+the dump, its manifest (with the database server's roles: names, attributes, memberships, never
+passwords), its photo archive and the runtime directory archive (`<dump>.runtime.tar.enc`, see
+[Whole host lost](#whole-host-lost-dec-pilot-host-loss-restore)), keeping `keep`
 local backups and `offsite.keep` off-site copies. A failed dump is retried after 30 minutes, up to 3
 tries a Store day. If the host was off at that time, the backup runs at the next start (online, while
 serving). Backups live in `<runtime>-backups` (a sibling of the runtime directory).
@@ -3641,6 +3648,119 @@ A tampered or wrong-key copy is refused and nothing is written. `--keep-drill` k
 database for inspection or cut-over (a cut-over is a maintenance step with the Owner's approval).
 A cut-over also restores the product photos the drill checked:
 `tar -xf <dir>/<name>.dump.media.tar -C <runtime>/media/product-images` (create the folder first).
+
+### Whole host lost (DEC-PILOT-HOST-LOSS-RESTORE)
+
+Decision: [pilot host loss restore](../spec/design/pilot-host-loss-restore.md). Use this when the host
+cannot be brought back (disk or machine failed, cloud instance, volume or account gone). If the host
+only stopped, use [v15 container recovery](#v15-container-recovery) instead.
+
+**What the off-site copy holds.** Each nightly set is four encrypted files:
+`<db>-<UTC time>.dump.enc` (database), `.dump.manifest.json.enc` (checksums, row counts, the server's
+roles), `.dump.media.tar.enc` (menu photos) and `.dump.runtime.tar.enc` (the runtime directory:
+installation files, bindings, service passwords, QR and table keys, TLS certificate and key,
+`stores.json`, every Store's directory, `ops.json`, the off-site key file itself; not logs, pid,
+lock, health or temporary files, and not the photos, which are in their own archive). Nothing leaves
+the host unencrypted; the runtime archive is never written in plaintext, not even locally. Older
+sets without the runtime archive cannot rebuild a host and are skipped.
+
+**Before you ever need it (at setup, then every quarter):**
+
+1. The Owner keeps the off-site key in their password manager (see "Key custody" above). Check that
+   copy is the right key: save it to a file on any machine and run
+   `node tooling/environment/pilot-host-restore.mjs fingerprint --key-file <file>`. The printed
+   `PILOT_OFFSITE_KEY_FINGERPRINT` must equal `offsite.keyFingerprint` in
+   `<runtime>/ops/backup-status.json` (written by every off-site copy). Delete the file afterwards.
+2. In the same password manager entry: the off-site target (bucket, region, prefix and an access
+   key that can list and read it, or where the external drive is kept), the admin role name
+   (`backup.role` in `ops.json`; v15: `bop_rms_wp2402_v4_admin`) and the revision deployed (WP-2423's
+   latest deploy line).
+3. `ops/backup-status.json` `offsite.result` is `Copied` with `runtimeFiles` above zero. A failed
+   runtime archive shows as the off-site copy alert.
+
+**Staff meanwhile:** [Store outage procedure](#store-outage-procedure-wp-2423-q9) section 3 (paper and
+card machine). Online ordering cannot be paused (the system is gone); put the sign at the door.
+
+**Rebuild (pilot operator).** Commands are for a Linux host with Docker; `<admin role>` is the name
+from step 2, `<runtime>` the runtime directory name (e.g. `pilot-v15`).
+
+1. New host: install Docker, clone the repository at the deployed revision and build the image
+   (`docker compose -f compose.pilot.yaml build pilot`, as in a deploy). Create the runtime root
+   (`mkdir -m 700 -p .local/pilot-runtime`, owned by the pilot user) but **not** `<runtime>` inside it.
+2. Fetch the newest set into a folder, e.g. `~/restore-from` (0700): from the external drive copy the
+   four files; from a bucket `aws s3 cp s3://<bucket>/<prefix> ~/restore-from --recursive --exclude "*" --include "<db>-<UTC time>.dump*"`.
+   Save the Owner's key to `~/offsite-key` (0600).
+3. A new database server whose admin role has the old name and a new password:
+
+   ```bash
+   openssl rand -hex 32 > ~/new-admin-password && chmod 600 ~/new-admin-password
+   docker volume create bop-rms-pilot-data
+   docker run -d --name bop-rms-pilot-init -v bop-rms-pilot-data:/var/lib/postgresql \
+     -v ~/new-admin-password:/run/admin-password:ro -e POSTGRES_USER=<admin role> \
+     -e POSTGRES_PASSWORD_FILE=/run/admin-password -e POSTGRES_INITDB_ARGS="--encoding=UTF8 --locale=C" \
+     postgres:18.4-bookworm@sha256:1961f96e6029a02c3812d7cb329a3b03a3ac2bb067058dec17b0f5596aca9296
+   docker logs -f bop-rms-pilot-init   # until "database system is ready to accept connections", then Ctrl-C
+   docker rm -f bop-rms-pilot-init
+   PILOT_DATA_VOLUME=bop-rms-pilot-data PILOT_DB_HEALTH_ROLE=<admin role> PILOT_UID=$(id -u) PILOT_GID=$(id -g) \
+     PILOT_RUNTIME_DIRECTORY=.local/<runtime> PILOT_OFFSITE_DIR=<off-site folder> \
+     docker compose -f compose.pilot.yaml up -d postgres
+   ```
+
+   (The image's entrypoint must be able to read the password file on its first start; if it cannot,
+   make the file readable for that start only and back to 0600 afterwards.)
+
+4. Restore runtime directory, roles, database and photos in one step, inside the ops image (same
+   PostgreSQL client as the server). For a Pilot Store use `-e NODE_ENV=production -e BOP_PILOT_ENVIRONMENT=Pilot`
+   instead of `development`:
+
+   ```bash
+   PILOT_DATA_VOLUME=bop-rms-pilot-data PILOT_UID=$(id -u) PILOT_GID=$(id -g) PILOT_RUNTIME_DIRECTORY=.local/<runtime> \
+     PILOT_OFFSITE_DIR=<off-site folder> docker compose -f compose.pilot.yaml run --rm --no-deps \
+     -e NODE_ENV=development -v ~/restore-from:/restore/from:ro -v ~/offsite-key:/restore/key:ro \
+     -v ~/new-admin-password:/restore/admin-password:ro ops \
+     node --import ./tooling/environment/register-workspace-typescript.mjs tooling/environment/pilot-host-restore.mjs restore \
+     --from /restore/from --key-file /restore/key --target .local/<runtime> --client local --port 55435 \
+     --user <admin role> --password-file /restore/admin-password
+   ```
+
+   It prints `PILOT_HOST_RESTORE_COPY <set> key=<fingerprint>`, then the runtime files, roles created,
+   `PILOT_RESTORE_COMPLETED … tables=… rows=…` (every table's row count equal to the backup), the photos,
+   and finally `PILOT_HOST_RESTORED … installations=<n> logins=<2n> start=<InternalTest|Pilot>`: every
+   installation loads, each api and worker role signs in with its restored password and is
+   NOBYPASSRLS, and the supervisor's start check passes. Refusals name a fixed code:
+   `PILOT_OFFSITE_DECRYPT_FAILED` (wrong key or damaged copy; nothing written),
+   `PILOT_HOST_RESTORE_NO_COMPLETE_COPY`, `PILOT_HOST_RESTORE_ADMIN_ROLE_DIFFERS` (the server's admin
+   role must have the old name), `PILOT_RUNTIME_RESTORE_TARGET_EXISTS`,
+   `PILOT_RUNTIME_ARCHIVE_DIFFERS` (a file does not match the archive's checksums),
+   `PILOT_HOST_RESTORE_DATABASE_FAILED reason=… table=…` (the new database is dropped again),
+   `PILOT_NOT_READY …` lines then `PILOT_HOST_RESTORE_NOT_READY`. `verify --target .local/<runtime>`
+   reruns only the last checks. The backup password file named in `ops.json` now holds the new
+   admin password.
+
+5. Start everything: the same variables with `docker compose -f compose.pilot.yaml up -d`. Check
+   `/ready`, the customer page and `/app` (see the deploy skill's checks) and
+   `pilot-ops.mjs status`. Then `pilot-ops.mjs backup-now <runtime>` and confirm the next off-site
+   copy (`Copied`, `runtimeFiles`).
+6. Address: if the host's public address changed, point the customer domain's DNS at it (keep the
+   record's TTL at 5 minutes beforehand). Table QR codes carry the domain, so they keep working; the
+   restored TLS certificate and key are reused (`front` mode) or the proxy's certificate is renewed.
+   Staff devices use the same address; a device that trusted a local test certificate trusts the
+   restored one (same files).
+7. The lost hours: orders and payments after the backup's time (its UTC time is in the set name) are
+   not in the restored system. Enter them from the paper slips and the card machine batch with the
+   paper back-entry steps; card payments made online in that window are in the payment provider's
+   dashboard but not in the system: compare them with the slips before anything is refunded or
+   charged again. Never charge a guest a second time because a record is missing.
+
+**Honest time estimate.** Measured on two separate throwaway database servers (2026-12-01, batch 71):
+the restore command took 4.5 s for a 688-table database and 26 runtime files; on v15's size the
+database restore is about 1 minute (49 s measured 2026-10-09 for 37.8 MB / 525,651 rows) and the
+runtime archive (about 25 MB without logs) seconds. The rest is operator work: with a spare machine
+that already has Docker, about **1–2 hours** from the call to orders on phones again (fetch copies
+5–15 min, clone and build 15–30 min, database and restore 5–10 min, start and checks 10 min, DNS up
+to its TTL); a new cloud instance adds 1–4 hours; buying a machine means the next business day.
+**Data lost**: up to one day (the backup runs once a day, after close). Not yet rehearsed on a real
+second machine (image build, DNS, certificate): do that before launch approval.
 
 ### What each alert means and what to do
 
