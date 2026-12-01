@@ -203,6 +203,11 @@ export interface DiningSessionView {
     readonly cashToGiveBack?: DiningMoney;
     readonly cardMachineToRefund?: DiningMoney;
     /**
+     * Batch 76 (polish 75): of `refunded`, the cash staff gave back from the drawer (absent while
+     * nothing); said as "Cash given back", never "Refunded".
+     */
+    readonly cashGivenBack?: DiningMoney;
+    /**
      * WP-2423 item 8 ⑦ 4b-3: the per-head tea on the bill (staff's; guests don't add it); item 8b:
      * the Store's own name for it, when sent.
      */
@@ -741,7 +746,9 @@ export function parseDiningSessionView(value: unknown): DiningSessionView {
     const withPaidAfterRefunds = has("paidAfterRefunds");
     const withCashToGiveBack = has("cashToGiveBack");
     const withCardMachineToRefund = has("cardMachineToRefund");
+    const withCashGivenBack = has("cashGivenBack");
     const raw = record(session.summary, [
+      ...(withCashGivenBack ? ["cashGivenBack"] : []),
       ...(withCashToGiveBack ? ["cashToGiveBack"] : []),
       ...(withCardMachineToRefund ? ["cardMachineToRefund"] : []),
       ...(withPaidAfterRefunds ? ["paidAfterRefunds"] : []),
@@ -790,7 +797,16 @@ export function parseDiningSessionView(value: unknown): DiningSessionView {
         BigInt(money(raw.refundPending).amountMinor)
     )
       return invalid();
+    // Batch 76: the cash given back is part of what went back.
+    const cashGivenBack = withCashGivenBack ? money(raw.cashGivenBack) : null;
+    if (
+      cashGivenBack !== null &&
+      (BigInt(cashGivenBack.amountMinor) <= 0n ||
+        BigInt(cashGivenBack.amountMinor) > BigInt(money(raw.refunded).amountMinor))
+    )
+      return invalid();
     summary = Object.freeze({
+      ...(cashGivenBack === null ? {} : { cashGivenBack }),
       ...(cashToGiveBack === null ? {} : { cashToGiveBack }),
       ...(cardMachineToRefund === null ? {} : { cardMachineToRefund }),
       paid: money(raw.paid),

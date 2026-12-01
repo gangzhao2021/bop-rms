@@ -2814,6 +2814,81 @@ describe("batch 74 (v15 b73 live, DEMO Store 2 order 10): a table paid three way
     expect(allBack.summary).not.toHaveProperty("cardMachineToRefund");
   });
 
+  // Batch 76 (polish 75, v15 b75 live): once staff gave the cash back, the table said "Refunded
+  // $7.75" for it. Of what went back, the cash given back from the drawer is its own figure.
+  it("batch 76: the cash given back is said apart from what was refunded", () => {
+    const step = (cashBack: boolean, cardBack: boolean) =>
+      composeCustomerDiningSession(
+        facts({
+          ...tableRounds,
+          roundTenders: tenders,
+          delivery: cancelled,
+          staffCancellations: new Map([
+            [id(60), { reason: "GuestLeft" as const, refundedMinor: 537n, pendingMinor: 0n }],
+            [
+              id(70),
+              {
+                reason: "GuestLeft" as const,
+                refundedMinor: cardBack ? 890n : 0n,
+                pendingMinor: cardBack ? 0n : 890n,
+              },
+            ],
+            [
+              id(80),
+              {
+                reason: "GuestLeft" as const,
+                refundedMinor: cashBack ? 775n : 0n,
+                pendingMinor: cashBack ? 0n : 775n,
+              },
+            ],
+          ]),
+          refunds: {
+            confirmedMinor: 537n + (cardBack ? 890n : 0n) + (cashBack ? 775n : 0n),
+            pendingMinor: (cardBack ? 0n : 890n) + (cashBack ? 0n : 775n),
+          },
+        }),
+      );
+    expect(step(false, false).summary).not.toHaveProperty("cashGivenBack");
+    expect(step(true, false).summary?.cashGivenBack).toEqual(cad(775n));
+    const allBack = step(true, true);
+    expect(allBack.summary?.cashGivenBack).toEqual(cad(775n));
+    expect(allBack.summary?.refunded).toEqual(cad(2202n));
+    // A cash round's dish staff cancelled and gave back from the drawer is cash given back too.
+    const dish = composeCustomerDiningSession(
+      facts({
+        ...tableRounds,
+        roundTenders: tenders,
+        delivery: new Map([
+          [id(61), { phase: "Submitted" as const, deliveredQuantity: 0 }],
+          [id(71), { phase: "Submitted" as const, deliveredQuantity: 0 }],
+          [id(81), { phase: "Cancelled" as const, deliveredQuantity: 0 }],
+        ]),
+        itemCancellations: [
+          { orderItemReferences: [id(81)], refunded: true, refundAmount: cad(775n) },
+        ],
+        refunds: { confirmedMinor: 775n, pendingMinor: 0n },
+      }),
+    );
+    expect(dish.summary?.cashGivenBack).toEqual(cad(775n));
+    // A phone round's dish given back is a refund, never cash.
+    const phone = composeCustomerDiningSession(
+      facts({
+        ...tableRounds,
+        roundTenders: tenders,
+        delivery: new Map([
+          [id(61), { phase: "Cancelled" as const, deliveredQuantity: 0 }],
+          [id(71), { phase: "Submitted" as const, deliveredQuantity: 0 }],
+          [id(81), { phase: "Submitted" as const, deliveredQuantity: 0 }],
+        ]),
+        itemCancellations: [
+          { orderItemReferences: [id(61)], refunded: true, refundAmount: cad(537n) },
+        ],
+        refunds: { confirmedMinor: 537n, pendingMinor: 0n },
+      }),
+    );
+    expect(phone.summary).not.toHaveProperty("cashGivenBack");
+  });
+
   it("a merged table keeps each round's cash rounding", () => {
     const own = facts({ ...tableRounds, roundCashRounding: new Map() }).order;
     const merged = facts({ roundCashRounding: new Map([[id(80), -2n]]) }).order;

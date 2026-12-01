@@ -209,6 +209,8 @@ function later(cashBack: boolean, cardBack: boolean): Reply {
         refundPending: cad(String(pendingCash + pendingCard)),
         ...(pendingCash === 0n ? {} : { cashToGiveBack: cad(String(pendingCash)) }),
         ...(pendingCard === 0n ? {} : { cardMachineToRefund: cad(String(pendingCard)) }),
+        // Batch 76: the real read's cash given back from the drawer, once staff recorded it.
+        ...(cashBack ? { cashGivenBack: cad("775") } : {}),
       },
     } as Reply["session"],
   };
@@ -219,7 +221,13 @@ function page(view: DiningSessionView, zh = false) {
   const state: DiningSessionState = { status: "ready", view, refreshing: false };
   const screen = () => (
     <MemoryRouter initialEntries={["/dine-in/session"]}>
-      <DiningSessionScreen state={state} store={store} onRefresh={() => undefined} />
+      <DiningSessionScreen
+        state={state}
+        store={store}
+        onRefresh={() => undefined}
+        invitation={<p>INVITATION PANEL</p>}
+        staffCall={<p>STAFF CALL PANEL</p>}
+      />
     </MemoryRouter>
   );
   if (!zh) return renderToStaticMarkup(screen());
@@ -310,5 +318,96 @@ describe("batch 75: a cancelled round says how its money goes back (v15 B74G A)"
     );
     expect(allBack).not.toContain("To refund on the card machine");
     expect(allBack).not.toContain("Refund on its way");
+  });
+});
+
+// Batch 76 (polish 68, 69, 70, 74, 75; v15 b74/b75 live, B74G A): the same table once staff had
+// cancelled every round because the guests left, before they closed it. The page told the guest
+// "The table was closed after your party left" while it was open, still offered "Order more from
+// the menu", "Invite someone at your table" (and read Need a staff member? on every visit), said
+// "Everything at this table is served or closed." of a table where nothing was served, called the
+// cash given back "Refunded" and, once everything went back, "Paid so far $22.02" beside
+// "Refunded $22.02".
+describe("batch 76: a table whose guests left, every round cancelled", () => {
+  const summaryText = (html: string) =>
+    text(html.slice(html.indexOf('aria-labelledby="dining-summary-heading')));
+
+  it("offers nothing more to order, no invitation and no staff call, and says why plainly", () => {
+    for (const reply of [cancelledReply, later(true, false), later(true, true)]) {
+      const html = page(parseDiningSessionView(reply));
+      expect(html).not.toContain("Order more from the menu");
+      expect(html).not.toContain("INVITATION PANEL");
+      expect(html).not.toContain("STAFF CALL PANEL");
+      for (const n of [1, 2, 3])
+        expect(text(card(html, n))).toContain("Cancelled after your party left.");
+      expect(html).not.toContain("The table was closed");
+      expect(html).not.toContain("before this was made");
+      expect(text(html)).toContain("Every order at this table was cancelled.");
+      expect(html).not.toContain("served or closed");
+    }
+  });
+
+  it("the same in Chinese", () => {
+    const html = page(parseDiningSessionView(cancelledReply), true);
+    expect(html).not.toContain("继续从菜单点单");
+    for (const n of [1, 2, 3]) expect(text(card(html, n))).toContain("您这一桌离开后已取消。");
+    expect(html).not.toContain("这一桌在您离开后关闭");
+    expect(text(html)).toContain("这桌的所有点单都已取消。");
+    expect(html).not.toContain("上齐或结束");
+  });
+
+  it("a table still ordering keeps them: one round cancelled, another in the kitchen", () => {
+    const reply = structuredClone(cancelledReply);
+    Object.assign(reply.session.rounds[0] as Round, { status: "Queued", payment: "Paid" });
+    reply.session.rounds[0]?.items.forEach((item) => (item.cancelled = false));
+    const html = page(parseDiningSessionView(reply));
+    expect(html).toContain("Order more from the menu");
+    expect(html).toContain("INVITATION PANEL");
+    expect(html).toContain("STAFF CALL PANEL");
+    expect(text(html)).not.toContain("Every order at this table was cancelled.");
+  });
+
+  it("rounds the store could not make are cancelled, but the guests can still order", () => {
+    const reply = structuredClone(cancelledReply);
+    reply.session.rounds.forEach((round) => (round.storeCancellationReason = "SoldOut"));
+    const html = page(parseDiningSessionView(reply));
+    expect(html).toContain("Order more from the menu");
+    expect(html).toContain("STAFF CALL PANEL");
+    expect(text(html)).toContain("Every order at this table was cancelled.");
+  });
+
+  it("the cash given back is said as that in the Table total, never as refunded", () => {
+    const view = parseDiningSessionView(later(true, false));
+    expect(view.summary?.cashGivenBack).toEqual(cad("775"));
+    const cashBack = summaryText(page(view));
+    expect(cashBack).toContain("Refunded $5.37");
+    expect(cashBack).toContain("Cash given back $7.75");
+    expect(cashBack).not.toContain("Refunded $13.12");
+    expect(cashBack).toContain("To refund on the card machine $8.90");
+    const allBack = summaryText(page(parseDiningSessionView(later(true, true))));
+    expect(allBack).toContain("Refunded $14.27");
+    expect(allBack).toContain("Cash given back $7.75");
+    expect(allBack).not.toContain("Refunded $22.02");
+    const zh = summaryText(page(parseDiningSessionView(later(true, true)), true));
+    expect(zh).toContain("已退款 $14.27");
+    expect(zh).toContain("现金已退还 $7.75");
+    // More cash given back than went back is refused, never shown.
+    const over = later(true, false) as Reply & {
+      session: { summary: { cashGivenBack?: unknown } };
+    };
+    over.session.summary.cashGivenBack = cad("1313");
+    expect(() => parseDiningSessionView(over)).toThrow();
+  });
+
+  it("once everything went back, what the table paid after refunds is said: $0.00", () => {
+    const allBack = summaryText(page(parseDiningSessionView(later(true, true))));
+    expect(allBack).toContain("Paid after refunds $0.00");
+    expect(allBack).not.toContain("Paid so far");
+    const zh = summaryText(page(parseDiningSessionView(later(true, true)), true));
+    expect(zh).toContain("退款后已付 $0.00");
+    // While some is still to give back, what was paid is said as before.
+    const cashBack = summaryText(page(parseDiningSessionView(later(true, false))));
+    expect(cashBack).toContain("Paid so far $22.02");
+    expect(cashBack).not.toContain("Paid after refunds");
   });
 });

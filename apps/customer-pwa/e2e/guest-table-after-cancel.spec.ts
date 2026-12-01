@@ -35,7 +35,15 @@ test.use({ serviceWorkers: "block" });
 
 const id = (n: number) => "0198b074-0000-7000-8000-" + n.toString(16).padStart(12, "0");
 
+/** What this page read of the staff call and the invitation since the count was last reset. */
+const reads = new WeakMap<Page, { staffCall: number; invitation: number }>();
+
 async function openTable(page: Page, zh: boolean) {
+  reads.set(page, { staffCall: 0, invitation: 0 });
+  const count = (kind: "staffCall" | "invitation") => {
+    const seen = reads.get(page);
+    if (seen) seen[kind] += 1;
+  };
   const json = (status: number, body: unknown) => ({
     status,
     headers: { "cache-control": "no-store", "content-type": "application/json" },
@@ -84,8 +92,9 @@ async function openTable(page: Page, zh: boolean) {
   await page.route("**/api/v1/dine-in/table-payment", (route) =>
     route.fulfill(json(404, { schemaVersion: 1, error: { code: "table_not_found" } })),
   );
-  await page.route("**/api/v1/dine-in/staff-call", (route) =>
-    route.fulfill(
+  await page.route("**/api/v1/dine-in/staff-call", (route) => {
+    count("staffCall");
+    return route.fulfill(
       json(409, {
         schemaVersion: 1,
         error: {
@@ -93,11 +102,12 @@ async function openTable(page: Page, zh: boolean) {
           messageKey: "customer.dining.staff_call.not_offered",
         },
       }),
-    ),
-  );
-  await page.route("**/api/v1/dine-in/invitation", (route) =>
-    route.fulfill(json(200, { schemaVersion: 1, invitation: { canInvite: false } })),
-  );
+    );
+  });
+  await page.route("**/api/v1/dine-in/invitation", (route) => {
+    count("invitation");
+    return route.fulfill(json(200, { schemaVersion: 1, invitation: { canInvite: false } }));
+  });
   // The table read: answered by the real API on its local server (the guest's cookie and
   // same-origin request as the pilot's own origin sends them).
   await page.route("**/api/v1/dine-in/session**", async (route) => {
@@ -183,6 +193,10 @@ function words(zh: boolean) {
     waiting: zh ? "等待付款" : "Waiting for payment",
     nothing: zh ? "无" : "Nothing",
     refunded: zh ? "已退款" : "Refunded",
+    paidAfterRefunds: zh ? "退款后已付" : "Paid after refunds",
+    cashGivenBack: zh ? "现金已退还" : "Cash given back",
+    orderMore: zh ? "继续从菜单点单" : "Order more from the menu",
+    allCancelled: zh ? "这桌的所有点单都已取消。" : "Every order at this table was cancelled.",
     onItsWay: zh ? "退款处理中" : "Refund on its way",
     cardMachineToRefund: zh ? "待刷卡机退款" : "To refund on the card machine",
     cashToGiveBack: zh ? "待退还现金" : "Cash to give back",
@@ -219,11 +233,15 @@ for (const width of [390, 1024, 1440])
           ]);
         await expect(summary).toContainText(text.cashNote);
         await expectLayout(page, zh, width);
+        // While the rounds stand, the guest can order more and the table's panels are read.
+        await expect(page.getByRole("link", { name: text.orderMore })).toBeVisible();
+        expect(reads.get(page)?.invitation).toBeGreaterThan(0);
         await page.screenshot({ path: `test-results/b74-taken-${tag}.png`, fullPage: true });
 
         // The guests left; staff cancelled the 3 rounds. The phone's refund is back; the card
         // machine's and the drawer's are still to give back.
         stage = "cancelled";
+        reads.set(page, { staffCall: 0, invitation: 0 });
         await page.reload();
         await expect
           .poll(() => totalLines(page, zh))
@@ -239,10 +257,20 @@ for (const width of [390, 1024, 1440])
             [text.cashToGiveBack, "$7.75"],
           ]);
         await expect(summary).not.toContainText(text.onItsWay);
+        // Batch 76 (polish 69, 70, 74): the guests left and the table waits for staff to close
+        // it: nothing more to order, and neither the invitation nor the staff call is read (the
+        // staff call answered 409 on every visit). Counted since this stage's reload.
+        await expect(page.getByRole("link", { name: text.orderMore })).toHaveCount(0);
+        expect(reads.get(page)).toEqual({ staffCall: 0, invitation: 0 });
+        await expect(page.getByRole("region", { name: zh ? "更新" : "Updates" })).toContainText(
+          text.allCancelled,
+        );
         await expectLayout(page, zh, width);
         await page.screenshot({ path: `test-results/b74-cancelled-${tag}.png`, fullPage: true });
 
-        // Staff recorded the card-machine refund and the cash given back.
+        // Staff recorded the card-machine refund and the cash given back. Batch 76 (polish 68,
+        // 75): what the table paid after refunds is said ("Paid so far $22.02" beside "Refunded
+        // $22.02" before), and the drawer's money as cash given back, never "Refunded".
         stage = "given-back";
         await page.reload();
         await expect
@@ -251,9 +279,10 @@ for (const width of [390, 1024, 1440])
             [text.subtotal, "$0.00"],
             [text.tax, "$0.00"],
             [text.ordered, "$0.00"],
-            [text.paidSoFar, "$22.02"],
+            [text.paidAfterRefunds, "$0.00"],
             [text.waiting, text.nothing],
-            [text.refunded, "$22.02"],
+            [text.refunded, "$14.27"],
+            [text.cashGivenBack, "$7.75"],
           ]);
         // What v15 said: the cancelled rounds still on order and paid a few cents over.
         await expect(summary).not.toContainText("$16.67");
@@ -317,7 +346,9 @@ for (const width of [390, 1024, 1440])
             [text.ordered, "$0.00"],
             [text.paidSoFar, "$22.02"],
             [text.waiting, text.nothing],
-            [text.refunded, "$13.12"],
+            // Batch 76 (polish 75): the cash given back read as part of "Refunded $13.12".
+            [text.refunded, "$5.37"],
+            [text.cashGivenBack, "$7.75"],
             [text.cardMachineToRefund, "$8.90"],
           ]);
         await expectLayout(page, zh, width);

@@ -1406,7 +1406,9 @@ export const orderStatusText = Object.freeze({
       return t("It was a duplicate of another order.");
     },
     get GuestLeft() {
-      return t("The table was closed after your party left, before this was made.");
+      // Batch 76 (polish 70, v15 b74 live): said while the table was still open, and of rounds
+      // that were paid and sent to the kitchen.
+      return t("Cancelled after your party left.");
     },
   }),
   get staffRefunded() {

@@ -749,7 +749,8 @@ function RoundCard({
         <dl className="order-status__money">
           {round.refunded !== undefined ? (
             <div>
-              <dt>{t("Refunded")}</dt>
+              {/* Batch 76 (polish 75): a cash round's dishes went back from the drawer. */}
+              <dt>{round.paidWith === "Cash" ? t("Cash given back") : t("Refunded")}</dt>
               <dd>{money(round.refunded)}</dd>
             </div>
           ) : null}
@@ -925,6 +926,22 @@ export function TableSummary({
     (summary.splitParts.count === null || summary.splitParts.paid >= summary.splitParts.count)
       ? summary.splitParts
       : null;
+  // Batch 76 (polish 68, v15 b74 live): once everything that went back has gone back, what the
+  // table paid after those refunds, said as that ("Paid so far $22.02" beside "Refunded $22.02"
+  // left the guest to work out they paid nothing). The server says it for the table's own
+  // payment's refunds (batch 58).
+  const paidAfterRefunds: DiningMoney | undefined =
+    summary.paidAfterRefunds ??
+    (nonZero(summary.refunded) && !nonZero(summary.refundPending)
+      ? {
+          amountMinor: String(
+            BigInt(summary.paid.amountMinor) - BigInt(summary.refunded.amountMinor),
+          ),
+          currencyCode: summary.paid.currencyCode,
+        }
+      : undefined);
+  const refundedNotCash =
+    BigInt(summary.refunded.amountMinor) - BigInt(summary.cashGivenBack?.amountMinor ?? "0");
   // Batch 53 review: parts were paid and nothing is left to pay, but not by paying in full.
   const splitEnded =
     splitPaid === null &&
@@ -1019,7 +1036,7 @@ export function TableSummary({
       <dl>
         {/* Batch 58 (v15 b57 live): once staff gave any of it back, what the table paid after
             refunds, said as that; never who was refunded or how much each one got back. */}
-        {summary.paidAfterRefunds === undefined ? (
+        {paidAfterRefunds === undefined ? (
           <div>
             <dt>{allPaid || closedByStaff ? t("Paid") : t("Paid so far")}</dt>
             <dd>{money(summary.paid)}</dd>
@@ -1027,7 +1044,7 @@ export function TableSummary({
         ) : (
           <div>
             <dt>{t("Paid after refunds")}</dt>
-            <dd>{money(summary.paidAfterRefunds)}</dd>
+            <dd>{money(paidAfterRefunds)}</dd>
           </div>
         )}
         {/* Batch 52 (v15 b51 live): one name per moment for what the table still owes. Before
@@ -1057,12 +1074,20 @@ export function TableSummary({
             </dd>
           </div>
         )}
-        {nonZero(summary.refunded) ? (
+        {/* Batch 76 (polish 75, v15 b75 live): the cash staff gave back from the drawer is said
+            as that; it read "Refunded $7.75". */}
+        {refundedNotCash > 0n ? (
           <div>
             <dt>{t("Refunded")}</dt>
-            <dd>{money(summary.refunded)}</dd>
+            <dd>{formatMoney(refundedNotCash, summary.refunded.currencyCode)}</dd>
           </div>
         ) : null}
+        {summary.cashGivenBack === undefined ? null : (
+          <div>
+            <dt>{t("Cash given back")}</dt>
+            <dd>{money(summary.cashGivenBack)}</dd>
+          </div>
+        )}
         {/* Batch 75 (v15 b74 live, B74G A): what staff still give back in cash or refund on the
             card machine is said as that; only the rest is on its way to a card. */}
         {(() => {
@@ -1207,6 +1232,31 @@ export type DiningSessionState =
       readonly offline: boolean;
     }
   | { readonly status: "ready"; readonly view: DiningSessionView; readonly refreshing: boolean };
+
+/**
+ * Batch 76 (polish 74): every round the table ordered was cancelled (a charge staff took off a
+ * bill is not a round the guests ordered).
+ */
+export function everyRoundCancelled(view: DiningSessionView | null): boolean {
+  const rounds = view?.rounds.filter((round) => !chargeTakenOff(round)) ?? [];
+  return (
+    rounds.length > 0 &&
+    rounds.every(
+      (round) => round.status === "StoreCancelled" || round.status === "NotPaidCancelled",
+    )
+  );
+}
+/**
+ * Batch 76 (polish 69, 70, v15 b74 live): staff cancelled every round because the guests left; the
+ * table waits for staff to close it. Nothing more is ordered here, nobody is invited to join it
+ * and nobody is asked to call staff over.
+ */
+export function guestsLeftTable(view: DiningSessionView | null): boolean {
+  return (
+    everyRoundCancelled(view) &&
+    (view?.rounds.some((round) => round.storeCancellationReason === "GuestLeft") ?? false)
+  );
+}
 
 /** Rounds still moving (or a table with no rounds yet) keep the page re-reading. */
 export function isDiningSessionActive(view: DiningSessionView | null): boolean {
@@ -1628,8 +1678,11 @@ export function DiningSessionScreen({
       view.summary !== null &&
       view.summary.due.amountMinor === "0" &&
       view.summary.paid.amountMinor !== "0");
+  // Batch 76 (polish 69, 70): staff cancelled every round because the guests left.
+  const guestsLeft = guestsLeftTable(view);
   const canOrderAgain =
     state.status === "ready" &&
+    !guestsLeft &&
     (active || view?.paymentTiming === "PayLater") &&
     !paidOff &&
     tablePay?.checkingOut !== true;
@@ -1827,7 +1880,7 @@ export function DiningSessionScreen({
         // back: the payer reads its own payment and refund here too (others: nothing here).
         <OwnPaymentReceiptPanel client={ownAtTable} />
       ) : null}
-      {staffCall}
+      {guestsLeft ? null : staffCall}
       {view && view.rounds.length === 0 ? (
         <section className="order-status__card">
           <h2>{t("No one at this table has ordered yet")}</h2>
@@ -1913,6 +1966,7 @@ export function DiningSessionScreen({
       state.status === "ended-closed" ||
       state.status === "moved" ||
       state.status === "not-joined" ||
+      guestsLeft ||
       paidOff ? null : tablePay?.checkingOut ? (
         // Batch 63 (D62B-07, F12): a status, a grey dot and dark words; it was set in the link
         // style (accent, 44 px lines) and read as two links that did nothing.
@@ -1925,13 +1979,16 @@ export function DiningSessionScreen({
         </Link>
       )}
       {view ? <TableSummary view={view} checkingOut={tablePay?.checkingOut === true} /> : null}
-      {invitation}
+      {guestsLeft ? null : invitation}
       {state.status === "ready" ? (
         <section className="order-status__actions" aria-label={t("Updates")}>
           <p>
             {active
               ? t("This page checks for updates every few seconds.")
-              : t("Everything at this table is served or closed.")}
+              : // Batch 76 (polish 74): nothing was served at a table whose rounds all went.
+                everyRoundCancelled(view)
+                ? t("Every order at this table was cancelled.")
+                : t("Everything at this table is served or closed.")}
           </p>
           <button
             type="button"

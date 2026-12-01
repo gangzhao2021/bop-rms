@@ -440,6 +440,12 @@ export interface CustomerDiningSessionView {
      */
     readonly cashToGiveBack?: CustomerMoney;
     readonly cardMachineToRefund?: CustomerMoney;
+    /**
+     * Batch 76 (polish 75): of `refunded`, the cash staff gave back from the drawer for rounds
+     * they took in cash at the table (absent while nothing), so the table says "Cash given back"
+     * for it, never "Refunded".
+     */
+    readonly cashGivenBack?: CustomerMoney;
     readonly due: CustomerMoney;
     readonly closedByStaff?: true;
     /** WP-2423 item 8 ④: the table pays in parts (count, how many are paid). */
@@ -917,6 +923,8 @@ export function composeCustomerDiningSession(
   let roundsCashRounding = 0n;
   // Batch 75: what staff still give back from the drawer or refund on the machine.
   const atTablePending = { Cash: 0n, CardMachine: 0n };
+  // Batch 76 (polish 75): and what staff already gave back from the drawer.
+  let cashGivenBack = 0n;
   const rounds = order.batches.map((batch, index) => {
     const reference = batch.orderBatchReference;
     const mine = order.authorship.get(reference);
@@ -925,6 +933,7 @@ export function composeCustomerDiningSession(
     const staff = order.staffCancellations.get(reference);
     const tender = order.roundTenders?.get(reference);
     if (staff !== undefined && tender !== undefined) atTablePending[tender] += staff.pendingMinor;
+    if (staff !== undefined && tender === "Cash") cashGivenBack += staff.refundedMinor;
     const tenderRounding = tender === "Cash" ? (order.roundCashRounding?.get(reference) ?? 0n) : 0n;
     const roundRefunded = staff !== undefined && staff.refundedMinor + staff.pendingMinor > 0n;
     // A round staff cancelled on a table paying at the end, before it paid, was never charged.
@@ -1003,6 +1012,8 @@ export function composeCustomerDiningSession(
         else roundRefunds.pending += entry.refundAmount.amountMinor;
       }
     if (roundRefunds.confirmed + roundRefunds.pending > itemsTotal) return unavailable();
+    // Batch 76: a cash round's dishes go back from the drawer too.
+    if (tender === "Cash") cashGivenBack += roundRefunds.confirmed;
     const subtotal = items.reduce(
       (sum, item) => sum + (item.price?.subtotal.amountMinor ?? 0n),
       0n,
@@ -1257,6 +1268,7 @@ export function composeCustomerDiningSession(
   const tableRefunded = order.tableSettlement?.refundedMinor ?? 0n;
   if (tableRefunded < 0n || refunded + refundPending + tableRefunded > paid) return unavailable();
   if (atTablePending.Cash + atTablePending.CardMachine > refundPending) return unavailable();
+  if (cashGivenBack > refunded) return unavailable();
   return Object.freeze({
     tableLabel: facts.tableLabel,
     orderNumber: order.orderNumber,
@@ -1293,6 +1305,7 @@ export function composeCustomerDiningSession(
       ...(atTablePending.CardMachine === 0n
         ? {}
         : { cardMachineToRefund: money(atTablePending.CardMachine) }),
+      ...(cashGivenBack === 0n ? {} : { cashGivenBack: money(cashGivenBack) }),
       due: money(due + (order.tableBill?.owedMinor ?? 0n)),
       ...(order.tableBill?.closedByStaff === true ? { closedByStaff: true } : {}),
       // v15 b12: a split with nothing paid on a bill that now owes nothing (every dish comped)

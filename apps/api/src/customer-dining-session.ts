@@ -252,6 +252,10 @@ export class CustomerDiningSessionHandler {
                   ...(view.summary.cardMachineToRefund === undefined
                     ? {}
                     : { cardMachineToRefund: money(view.summary.cardMachineToRefund) }),
+                  // Batch 76 (polish 75): of what went back, the cash given back from the drawer.
+                  ...(view.summary.cashGivenBack === undefined
+                    ? {}
+                    : { cashGivenBack: money(view.summary.cashGivenBack) }),
                   due: money(view.summary.due),
                   // Batch 54 (v15 b53 live): staff closed the bill (the guests left and the rest
                   // was written off). Without it every guest phone said the table paid in full.

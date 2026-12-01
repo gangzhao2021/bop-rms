@@ -176,6 +176,7 @@ const everySummary: Every<Summary> = {
   refundPending: cad(0n),
   cashToGiveBack: cad(1n),
   cardMachineToRefund: cad(1n),
+  cashGivenBack: cad(1n),
   due: cad(0n),
   closedByStaff: true,
   splitParts: { count: null, paid: 1 },

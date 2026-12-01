@@ -180,6 +180,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Calculating your total…": "正在计算总价…",
   Call: "致电",
   Cancelled: "已取消",
+  "Cancelled after your party left.": "您这一桌离开后已取消。",
   "Cancelled by the store": "已被门店取消",
   "Cancelled by the store. ": "已被门店取消。",
   "Cancelled items": "已取消的商品",
@@ -316,6 +317,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Entered by staff": "由店员录入",
   "Estimated arrival is not available yet.": "暂时无法预计送达时间。",
   "Estimated arrival {earliestUtc} – {latestUtc}": "预计送达 {earliestUtc} – {latestUtc}",
+  "Every order at this table was cancelled.": "这桌的所有点单都已取消。",
   "Every round at your table, from you and the other guests.": "您和同桌其他客人的每一轮点单。",
   "Everything at this table is served or closed.": "这桌的所有点单都已上齐或结束。",
   "Everything ordered at this table, by you and the other guests.":
@@ -940,8 +942,6 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "门店在付款开始前停止接单，所以您没有被扣款。请查看门店营业时间或询问店员。",
   "The store uses this only to contact you about this order, for example if an item sold out. It’s deleted 30 days after your order, and you can remove it sooner from your order page.":
     "门店只会用它就这笔订单联系您，例如商品售罄时。它会在下单 30 天后删除，您也可以在订单页提前删除。",
-  "The table was closed after your party left, before this was made.":
-    "这一桌在您离开后关闭，这份还没有制作。",
   "The time to pay for this has ended, so you haven’t been charged. Ask staff if you still want it.":
     "这一份的付款时间已过，您没有被扣款。如果仍然需要，请询问店员。",
   "The time to pay for this order has ended, so you haven’t been charged. Ask staff for help.":
