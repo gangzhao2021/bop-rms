@@ -991,6 +991,10 @@ export async function exerciseSubmissionInventoryPayment({
         });
         assert.equal(reconciled.result.counts.Healed, 1);
         assert.equal((await terminalService.record(terminalInput)).status, "AlreadyCommitted");
+        // Batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): the payment outcome reads the Store's card-machine
+        // record before the online intent, for every order type. The pilot api role holds this read
+        // (pilot ACL, WP-2423 Q7); before, only the pickup refund checks below needed it.
+        await admin.query("GRANT SELECT ON rms_payment.card_machine_payment TO " + role);
         let capturedSourceAllowed = true;
         const capturedSource = createOrderCapturedPaymentSource({
           scope: terminalScope,
