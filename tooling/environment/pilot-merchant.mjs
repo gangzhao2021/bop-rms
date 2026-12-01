@@ -1120,6 +1120,10 @@ export async function createInternalMerchant(
           providerAccountReference,
           // WP-2423 (v15 3cd0f8dd M4): a machine refund of a cancelled round is on the receipt.
           issueRefundReceipt: issueOrderRefundReceipt,
+          // WP-2423 batch 70: staff taking a guest's unpaid round end its phone payment first.
+          ...(unpaidRound === undefined
+            ? {}
+            : { resolveOnlinePayment: (operation) => unpaidRound.payment.resolve(operation) }),
         });
   const diningTables = createMerchantDiningTables({
     persistence,
@@ -1679,6 +1683,10 @@ export async function createInternalMerchant(
                         reportUnexpected("INTERNAL_CARD_MACHINE_ACCEPTANCE_NOT_MADE", error),
                     }),
                   }),
+              // WP-2423 batch 70: what staff charge for an unpaid table round.
+              ...(counter.roundPaymentPreview === undefined
+                ? {}
+                : { roundPaymentPreview: counter.roundPaymentPreview }),
               // WP-2423 Q7 slice 2: staff-entered dine-in rounds for a table.
               ...(counter.staffDiningRound === undefined
                 ? {}

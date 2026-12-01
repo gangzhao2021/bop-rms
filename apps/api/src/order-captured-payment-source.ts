@@ -57,13 +57,15 @@ export function createOrderCapturedPaymentSource(options: {
           { brandReference: scope.brandReference, storeReference: scope.storeReference },
           { now: options.now, generateObservationReference: unavailable },
         );
-        const stored = await history.resolveOperation(event.correlationId);
+        // WP-2423 Q7: a payment staff recorded from the Store's card machine. Read first (batch
+        // 70): a guest's round taken on the machine may also have an online intent whose every
+        // attempt failed (2000_962); the machine's record is the round's payment.
+        const card = await createPostgresCardMachinePaymentStore({
+          scope: { brandReference: scope.brandReference, storeReference: scope.storeReference },
+          authorize: async () => true,
+        }).loadByPaymentOperation(transaction, event.correlationId);
+        const stored = card !== null ? null : await history.resolveOperation(event.correlationId);
         if (stored === null) {
-          // WP-2423 Q7: a payment staff recorded from the Store's card machine.
-          const card = await createPostgresCardMachinePaymentStore({
-            scope: { brandReference: scope.brandReference, storeReference: scope.storeReference },
-            authorize: async () => true,
-          }).loadByPaymentOperation(transaction, event.correlationId);
           if (card === null) return unavailable();
           const payment = cardMachinePaymentIntentView(card);
           const terminal = cardMachineTerminalView(card);

@@ -262,6 +262,57 @@ export function createPostgresCardMachinePaymentStore(options: {
         String(parsePaymentReference(orderBatchReference)),
       ]),
     /**
+     * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): the batch's online (phone) payment, as the
+     * card-machine record's database check sees it. `None`: never started. `Closed`: every online
+     * intent's latest attempt ended Failed (declined, or cancelled with the card provider), so the
+     * phone can't take money for it any more. `Open`: an attempt may still take money. `Paid`: an
+     * attempt succeeded. The operation is the one Payment asks the card provider about.
+     */
+    async readOnlinePayment(
+      tx: AuditTransaction,
+      orderReference: string,
+      orderBatchReference: string,
+    ): Promise<{
+      readonly state: "None" | "Closed" | "Open" | "Paid";
+      readonly paymentOperationReference: string | null;
+    }> {
+      const order = String(parsePaymentReference(orderReference));
+      const batch = String(parsePaymentReference(orderBatchReference));
+      await allowed(tx, order);
+      await context(tx);
+      const found = rows(
+        await tx.query(
+          `SELECT i.payment_operation_id::text AS "operation",
+ EXISTS (SELECT 1 FROM rms_payment.payment_terminal_fact f WHERE f.brand_id=i.brand_id AND f.store_id=i.store_id
+  AND f.payment_intent_id=i.payment_intent_id AND f.terminal_outcome='Succeeded') AS "paid",
+ EXISTS (SELECT 1 FROM rms_payment.payment_attempt a JOIN rms_payment.payment_terminal_fact f
+  ON f.brand_id=a.brand_id AND f.store_id=a.store_id AND f.payment_intent_id=a.payment_intent_id
+  AND f.payment_attempt_id=a.payment_attempt_id AND f.terminal_outcome='Failed'
+  WHERE a.brand_id=i.brand_id AND a.store_id=i.store_id AND a.payment_intent_id=i.payment_intent_id
+  AND a.attempt_number=(SELECT max(l.attempt_number) FROM rms_payment.payment_attempt l
+   WHERE l.brand_id=i.brand_id AND l.store_id=i.store_id AND l.payment_intent_id=i.payment_intent_id)) AS "closed"
+ FROM rms_payment.payment_intent i
+ WHERE i.brand_id=$1 AND i.store_id=$2 AND i.order_id=$3 AND i.order_batch_id=$4
+ ORDER BY i.created_at,i.payment_intent_id`,
+          [brand, store, order, batch],
+        ),
+      );
+      if (found.length === 0)
+        return Object.freeze({ state: "None", paymentOperationReference: null });
+      const operation = (row: Record<string, unknown>) =>
+        String(parsePaymentReference(row.operation));
+      const paid = found.find((row) => row.paid === true);
+      if (paid !== undefined)
+        return Object.freeze({ state: "Paid", paymentOperationReference: operation(paid) });
+      const open = found.find((row) => row.closed !== true);
+      if (open !== undefined)
+        return Object.freeze({ state: "Open", paymentOperationReference: operation(open) });
+      return Object.freeze({
+        state: "Closed",
+        paymentOperationReference: operation(found[found.length - 1] as Record<string, unknown>),
+      });
+    },
+    /**
      * WP-2423: the card-machine payments of these Order batches, keyed by batch, in one read (a
      * screen listing many rounds asks once, not once per round).
      */

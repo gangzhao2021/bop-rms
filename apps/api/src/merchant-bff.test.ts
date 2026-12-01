@@ -3682,6 +3682,7 @@ async function serveCounter(
     | "cardMachineOrdinaryRefund"
     | "staffDiningRound"
     | "paperPaidAtCheck"
+    | "roundPaymentPreview"
   > = {},
 ) {
   const app = express();
@@ -3894,6 +3895,9 @@ it("WP-2423 Q7: protects counter order and card-machine transport and maps refus
     ["CARD_MACHINE_TAKEN_BEFORE_RECORDS", 409, "taken_before_records"],
     // WP-2423 M52: less cash handed over than the cash total.
     ["CARD_MACHINE_CASH_TENDER_SHORT", 409, "cash_tender_short"],
+    // WP-2423 batch 70: a guest's round paid on their phone, or a phone payment still open.
+    ["CARD_MACHINE_PAID_ONLINE", 409, "paid_online"],
+    ["CARD_MACHINE_PHONE_PAYMENT_OPEN", 409, "phone_payment_open"],
     ["CARD_MACHINE_UNAVAILABLE", 503, "card_machine_payment_unavailable"],
   ] as const) {
     cardMachinePayment.mockRejectedValueOnce(new CardMachinePaymentCommandError(code));
@@ -9188,3 +9192,77 @@ async function serveKitchenStep(kitchenStep: NonNullable<MerchantBffRouterOption
   if (!address || typeof address === "string") throw new Error("listener unavailable");
   return `http://127.0.0.1:${address.port}`;
 }
+
+it("WP-2423 batch 70: staff read what to charge for an unpaid table round, same-origin only", async () => {
+  const shown = {
+    orderReference: "01a7e570-0000-7000-8000-000000000001",
+    orderBatchReference: "01a7e570-0000-7000-8000-000000000002",
+    orderMinor: "735",
+    tipMinor: "110",
+    totalMinor: "845",
+    cashTotalMinor: "845",
+    payBy: "2026-11-30T20:30:00.000Z",
+    enteredByStaff: false,
+    cashAllowed: true,
+    phonePayment: "Started" as const,
+  };
+  const roundPaymentPreview = vi.fn<NonNullable<MerchantBffRouterOptions["roundPaymentPreview"]>>(
+    async () => ({ ...shown, secret: "not-sent" }) as never,
+  );
+  const root = await serveCounter({ roundPaymentPreview });
+  const headers = {
+    ...safeHeaders,
+    Cookie: "__Host-bop-merchant=" + sessionCookie,
+    "X-BOP-CSRF": csrf,
+    "Content-Type": "application/json",
+  };
+  const submit = (extra: Record<string, string> = {}) =>
+    request(root, "/merchant/orders/round-payment/preview", {
+      method: "POST",
+      body: '{"a":1}',
+      headers: { ...headers, ...extra },
+    });
+  for (const extra of [
+    { Origin: "https://foreign.invalid" },
+    { "Sec-Fetch-Site": "cross-site" },
+    { "X-BOP-CSRF": "" },
+    { Cookie: "" },
+  ])
+    expect((await submit(extra)).status).toBe(403);
+  expect(roundPaymentPreview).not.toHaveBeenCalled();
+  const answered = await submit();
+  expect(answered.status).toBe(200);
+  expect(answered.headers.get("cache-control")).toBe("no-store");
+  // Only the named keys are sent.
+  expect(await answered.json()).toEqual(shown);
+  expect(roundPaymentPreview).toHaveBeenCalledWith({ sessionCookie, csrf, command: { a: 1 } });
+  for (const [code, status, error] of [
+    ["CARD_MACHINE_INPUT_INVALID", 400, "card_machine_input_invalid"],
+    ["CARD_MACHINE_PERMISSION_DENIED", 403, "card_machine_permission_denied"],
+    ["CARD_MACHINE_NOT_FOUND", 404, "counter_order_not_found"],
+    ["CARD_MACHINE_NOT_PAYABLE", 409, "order_not_payable"],
+    ["CARD_MACHINE_PAYMENT_WINDOW_CLOSED", 409, "payment_window_closed"],
+    ["CARD_MACHINE_ALREADY_PAID", 409, "already_paid"],
+    ["CARD_MACHINE_UNAVAILABLE", 503, "card_machine_payment_unavailable"],
+  ] as const) {
+    roundPaymentPreview.mockRejectedValueOnce(new CardMachinePaymentCommandError(code));
+    const refused = await submit();
+    expect(refused.status).toBe(status);
+    expect(await refused.json()).toEqual({ error });
+  }
+  roundPaymentPreview.mockRejectedValueOnce(new Error("synthetic-private"));
+  const failed = await submit();
+  expect(failed.status).toBe(503);
+  expect(await failed.text()).not.toContain("synthetic");
+  // Not composed: unavailable, never a pretend amount.
+  const bare = await serveCounter({});
+  expect(
+    (
+      await request(bare, "/merchant/orders/round-payment/preview", {
+        method: "POST",
+        body: '{"a":1}',
+        headers,
+      })
+    ).status,
+  ).toBe(503);
+});

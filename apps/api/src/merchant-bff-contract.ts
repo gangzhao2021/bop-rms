@@ -112,6 +112,7 @@ import type {
   CardMachinePaymentAcceptance,
   createMerchantCardMachinePayment,
   createMerchantPaperPaidAtCheck,
+  createMerchantRoundPaymentPreview,
 } from "./merchant-card-machine-payment.js";
 import type { createMerchantCardMachineCancellationRefund } from "./merchant-card-machine-refund.js";
 import type { createMerchantCardMachineOrdinaryRefund } from "./merchant-card-machine-ordinary-refund.js";
@@ -577,6 +578,11 @@ export interface MerchantBffRouterOptions {
       readonly acceptance?: CardMachinePaymentAcceptance;
     }
   >;
+  /**
+   * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): what to charge for an unpaid dine-in round
+   * (a guest's or a staff-entered one) before staff take it on the card machine or in cash.
+   */
+  readonly roundPaymentPreview?: ReturnType<typeof createMerchantRoundPaymentPreview>;
   /**
    * DEC-PAPER-ORDER-PAID-AT-SEND: a paper order's paid-at checked before it is placed (as its
    * payment record will check it), so a certain refusal never leaves it placed and unpaid.

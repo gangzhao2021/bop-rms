@@ -43,6 +43,7 @@ import {
 import { createMerchantCounterMenu } from "../../apps/api/dist/merchant-counter-menu.js";
 import {
   createMerchantCardMachinePayment,
+  createMerchantRoundPaymentPreview,
   createMerchantPaperPaidAtCheck,
 } from "../../apps/api/dist/merchant-card-machine-payment.js";
 import { createMerchantCardMachineCancellationRefund } from "../../apps/api/dist/merchant-card-machine-refund.js";
@@ -110,6 +111,9 @@ export async function createInternalCounterOrder(
     providerAccountReference,
     issueRefundReceipt,
     decorateStaffRoundPipeline,
+    // WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): Payment's open-attempt resolution with the
+    // Store's card provider, so staff taking a guest's round end its phone payment first.
+    resolveOnlinePayment,
   },
 ) {
   const saved = await loadPickupWorkflow();
@@ -335,9 +339,18 @@ export async function createInternalCounterOrder(
       authentication,
       onUnexpected: (error) => reportUnexpected("INTERNAL_PAPER_PAID_AT_CHECK_UNAVAILABLE", error),
     }),
+    // WP-2423 batch 70: what staff charge for an unpaid table round (read only).
+    roundPaymentPreview: createMerchantRoundPaymentPreview({
+      persistence,
+      authentication,
+      nextReference: reference,
+      onUnexpected: (error) =>
+        reportUnexpected("INTERNAL_ROUND_PAYMENT_PREVIEW_UNAVAILABLE", error),
+    }),
     cardMachinePayment: createMerchantCardMachinePayment({
       persistence,
       authentication,
+      ...(resolveOnlinePayment === undefined ? {} : { resolveOnlinePayment }),
       // TEST-ONLY: the pilot payment environment is Test (internal testing).
       environment: pilotProviderEnvironment(),
       nextReference: reference,

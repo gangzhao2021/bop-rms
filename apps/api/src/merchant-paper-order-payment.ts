@@ -41,6 +41,9 @@ export const cardMachinePaymentHttpErrors: Readonly<
   CARD_MACHINE_TAKEN_BEFORE_RECORDS: [409, "taken_before_records"],
   CARD_MACHINE_CASH_TENDER_SHORT: [409, "cash_tender_short"],
   CARD_MACHINE_SLIP_ALREADY_RECORDED: [409, "slip_already_recorded"],
+  // WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): a guest's round and their phone payment.
+  CARD_MACHINE_PAID_ONLINE: [409, "paid_online"],
+  CARD_MACHINE_PHONE_PAYMENT_OPEN: [409, "phone_payment_open"],
   CARD_MACHINE_UNAVAILABLE: [503, "card_machine_payment_unavailable"],
 } as const);
 

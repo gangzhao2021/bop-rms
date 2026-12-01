@@ -338,3 +338,42 @@ export async function changeStoreTipSetting(
   );
   return loadStoreTipSetting(tx, scope);
 }
+
+/**
+ * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): the tip the guest last chose on their phone
+ * for this round's payment operation, so staff charge exactly the amount the phone showed. Read
+ * only; the caller authorizes and owns the transaction (Store context set here). Null when the
+ * guest never chose one.
+ */
+export async function findLatestPaymentTipSelection(
+  tx: AuditTransaction,
+  scope: { readonly brandReference: string; readonly storeReference: string },
+  value: { readonly paymentOperationReference: string; readonly submissionReference: string },
+): Promise<{ readonly selectionReference: string; readonly guestSessionReference: string } | null> {
+  const brand = parsePaymentReference(scope.brandReference),
+    store = parsePaymentReference(scope.storeReference);
+  await tx.query("SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)", [
+    brand,
+    store,
+  ]);
+  const found = rows(
+    await tx.query(
+      `SELECT selection_id::text AS "selectionReference",guest_session_id::text AS "guestSessionReference"
+ FROM rms_payment.payment_tip_selection
+ WHERE brand_id=$1 AND store_id=$2 AND payment_operation_id=$3 AND submission_id=$4
+ ORDER BY selected_at DESC,selection_id DESC LIMIT 1`,
+      [
+        brand,
+        store,
+        parsePaymentReference(value.paymentOperationReference),
+        parsePaymentReference(value.submissionReference),
+      ],
+    ),
+  );
+  const row = found[0] as Record<string, unknown> | undefined;
+  if (row === undefined) return null;
+  return Object.freeze({
+    selectionReference: String(parsePaymentReference(row.selectionReference)),
+    guestSessionReference: String(parsePaymentReference(row.guestSessionReference)),
+  });
+}

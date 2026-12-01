@@ -50,23 +50,28 @@ export function createCheckoutAllocationPaymentObservation(options: {
         const runner = {
           run: <T>(work: (tx: ConsumerTransaction) => Promise<T>) => work(transaction),
         };
-        const stored = await createPostgresPaymentIntentCreationStore(
-          runner,
-          { brandReference: scope.brandReference, storeReference: scope.storeReference },
-          { now: options.now, generateObservationReference: unavailable },
-        ).resolveOperation(allocation.paymentOperationReference);
         const finish = async () => {
           const at = parsePaymentInstant(options.now());
           if (at < started || (await options.authorize(transaction)) !== true) return unavailable();
           return at;
         };
+        // WP-2423 Q7: a payment staff recorded from the Store's card machine (a counter order, a
+        // staff-entered dine-in round or, batch 70, a guest's round whose phone payment ended
+        // unpaid) is this checkout's terminal, successful payment. It is read first: such a round
+        // may also have an online intent, but only one whose every attempt failed (2000_962).
+        const card = await createPostgresCardMachinePaymentStore({
+          scope: { brandReference: scope.brandReference, storeReference: scope.storeReference },
+          authorize: async (tx) => tx === transaction && (await options.authorize(transaction)),
+        }).loadByPaymentOperation(transaction, allocation.paymentOperationReference);
+        const stored =
+          card !== null
+            ? null
+            : await createPostgresPaymentIntentCreationStore(
+                runner,
+                { brandReference: scope.brandReference, storeReference: scope.storeReference },
+                { now: options.now, generateObservationReference: unavailable },
+              ).resolveOperation(allocation.paymentOperationReference);
         if (stored === null) {
-          // WP-2423 Q7: a payment staff recorded from the Store's card machine (a counter order or
-          // a staff-entered dine-in round) is this checkout's terminal, successful payment.
-          const card = await createPostgresCardMachinePaymentStore({
-            scope: { brandReference: scope.brandReference, storeReference: scope.storeReference },
-            authorize: async (tx) => tx === transaction && (await options.authorize(transaction)),
-          }).loadByPaymentOperation(transaction, allocation.paymentOperationReference);
           if (card !== null) {
             const payment = cardMachinePaymentIntentView(card),
               p = payment.intent.preparation;

@@ -838,6 +838,41 @@ export function installMerchantOrderRoutes(
           );
       });
   });
+  // WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): what staff charge for an unpaid table round.
+  router.post("/orders/round-payment/preview", sameOriginMutation(options), (request, response) => {
+    const auth = mutation(request, response);
+    if (auth === null) return;
+    if (!options.roundPaymentPreview) {
+      response.status(503).json({ error: "card_machine_payment_unavailable" });
+      return;
+    }
+    void options
+      .roundPaymentPreview({ ...auth, command: request.body })
+      .then((result) => {
+        response.set("Cache-Control", NO_STORE);
+        response.json({
+          orderReference: result.orderReference,
+          orderBatchReference: result.orderBatchReference,
+          orderMinor: result.orderMinor,
+          tipMinor: result.tipMinor,
+          totalMinor: result.totalMinor,
+          cashTotalMinor: result.cashTotalMinor,
+          payBy: result.payBy,
+          enteredByStaff: result.enteredByStaff,
+          cashAllowed: result.cashAllowed,
+          phonePayment: result.phonePayment,
+        });
+      })
+      .catch((error: unknown) => {
+        noteFailure(response, error);
+        if (!(error instanceof CardMachinePaymentCommandError)) {
+          failed(response, error);
+          return;
+        }
+        const [status, code] = cardMachinePaymentHttpErrors[error.code];
+        response.status(status).set("Cache-Control", NO_STORE).json({ error: code });
+      });
+  });
   // WP-2423 Q7: staff refunded a cancelled card-machine order on the machine and record it.
   router.post("/orders/card-machine-refund", sameOriginMutation(options), (request, response) => {
     const auth = mutation(request, response);
