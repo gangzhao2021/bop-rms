@@ -45,6 +45,11 @@ export interface DiningRoundsProgress {
   readonly chaseItem: (item: Item) => void;
   /** The item or round whose last step's answer was lost; its button retries the same request. */
   readonly retrying: ReadonlySet<string>;
+  /**
+   * Batch 76 (b67 live, 1440×900): what a round's "All served" just did, said under that round
+   * where it was pressed, not at the bottom of the bill below the fold.
+   */
+  readonly roundNotice?: { readonly sequence: number; readonly text: string } | null;
 }
 
 export const DiningRoundsContext = createContext<DiningRoundsProgress | null>(null);
@@ -289,6 +294,8 @@ export function DiningRoundsProvider({
   const [unavailable, setUnavailable] = useState<DiningRoundsProgress["unavailable"]>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // Batch 76: which step the notice is about ("round:2" is said under round 2).
+  const [noticeKey, setNoticeKey] = useState<string | null>(null);
   const [retrying, setRetrying] = useState<ReadonlySet<string>>(new Set());
   const reading = useRef<AbortController | null>(null);
   const lifetime = useRef<AbortController | null>(null);
@@ -364,6 +371,7 @@ export function DiningRoundsProvider({
     pending.current.set(key, operation);
     markBusy(true);
     setNotice(null);
+    setNoticeKey(key);
     try {
       const result = await operation.execute(csrf, controller.signal);
       if (controller.signal.aborted) return;
@@ -419,11 +427,15 @@ export function DiningRoundsProvider({
           error.code === "PermissionDenied"
         ? t("Nothing was marked served. Your access may have changed.")
         : t("Nothing was marked served. This table has changed; check it and try again.");
+  const roundSequence =
+    noticeKey !== null && noticeKey.startsWith("round:") ? Number(noticeKey.slice(6)) : null;
   const progress: DiningRoundsProgress = {
     view,
     unavailable,
     busy: busy || locked,
     retrying,
+    roundNotice:
+      roundSequence !== null && notice !== null ? { sequence: roundSequence, text: notice } : null,
     serveItem: (item) => {
       if (view === null) return;
       void run(
@@ -555,7 +567,7 @@ export function DiningRoundsProvider({
     <DiningRoundsContext.Provider value={progress}>
       {children}
       <p role="status" className="dining-rounds__status">
-        {notice ??
+        {(roundSequence === null ? notice : null) ??
           (unavailable === "PermissionDenied"
             ? t("Your role can't see which dishes are served. Ask the owner or a manager.")
             : unavailable === "Unavailable"
@@ -770,7 +782,15 @@ export function DiningRoundServeAll({ sequence }: { readonly sequence: number })
   const rounds = useDiningRounds();
   if (rounds?.view == null) return null;
   const ready = readyToServe(rounds.view, sequence);
-  if (ready.length < 2) return null;
+  // Batch 76: what this round's "All served" did stays where it was pressed, also once the round
+  // has nothing more to serve and the button is gone.
+  const said =
+    rounds.roundNotice?.sequence === sequence ? (
+      <p role="status" className="dining-round__notice">
+        {rounds.roundNotice.text}
+      </p>
+    ) : null;
+  if (ready.length < 2) return said;
   const open = rounds.view.items.filter(
     (item) =>
       item.batchSequence === sequence &&
@@ -780,18 +800,21 @@ export function DiningRoundServeAll({ sequence }: { readonly sequence: number })
   );
   const key = "round:" + sequence;
   return (
-    <button
-      type="button"
-      className="dining-round__serve-all"
-      disabled={rounds.busy && !rounds.retrying.has(key)}
-      onClick={() => rounds.serveRound(sequence)}
-    >
-      {rounds.retrying.has(key)
-        ? t("Try again")
-        : ready.length === open.length
-          ? t("All served")
-          : t("Serve the {count} ready", { count: ready.length })}
-    </button>
+    <>
+      <button
+        type="button"
+        className="dining-round__serve-all"
+        disabled={rounds.busy && !rounds.retrying.has(key)}
+        onClick={() => rounds.serveRound(sequence)}
+      >
+        {rounds.retrying.has(key)
+          ? t("Try again")
+          : ready.length === open.length
+            ? t("All served")
+            : t("Serve the {count} ready", { count: ready.length })}
+      </button>
+      {said}
+    </>
   );
 }
 

@@ -530,3 +530,12 @@ a.table-checkout__primary {
   display: inline-flex;
   align-items: center;
 }
+
+/* Batch 76 (b67 live, 1440x900): what a round's "All served" did, under that round, where staff
+   pressed it (the panel's own line at the bottom of the bill was below the fold). */
+.dining-round__notice {
+  margin: 0;
+  color: var(--bop-color-text-muted);
+  font-size: 14px;
+  font-weight: 400;
+}

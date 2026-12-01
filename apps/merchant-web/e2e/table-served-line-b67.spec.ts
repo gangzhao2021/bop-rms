@@ -310,8 +310,22 @@ for (const language of ["en", "zh-Hans"] as const)
       await details
         .getByRole("button", { name: zh ? "全部上了" : "All served", exact: true })
         .click();
-      const line = details.locator(".dining-rounds__status").first();
+      // Batch 76 (b67 live, 1440x900): said under round 1, where All served was pressed — no
+      // longer the panel's own status line at the bottom of the bill, below the fold.
+      const line = details.locator(".dining-round__notice");
       await expect(line, where).toHaveText(zh ? "已上 2/3 项。" : "2 of 3 items served.");
+      await expect(details.getByText(zh ? "已上 2/3 项。" : "2 of 3 items served.")).toHaveCount(1);
+      await expect(line, `${where}: seen without scrolling`).toBeInViewport();
+      // In round 1's own section, after its dishes, before round 2.
+      const round1 = details.locator(".order-round").filter({ hasText: "Beef noodles (TEST)" });
+      await expect(round1.locator(".dining-round__notice"), where).toHaveCount(1);
+      await expect(
+        details
+          .locator(".order-round")
+          .filter({ hasText: "Soy milk (TEST)" })
+          .locator(".dining-round__notice"),
+        where,
+      ).toHaveCount(0);
       await expect(details, where).not.toContainText(
         zh ? "全部已标记上桌" : "All 2 items marked served",
       );
