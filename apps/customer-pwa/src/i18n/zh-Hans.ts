@@ -2195,4 +2195,17 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   // Batch 63 (D62B-03): the dine-in receipt's header, as the pickup receipt's.
   "Table {table}": "{table} 桌",
   "Paid {date}": "付款时间 {date}",
+  // Batch 75 (v15 b74 live, B74G A): a round staff took at the table goes back the way it was paid.
+  "Staff give the cash back to you at your table or at the counter.":
+    "店员会在餐桌或柜台把现金退还给您。",
+  "Staff refund this on the store's card machine, to the card that paid.":
+    "店员会用店内刷卡机退回付款的银行卡。",
+  "The cash was given back.": "现金已退还。",
+  "The payment was refunded on the store's card machine.": "款项已通过店内刷卡机退回。",
+  "Cash not given back yet": "现金尚未退还",
+  "Cash given back": "现金已退还",
+  "Not refunded yet": "尚未退款",
+  "Paid in cash": "现金实付",
+  "To refund on the card machine": "待刷卡机退款",
+  "Cash to give back": "待退还现金",
 });

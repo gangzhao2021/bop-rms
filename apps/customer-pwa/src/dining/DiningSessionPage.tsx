@@ -308,11 +308,21 @@ function RoundNote({ round }: { readonly round: DiningRound }) {
               // the table is still charged for it; the guest is never told it is not charged.
               t("This round is still on the table's bill. Ask staff to take it off.")
             : round.payment === "Refunded"
-              ? t("The payment was refunded.")
+              ? round.paidWith === "Cash"
+                ? t("The cash was given back.")
+                : round.paidWith === "CardMachine"
+                  ? t("The payment was refunded on the store's card machine.")
+                  : t("The payment was refunded.")
               : round.payment === "Paid"
                 ? // b26 (live25): it was paid and no refund exists yet: never "being refunded".
                   t("This round was paid and has not been refunded. Ask a staff member.")
-                : t("The payment is being refunded to the card that paid.")}
+                : // Batch 75 (v15 b74 live, B74G A): a round staff took at the table goes back
+                  // the way it was paid: cash from the drawer, or on the store's card machine.
+                  round.paidWith === "Cash"
+                  ? t("Staff give the cash back to you at your table or at the counter.")
+                  : round.paidWith === "CardMachine"
+                    ? t("Staff refund this on the store's card machine, to the card that paid.")
+                    : t("The payment is being refunded to the card that paid.")}
       </p>
     );
   if (round.status === "AwaitingPayment")
@@ -509,6 +519,44 @@ function roundRefundText(round: DiningRound, closed: boolean): string | null {
       });
 }
 
+/**
+ * Batch 75 (v15 b74 live, B74G A): a round staff took at the table and then cancelled is given
+ * back the way it was paid; staff do it, so it is never "on its way" like a refund to a card
+ * online. Null: the usual payment word.
+ */
+function tenderPaymentText(round: DiningRound): string | null {
+  if (round.status !== "StoreCancelled" || round.paidWith === undefined) return null;
+  if (round.paymentRefund !== undefined) return null;
+  if (round.paidWith === "Cash")
+    return round.payment === "RefundPending"
+      ? t("Cash not given back yet")
+      : round.payment === "Refunded"
+        ? t("Cash given back")
+        : null;
+  return round.payment === "RefundPending" ? t("Not refunded yet") : null;
+}
+
+/**
+ * Batch 75 (v15 b74 live, B74G A): a round paid in cash says what the drawer took, after rounding
+ * to the nickel, so its total adds up to what was handed over and given back.
+ */
+function CashRoundLines({ round }: { readonly round: DiningRound }) {
+  if (round.paidWith !== "Cash" || round.cashRounding === undefined) return null;
+  const taken = BigInt(round.itemsTotal.amountMinor) + BigInt(round.cashRounding.amountMinor);
+  return (
+    <dl className="order-status__money">
+      <div>
+        <dt>{t("Cash rounding")}</dt>
+        <dd>{signedMoney(round.cashRounding)}</dd>
+      </div>
+      <div>
+        <dt>{t("Paid in cash")}</dt>
+        <dd>{formatMoney(taken, round.itemsTotal.currencyCode)}</dd>
+      </div>
+    </dl>
+  );
+}
+
 function RoundCard({
   round,
   onOrderAgain,
@@ -587,7 +635,9 @@ function RoundCard({
               ? keepWords(closedPayment)
               : round.payment === "NotCharged" && !settledOrWaiting.has(round.status)
                 ? t("Nothing to pay")
-                : paymentText[round.payment]}
+                : tenderPaymentText(round) !== null
+                  ? keepWords(tenderPaymentText(round) as string)
+                  : paymentText[round.payment]}
           </dd>
         </div>
       </dl>
@@ -693,6 +743,7 @@ function RoundCard({
           <span>{money(round.itemsTotal)}</span>
         </p>
       )}
+      {notCharged || round.bill !== undefined ? null : <CashRoundLines round={round} />}
       {/* v15 b20: what went back for this round's cancelled dishes, on the round it was paid on. */}
       {round.refunded !== undefined || round.refundPending !== undefined ? (
         <dl className="order-status__money">
@@ -1012,12 +1063,32 @@ export function TableSummary({
             <dd>{money(summary.refunded)}</dd>
           </div>
         ) : null}
-        {nonZero(summary.refundPending) ? (
+        {/* Batch 75 (v15 b74 live, B74G A): what staff still give back in cash or refund on the
+            card machine is said as that; only the rest is on its way to a card. */}
+        {(() => {
+          const onItsWay =
+            BigInt(summary.refundPending.amountMinor) -
+            BigInt(summary.cashToGiveBack?.amountMinor ?? "0") -
+            BigInt(summary.cardMachineToRefund?.amountMinor ?? "0");
+          return onItsWay > 0n ? (
+            <div>
+              <dt>{t("Refund on its way")}</dt>
+              <dd>{formatMoney(onItsWay, summary.refundPending.currencyCode)}</dd>
+            </div>
+          ) : null;
+        })()}
+        {summary.cardMachineToRefund === undefined ? null : (
           <div>
-            <dt>{t("Refund on its way")}</dt>
-            <dd>{money(summary.refundPending)}</dd>
+            <dt>{t("To refund on the card machine")}</dt>
+            <dd>{money(summary.cardMachineToRefund)}</dd>
           </div>
-        ) : null}
+        )}
+        {summary.cashToGiveBack === undefined ? null : (
+          <div>
+            <dt>{t("Cash to give back")}</dt>
+            <dd>{money(summary.cashToGiveBack)}</dd>
+          </div>
+        )}
       </dl>
       {perPersonChargeRound(view) === null ? <PerPersonChargeNote view={view} /> : null}
       <p>

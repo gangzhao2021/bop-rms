@@ -10,7 +10,11 @@ import { routeStorefrontReads } from "./storefront-reads";
 // and what was paid left out the cash rounding. Here the table read is the real API (composition
 // and HTTP reply) on a local server, with the facts the read builds from Payment's and Ordering's
 // records at each moment; only the storefront and the other table reads are synthetic.
-type Stage = "taken" | "cancelled" | "given-back";
+// Batch 75 (v15 b74 live, B74G A order 12): before staff recorded the cash given back, the cash
+// round told the guest "The payment is being refunded to the card that paid." and the Table total
+// put the card machine's and the drawer's money under "Refund on its way"; the cash round's total
+// read $7.77 while the drawer took and gave back $7.75. Each round now says how it goes back.
+type Stage = "taken" | "cancelled" | "cash-back" | "given-back";
 interface GuestTableHttp {
   readonly url: string;
   close(): Promise<void>;
@@ -180,6 +184,8 @@ function words(zh: boolean) {
     nothing: zh ? "无" : "Nothing",
     refunded: zh ? "已退款" : "Refunded",
     onItsWay: zh ? "退款处理中" : "Refund on its way",
+    cardMachineToRefund: zh ? "待刷卡机退款" : "To refund on the card machine",
+    cashToGiveBack: zh ? "待退还现金" : "Cash to give back",
     cashNote: zh
       ? "现金按 5\u00a0分取整，刷卡和手机付款不取整。"
       : "Cash is rounded to the nearest 5\u00a0cents; card and phone payments are not rounded.",
@@ -228,8 +234,11 @@ for (const width of [390, 1024, 1440])
             [text.paidSoFar, "$22.02"],
             [text.waiting, text.nothing],
             [text.refunded, "$5.37"],
-            [text.onItsWay, "$16.65"],
+            // Batch 75: staff refund $8.90 on the card machine and give back $7.75 in cash.
+            [text.cardMachineToRefund, "$8.90"],
+            [text.cashToGiveBack, "$7.75"],
           ]);
+        await expect(summary).not.toContainText(text.onItsWay);
         await expectLayout(page, zh, width);
         await page.screenshot({ path: `test-results/b74-cancelled-${tag}.png`, fullPage: true });
 
@@ -253,4 +262,122 @@ for (const width of [390, 1024, 1440])
         await expectLayout(page, zh, width);
         await page.screenshot({ path: `test-results/b74-given-back-${tag}.png`, fullPage: true });
       });
+
+      test("batch 75: each cancelled round says how its money goes back, and the cash round adds up", async ({
+        page,
+      }) => {
+        test.setTimeout(60_000);
+        const card = cardWords(zh);
+        const round = (n: number) =>
+          page.getByRole("article", { name: new RegExp(zh ? `第 ${n} 轮` : `Round ${n} `, "u") });
+        stage = "taken";
+        await openTable(page, zh);
+        // The cash round: its total, the rounding and what the drawer took.
+        await expect
+          .poll(() => moneyLines(round(3)))
+          .toEqual([
+            [card.subtotal, "$6.88"],
+            [card.tax, "$0.89"],
+            [card.roundTotal, "$7.77"],
+            [card.rounding, "\u2212$0.02"],
+            [card.paidInCash, "$7.75"],
+          ]);
+        // A round on the phone or the card machine is never rounded.
+        await expect(round(1)).not.toContainText(card.rounding);
+        await expect(round(2)).not.toContainText(card.rounding);
+        await expectNoSideScroll(page);
+
+        stage = "cancelled";
+        await page.reload();
+        await expect(round(3)).toContainText(card.cashPending);
+        await expect(round(3)).toContainText(card.cashNote);
+        await expect(round(2)).toContainText(card.notRefundedYet);
+        await expect(round(2)).toContainText(card.machineNote);
+        await expect(round(1)).toContainText(card.refunded);
+        for (const n of [2, 3]) {
+          // What v15 told the guest who paid cash: a refund to "the card that paid", on its way.
+          await expect(round(n)).not.toContainText(card.onlineNote);
+          await expect(round(n)).not.toContainText(card.onItsWay);
+        }
+        await expect.poll(() => moneyLines(round(3))).toContainEqual([card.paidInCash, "$7.75"]);
+        await expectNoSideScroll(page);
+        await page.screenshot({ path: `test-results/b75-cancelled-${tag}.png`, fullPage: true });
+
+        // Staff gave the cash back; the card machine's refund is still to make.
+        stage = "cash-back";
+        await page.reload();
+        await expect(round(3)).toContainText(card.cashBack);
+        await expect(round(3)).toContainText(card.cashBackNote);
+        await expect(round(2)).toContainText(card.machineNote);
+        await expect
+          .poll(() => totalLines(page, zh))
+          .toEqual([
+            [text.subtotal, "$0.00"],
+            [text.tax, "$0.00"],
+            [text.ordered, "$0.00"],
+            [text.paidSoFar, "$22.02"],
+            [text.waiting, text.nothing],
+            [text.refunded, "$13.12"],
+            [text.cardMachineToRefund, "$8.90"],
+          ]);
+        await expectLayout(page, zh, width);
+        await page.screenshot({ path: `test-results/b75-cash-back-${tag}.png`, fullPage: true });
+
+        stage = "given-back";
+        await page.reload();
+        await expect(round(2)).toContainText(card.machineDone);
+        await expect(round(3)).toContainText(card.cashBack);
+        await expect(round(1)).toContainText(card.onlineDone);
+        await expectNoSideScroll(page);
+        await page.screenshot({ path: `test-results/b75-given-back-${tag}.png`, fullPage: true });
+      });
     });
+
+function cardWords(zh: boolean) {
+  return {
+    subtotal: zh ? "小计" : "Subtotal",
+    tax: zh ? "税" : "Tax",
+    roundTotal: zh ? "本轮合计" : "Round total",
+    rounding: zh ? "现金取整" : "Cash rounding",
+    paidInCash: zh ? "现金实付" : "Paid in cash",
+    refunded: zh ? "已退款" : "Refunded",
+    onItsWay: zh ? "退款处理中" : "Refund on its way",
+    cashPending: zh ? "现金尚未退还" : "Cash not given back yet",
+    cashNote: zh
+      ? "店员会在餐桌或柜台把现金退还给您。"
+      : "Staff give the cash back to you at your table or at the counter.",
+    cashBack: zh ? "现金已退还" : "Cash given back",
+    cashBackNote: zh ? "现金已退还。" : "The cash was given back.",
+    notRefundedYet: zh ? "尚未退款" : "Not refunded yet",
+    machineNote: zh
+      ? "店员会用店内刷卡机退回付款的银行卡。"
+      : "Staff refund this on the store's card machine, to the card that paid.",
+    machineDone: zh
+      ? "款项已通过店内刷卡机退回。"
+      : "The payment was refunded on the store's card machine.",
+    onlineNote: zh
+      ? "款项正在退回付款的银行卡。"
+      : "The payment is being refunded to the card that paid.",
+    onlineDone: zh ? "款项已退回。" : "The payment was refunded.",
+  };
+}
+
+/** A round card's money lines (subtotal, tax, total, cash) as label/amount pairs. */
+const moneyLines = (card: ReturnType<Page["getByRole"]>) =>
+  card
+    .locator("dl.order-status__money > div, p.order-status__total")
+    .evaluateAll((rows) =>
+      rows.map((row) => [
+        (row.firstElementChild?.textContent ?? "").trim(),
+        (row.lastElementChild?.textContent ?? "").trim(),
+      ]),
+    );
+
+async function expectNoSideScroll(page: Page) {
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(0);
+  await expectNoInternalText(page);
+}

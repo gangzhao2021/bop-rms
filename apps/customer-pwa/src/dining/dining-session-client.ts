@@ -116,6 +116,14 @@ export interface DiningRound {
    * for several rounds only partly given back marks no round). `yourPaidAfterRefunds`: only on the
    * phone whose own payment for this round was given back, what it came to after refunds.
    */
+  /**
+   * Batch 75 (v15 b74 live, B74G A): staff took this round at the table on the card machine or in
+   * cash; a cancelled one is refunded on the machine or given back in cash, never to a card
+   * online. Absent: paid on a phone (or not paid).
+   */
+  readonly paidWith?: "CardMachine" | "Cash";
+  /** Batch 75: a cash round's rounding to the nickel (never zero): what the drawer took. */
+  readonly cashRounding?: DiningMoney;
   readonly paymentRefund?: {
     readonly state: "Partly" | "Full";
     readonly yourPaidAfterRefunds?: DiningMoney;
@@ -188,6 +196,12 @@ export interface DiningSessionView {
     readonly paidAfterRefunds?: DiningMoney;
     readonly refunded: DiningMoney;
     readonly refundPending: DiningMoney;
+    /**
+     * Batch 75 (v15 b74 live, B74G A): of `refundPending`, the cash staff still give back and the
+     * card-machine refunds they still make (each absent while nothing); the rest is on its way.
+     */
+    readonly cashToGiveBack?: DiningMoney;
+    readonly cardMachineToRefund?: DiningMoney;
     /**
      * WP-2423 item 8 ⑦ 4b-3: the per-head tea on the bill (staff's; guests don't add it); item 8b:
      * the Store's own name for it, when sent.
@@ -463,7 +477,13 @@ export function parseDiningSessionView(value: unknown): DiningSessionView {
       value !== null && typeof value === "object" && Object.hasOwn(value, "paymentRefund");
     const partlyPaid =
       value !== null && typeof value === "object" && Object.hasOwn(value, "partlyPaid");
+    const paidWith =
+      value !== null && typeof value === "object" && Object.hasOwn(value, "paidWith");
+    const roundCashRounding =
+      value !== null && typeof value === "object" && Object.hasOwn(value, "cashRounding");
     const round = record(value, [
+      ...(paidWith ? ["paidWith"] : []),
+      ...(roundCashRounding ? ["cashRounding"] : []),
       ...(paymentRefund ? ["paymentRefund"] : []),
       ...(partlyPaid ? ["partlyPaid"] : []),
       ...(billed ? ["bill"] : []),
@@ -669,6 +689,23 @@ export function parseDiningSessionView(value: unknown): DiningSessionView {
         : round.partlyPaid === true && round.payment === "OnTableBill"
           ? { partlyPaid: true as const }
           : invalid()),
+      // Batch 75: how staff took it at the table; a cash round's rounding is never zero and
+      // moves it by less than a nickel, in its currency.
+      ...(paidWith ? { paidWith: oneOf(round.paidWith, ["CardMachine", "Cash"] as const) } : {}),
+      ...(() => {
+        if (!roundCashRounding) return {};
+        const rounding = money(round.cashRounding);
+        const minor = BigInt(rounding.amountMinor);
+        if (
+          round.paidWith !== "Cash" ||
+          rounding.currencyCode !== itemsTotal.currencyCode ||
+          minor === 0n ||
+          minor < -2n ||
+          minor > 2n
+        )
+          return invalid();
+        return { cashRounding: rounding };
+      })(),
     });
   });
   let summary: DiningSessionView["summary"] = null;
@@ -702,7 +739,11 @@ export function parseDiningSessionView(value: unknown): DiningSessionView {
     const withTaxRounding = has("taxRounding");
     const withBill = has("bill");
     const withPaidAfterRefunds = has("paidAfterRefunds");
+    const withCashToGiveBack = has("cashToGiveBack");
+    const withCardMachineToRefund = has("cardMachineToRefund");
     const raw = record(session.summary, [
+      ...(withCashToGiveBack ? ["cashToGiveBack"] : []),
+      ...(withCardMachineToRefund ? ["cardMachineToRefund"] : []),
       ...(withPaidAfterRefunds ? ["paidAfterRefunds"] : []),
       ...(withBill ? ["bill"] : []),
       ...(withPoints ? ["pointsUsed"] : []),
@@ -738,7 +779,20 @@ export function parseDiningSessionView(value: unknown): DiningSessionView {
       BigInt(paidAfterRefunds.amountMinor) > BigInt(money(raw.paid).amountMinor)
     )
       return invalid();
+    // Batch 75: the cash and card-machine refunds still to make are part of what is on its way.
+    const cashToGiveBack = withCashToGiveBack ? money(raw.cashToGiveBack) : null;
+    const cardMachineToRefund = withCardMachineToRefund ? money(raw.cardMachineToRefund) : null;
+    if (
+      [cashToGiveBack, cardMachineToRefund].some(
+        (amount) => amount !== null && BigInt(amount.amountMinor) <= 0n,
+      ) ||
+      BigInt(cashToGiveBack?.amountMinor ?? "0") + BigInt(cardMachineToRefund?.amountMinor ?? "0") >
+        BigInt(money(raw.refundPending).amountMinor)
+    )
+      return invalid();
     summary = Object.freeze({
+      ...(cashToGiveBack === null ? {} : { cashToGiveBack }),
+      ...(cardMachineToRefund === null ? {} : { cardMachineToRefund }),
       paid: money(raw.paid),
       ...(paidAfterRefunds === null ? {} : { paidAfterRefunds }),
       refunded: money(raw.refunded),
