@@ -71,6 +71,12 @@ stale-lock rule is in the runbook.
      compare with the installed set; record whether they are identical or what changed. New
      grants go in `docs/spec/pilot-acl-additions.json` with approval text citing the Owner's
      standing approval of 2026-10-14 and the WP item; read the grants back after applying.
+   - Apply migrations and grants **inside the window, before step 5**, in a script that stops on
+     the first error (`set -e`, `psql -v ON_ERROR_STOP=1`, one transaction ending `COMMIT;`), and
+     do not recreate until the grant read-back matches. Prepare and dry-run the delta file before
+     the window. On 2026-12-01 a delta missing `;` after `BEGIN` failed, the script went on to
+     restart, and the 8 new grants landed 9 s after the window: new workloads were refused and sat
+     in attention backoff for about 5 minutes (no order or money write lost).
 5. **Recreate:** `docker compose -f compose.pilot.yaml up -d pilot ops` (leaves `front` up, so
    guests see the "We're updating" page rather than a reset).
    If the change touches the `postgres` service in `compose.pilot.yaml`, compose recreates it too.
