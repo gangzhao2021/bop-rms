@@ -853,6 +853,7 @@ describe("migration catalog", () => {
       "2000_800_alter_order_tax_rounding_rule_carrier",
       "2000_950_create_staff_dining_round_table_turn",
       "2000_980_create_order_change_mark_index",
+      "2000_984_create_order_header_dining_session_index",
       "2000_996_alter_order_price_reduction_bill_tax_share",
       "2000_997_alter_dining_staff_call_closure_paid",
       "2000_998_alter_order_price_reduction_comp_quantity",

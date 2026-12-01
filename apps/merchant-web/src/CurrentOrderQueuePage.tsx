@@ -89,6 +89,7 @@ import { businessDateLabel, openedEarlierText, useStoreBusinessDay } from "./Sto
 import { WorkspacePage } from "./WorkspacePage.js";
 import {
   earlierDayUnfinished,
+  earlierDayStillOpen,
   stillOpenOnTheFloor,
   earlierDayWaiting,
   type OrdersBusinessDay,
@@ -4495,7 +4496,10 @@ export function ordersSummaryParts(
       toAccept(awaiting),
     );
   const listedDay = day !== null && day.businessDate === today ? day : null;
-  const earlierOrders = view.items.filter((order) => earlierDayUnfinished(order, listedDay));
+  // Batch 69: with a table still seated from an earlier day, listed under its own day.
+  const earlierOrders = view.items.filter(
+    (order) => earlierDayUnfinished(order, listedDay) || earlierDayStillOpen(order, today),
+  );
   const earlier = earlierOrders.length;
   // Batch 57 (v15 batch 56 live): "89 orders today · 1 to accept · 46 from earlier days" while the
   // one to accept was the earlier days' 11/4 table order. Each part says how many of its own

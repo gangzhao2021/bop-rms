@@ -790,6 +790,35 @@ function parsePickupHour(value: unknown): PickupHourNotice {
     turnedAway: raw.turnedAway as number,
   });
 }
+/**
+ * Batch 69 (inventory 2026-11-30): the server lists a table still seated from an earlier business
+ * day with the first page, however many newer orders the Store has. Unlike the earlier-day orders
+ * listed under today, it keeps its own day, so it is placed where that day's orders are (newest
+ * day first, after today's), and the list never shows the same day heading twice.
+ */
+export function placeEarlierDayOrders<
+  T extends { readonly businessDate: string | null; readonly listedBusinessDate: string | null },
+>(earlier: readonly T[], page: readonly T[]): T[] {
+  const ownDay = (order: T) =>
+    order.businessDate !== null && order.listedBusinessDate === order.businessDate;
+  const result = [...page];
+  const seated = earlier
+    .filter(ownDay)
+    .map((order, index) => ({ order, index }))
+    .sort((a, b) =>
+      (a.order.businessDate ?? "") > (b.order.businessDate ?? "")
+        ? -1
+        : (a.order.businessDate ?? "") < (b.order.businessDate ?? "")
+          ? 1
+          : a.index - b.index,
+    );
+  for (const { order } of seated) {
+    const day = order.businessDate ?? "";
+    const at = result.findIndex((other) => (other.listedBusinessDate ?? "") < day);
+    result.splice(at === -1 ? result.length : at, 0, order);
+  }
+  return [...earlier.filter((order) => !ownDay(order)), ...result];
+}
 export function parseCurrentOrderQueue(value: unknown, after: string | null = null) {
   // WP-2423 (2026-10-16 v15): earlier-day Orders listed with today's (older tables with a round
   // today, Orders still holding stock) come apart from the page (absent from an older server).
@@ -1584,9 +1613,10 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
       : paged > 50 || previous === null || next > previous)
   )
     return fail();
-  // Earlier-day Orders are listed first, with today's.
+  // Earlier-day Orders listed with today's come first; a table still seated from an earlier day
+  // goes where its own day's orders are (batch 69).
   return Object.freeze({
-    items: Object.freeze([...earlier, ...page]),
+    items: Object.freeze(placeEarlierDayOrders(earlier, page)),
     nextAfterOrderReference: next,
     /** DEC-PAID-ORDER-AUTO-ACCEPT: absent at a Store that does not use it. */
     ...(paidOrderWatch === null ? {} : { paidOrderWatch }),

@@ -93,6 +93,51 @@ export async function listStoreDiningSessionOrders(
 }
 
 /**
+ * Batch 69 (inventory 2026-11-30): the Orders of these dining sessions of the Store that belong to
+ * a business day before `beforeBusinessDate`, oldest day first. Orders lists a table still seated
+ * from an earlier day with today's, whatever the page size. Through the Store's dining-session
+ * index (2000_984). Caller authorizes and owns the transaction.
+ */
+export async function listStoreEarlierDiningSessionOrders(
+  transaction: ConsumerTransaction,
+  scope: { readonly brandReference: string; readonly storeReference: string },
+  input: {
+    readonly diningSessionReferences: readonly string[];
+    readonly beforeBusinessDate: string;
+    readonly limit: number;
+  },
+): Promise<readonly string[]> {
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/u.test(input.beforeBusinessDate) ||
+    input.diningSessionReferences.length > 100 ||
+    !Number.isSafeInteger(input.limit) ||
+    input.limit < 1 ||
+    input.limit > 100
+  )
+    throw new Error("DINING_SESSION_ORDER_LOOKUP_UNAVAILABLE");
+  if (input.diningSessionReferences.length === 0) return Object.freeze([]);
+  const sessions = input.diningSessionReferences.map((reference) =>
+    parseOrderingReference(reference),
+  );
+  const brand = parseOrderingReference(scope.brandReference);
+  const store = parseOrderingReference(scope.storeReference);
+  await transaction.query(
+    "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
+    [brand, store],
+  );
+  const rows = (
+    await transaction.query(
+      "SELECT order_id::text order_id FROM rms_ordering.order_header " +
+        "WHERE brand_id=$1 AND store_id=$2 AND dining_session_id=ANY($3::uuid[]) " +
+        "AND order_type='DineIn' AND business_date<$4::date " +
+        "ORDER BY business_date,order_id LIMIT $5",
+      [brand, store, sessions, input.beforeBusinessDate, input.limit],
+    )
+  ).rows as readonly Record<string, unknown>[];
+  return Object.freeze(rows.map((row) => parseOrderingReference(row.order_id)));
+}
+
+/**
  * WP-2423 DEC-DINING-GUEST-TABLE-START: when each session's guests last ordered or changed a cart,
  * and whether a live cart holds something now. One read for a page of tables. Caller authorizes and
  * owns the transaction.

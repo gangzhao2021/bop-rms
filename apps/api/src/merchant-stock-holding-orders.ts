@@ -3,7 +3,9 @@ import { appendAuditRecordInTransaction, validateAuditRecord } from "@bop/audit"
 import { readClosedRecord } from "@bop/identity";
 import { listStoreUncollectedPickupOrders } from "@rms/fulfillment";
 import { listStoreSubmissionsHoldingStock } from "@rms/inventory";
+import { listStoreDiningSessionsSeatedBefore } from "@rms/dining";
 import {
+  listStoreEarlierDiningSessionOrders,
   listStoreEarlierOpenPickupOrders,
   listStoreEarlierOrdersWithPaidRoundsAwaitingAcceptance,
   listStoreOrdersOfSubmissions,
@@ -156,6 +158,39 @@ export async function readEarlierOrdersAwaitingPaidAcceptance(
     transaction,
     { brandReference: scope.brandReference, storeReference: scope.storeReference },
     { beforeBusinessDate: today.businessDate, limit },
+  );
+}
+
+/**
+ * Batch 69 (inventory 2026-11-30): the Orders of earlier business days whose table is still seated
+ * (its dining session neither closed nor cancelled), oldest day first. Orders listed only the
+ * newest 50 plus earlier-day Orders that sent a round today, still held stock, were open pickups or
+ * had a paid round waiting; a table seated last night with nothing new today fell off the first
+ * page at a busy Store, and staff could miss serving it or taking its payment. Dining names the
+ * tables still seated since before today began; Ordering names their Orders of earlier days. Read
+ * only; the caller authorizes and owns the transaction.
+ */
+export async function readEarlierOrdersAtSeatedTables(
+  transaction: ConsumerTransaction,
+  scope: StoreScope,
+  today: Readonly<{ businessDate: string; startsAt: string }>,
+  limit: number,
+): Promise<readonly string[]> {
+  const bounded = Math.min(Math.max(1, limit), 100);
+  const sessions = await listStoreDiningSessionsSeatedBefore(
+    transaction as never,
+    {
+      tenantReference: scope.tenantReference,
+      brandReference: scope.brandReference,
+      storeReference: scope.storeReference,
+    },
+    { startedBefore: parseOrderingInstant(today.startsAt), limit: 100 },
+  );
+  if (sessions.length === 0) return Object.freeze([]);
+  return listStoreEarlierDiningSessionOrders(
+    transaction,
+    { brandReference: scope.brandReference, storeReference: scope.storeReference },
+    { diningSessionReferences: sessions, beforeBusinessDate: today.businessDate, limit: bounded },
   );
 }
 

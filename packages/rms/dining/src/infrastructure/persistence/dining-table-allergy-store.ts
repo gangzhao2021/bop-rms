@@ -191,6 +191,39 @@ export async function listSeatedDiningSessions(
   });
 }
 
+/**
+ * Batch 69 (inventory 2026-11-30): the Store's tables still seated (dining session Active or
+ * Closing) whose session started before `startedBefore` — the start of the Store's current business
+ * day — oldest first, at most `limit`. A table seated last night and still there has its Order on
+ * an earlier business day; Orders lists it with today's until the table closes, however many newer
+ * Orders the Store has. Read through the open-table index (one open session per table). Caller
+ * authorizes and owns the transaction.
+ */
+export async function listStoreDiningSessionsSeatedBefore(
+  tx: AllergyTransaction,
+  scope: {
+    readonly tenantReference: string;
+    readonly brandReference: string;
+    readonly storeReference: string;
+  },
+  input: { readonly startedBefore: string; readonly limit: number },
+): Promise<readonly string[]> {
+  if (!instant.test(input.startedBefore) || !Number.isFinite(Date.parse(input.startedBefore)))
+    return invalid();
+  if (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100) return invalid();
+  const tenant = ref(scope.tenantReference);
+  return inStore(tx, scope, async (brand, store) => {
+    const { rows } = await tx.query<{ session: string }>(
+      `SELECT at_table.session_id::text session FROM rms_dining.dining_session at_table
+       WHERE at_table.tenant_id=$1 AND at_table.brand_id=$2 AND at_table.store_id=$3
+       AND at_table.phase IN ('Active','Closing') AND at_table.started_at<$4::timestamptz
+       ORDER BY at_table.started_at,at_table.session_id LIMIT $5`,
+      [tenant, brand, store, input.startedBefore, input.limit],
+    );
+    return Object.freeze(rows.map((row) => ref(row.session)));
+  });
+}
+
 export async function listOpenDiningTableAllergies(
   tx: AllergyTransaction,
   scope: { readonly brandReference: string; readonly storeReference: string },

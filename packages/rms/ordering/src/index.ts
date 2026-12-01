@@ -386,6 +386,7 @@ export {
   listDiningSessionRoundSenders,
   listStoreDiningSessionOrders,
   listStoreDiningSessionOrderActivity,
+  listStoreEarlierDiningSessionOrders,
   type DiningSessionRoundSender,
 } from "./infrastructure/persistence/dining-session-order-lookup.js";
 

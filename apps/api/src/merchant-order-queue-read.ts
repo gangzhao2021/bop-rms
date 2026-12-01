@@ -14,6 +14,7 @@ import {
 import { withOptionalRead } from "./merchant-round-business-date.js";
 import {
   readEarlierOpenPickupOrders,
+  readEarlierOrdersAtSeatedTables,
   readEarlierOrdersAwaitingPaidAcceptance,
   readEarlierOrdersHoldingStock,
   type EarlierOrderHoldingStock,
@@ -168,15 +169,31 @@ export function createMerchantOrderQueueRead(options: {
         ...openEarlierPickups,
       ]);
       const listing = input.onlyOrderReference === undefined;
+      // Batch 69 (inventory 2026-11-30): a table seated on an earlier business day and still seated
+      // is listed on the first page too, whatever the page size: with more than 50 newer Orders it
+      // fell off the first page, and staff could miss serving it or taking its payment. It keeps
+      // its own day (Orders lists it under that day's heading until the table closes, batch 67).
+      // An unreadable answer never blanks the Orders page.
+      const seatedEarlier =
+        today === null || !listing
+          ? []
+          : await withOptionalRead(
+              transaction,
+              () => readEarlierOrdersAtSeatedTables(transaction, scope, today, input.limit),
+              [] as readonly string[],
+            );
       // WP-2423 (2026-10-16 v15): the earlier-day Orders listed with today's (first page only) are
       // a separate part of the answer. The page itself leaves exactly those Orders out, so it still
       // holds `limit` Orders whenever another page follows and the next page starts after its last
       // Order. Earlier-day Orders beyond this count stay on the page of the day they were opened.
+      // A seated table comes after a paid round still waiting and before held stock and open
+      // pickups: its guests are in the room.
       const earlierList = listing
         ? [
             ...new Set([
               ...carried.map((order) => order.orderReference),
               ...earlierPaidWaiting,
+              ...seatedEarlier,
               ...heldByOrder.keys(),
               ...openEarlierPickups,
             ]),
@@ -507,11 +524,13 @@ export function createMerchantOrderQueueRead(options: {
             businessDate: item.businessDate,
             /**
              * WP-2423 D4: the business day the Order is listed under — today when a round was
-             * submitted today on an Order opened on an earlier day, otherwise its own day.
+             * submitted today on an Order opened on an earlier day, otherwise its own day. Batch 69:
+             * a table still seated from an earlier day, and nothing else, keeps its own day.
              */
             listedBusinessDate:
               today !== null &&
-              (listing ? earlier.has(item.orderReference) : carriedOrders.has(item.orderReference))
+              carriedOrders.has(item.orderReference) &&
+              (!listing || earlier.has(item.orderReference))
                 ? today.businessDate
                 : item.businessDate,
             /**

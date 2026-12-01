@@ -52,3 +52,20 @@ export function stillOpenOnTheFloor(order: CurrentOrderQueue["items"][number]): 
     return false;
   return bill.paid === null ? BigInt(bill.totalMinor) > 0n : bill.checkingOut === true;
 }
+/**
+ * Batch 69 (inventory 2026-11-30): a table order of an earlier business day still open on the
+ * floor and listed under its own day (not with today's): the Orders header counts it among the
+ * orders "from earlier days", as Today shows it, so staff see it is there to serve or charge.
+ */
+export function earlierDayStillOpen(
+  order: CurrentOrderQueue["items"][number],
+  today: string | null,
+): boolean {
+  return (
+    today !== null &&
+    order.businessDate !== null &&
+    order.businessDate < today &&
+    order.listedBusinessDate !== today &&
+    stillOpenOnTheFloor(order)
+  );
+}

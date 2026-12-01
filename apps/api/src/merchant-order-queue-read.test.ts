@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   holding: vi.fn(),
   earlierOpen: vi.fn(),
   earlierPaidWaiting: vi.fn(),
+  seated: vi.fn(),
   state: vi.fn(),
   cancelledState: vi.fn(),
   fence: vi.fn(),
@@ -27,6 +28,7 @@ vi.mock("./merchant-stock-holding-orders.js", () => ({
   readEarlierOrdersHoldingStock: mocks.holding,
   readEarlierOpenPickupOrders: mocks.earlierOpen,
   readEarlierOrdersAwaitingPaidAcceptance: mocks.earlierPaidWaiting,
+  readEarlierOrdersAtSeatedTables: mocks.seated,
 }));
 vi.mock("@rms/ordering", () => ({
   parseOrderingInstant: (value: string) => value,
@@ -76,6 +78,8 @@ beforeEach(() => {
   mocks.earlierOpen.mockResolvedValue([]);
   mocks.earlierPaidWaiting.mockReset();
   mocks.earlierPaidWaiting.mockResolvedValue([]);
+  mocks.seated.mockReset();
+  mocks.seated.mockResolvedValue([]);
   mocks.state.mockReset();
   mocks.state.mockResolvedValue(null);
   mocks.cancelledState.mockReset();
@@ -374,6 +378,83 @@ it("v15 batch 7: an earlier day's Order with a paid round never accepted is list
   mocks.earlierPaidWaiting.mockRejectedValue(new Error("unavailable"));
   const without = await run({ sessionCookie: "synthetic", afterOrderReference: null, limit: 50 });
   expect(without.items.map((item) => item.orderReference)).toEqual([id(111)]);
+});
+
+it("batch 69: a table still seated from an earlier day is on the first page behind 50 newer orders, under its own day", async () => {
+  mocks.cancelled.mockResolvedValue({ phase: "Cancelled", orderVersion: 2 });
+  mocks.carried.mockResolvedValue([]);
+  // The 11/29 table 120 is still seated and sent nothing today; the Store has 60 newer orders.
+  mocks.seated.mockResolvedValue([id(120)]);
+  const newer = Array.from({ length: 60 }, (_, n) => indexItem(300 - n, "2026-11-30"));
+  mocks.list.mockImplementation(
+    async (input: {
+      onlyOrderReference?: string;
+      excludeOrderReferences?: string[];
+      afterOrderReference: string | null;
+    }) => {
+      if (input.onlyOrderReference !== undefined)
+        return {
+          items: [indexItem(120, "2026-11-29")].filter(
+            (item) => item.orderReference === input.onlyOrderReference,
+          ),
+          nextAfterOrderReference: null,
+        };
+      const rest = [...newer, indexItem(120, "2026-11-29")].filter(
+        (item) =>
+          !(input.excludeOrderReferences ?? []).includes(item.orderReference) &&
+          (input.afterOrderReference === null || item.orderReference < input.afterOrderReference),
+      );
+      const page = rest.slice(0, 50);
+      return {
+        items: page,
+        nextAfterOrderReference: rest.length > 50 ? (page.at(-1)?.orderReference ?? null) : null,
+      };
+    },
+  );
+  const run = createMerchantOrderQueueRead({
+    transactions: {
+      run: async (work) => work({ query: async () => ({ rows: [], rowCount: 0 }) }),
+    },
+    authorize: async () => scope,
+    quoteVersion: 1,
+    now: () => "2026-11-30T23:00:00.000Z",
+    today: async () => ({ businessDate: "2026-11-30", startsAt: "2026-11-30T09:00:00.000Z" }),
+  });
+  const first = await run({ sessionCookie: "synthetic", afterOrderReference: null, limit: 50 });
+  expect(mocks.seated).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ tenantReference: id(1), storeReference: id(3) }),
+    expect.objectContaining({ businessDate: "2026-11-30", startsAt: "2026-11-30T09:00:00.000Z" }),
+    50,
+  );
+  const table = first.items.find((item) => item.orderReference === id(120));
+  // Listed apart from the page, keeping its own day (not moved under today).
+  expect(table).toMatchObject({
+    earlierDay: true,
+    businessDate: "2026-11-29",
+    listedBusinessDate: "2026-11-29",
+  });
+  // The page still holds exactly 50 newer orders and the next page follows them.
+  expect(first.items.filter((item) => !item.earlierDay)).toHaveLength(50);
+  expect(first.nextAfterOrderReference).toBe(id(251));
+  // A later page does not list it again.
+  const later = await run({
+    sessionCookie: "synthetic",
+    afterOrderReference: first.nextAfterOrderReference,
+    limit: 50,
+  });
+  expect(later.items.some((item) => item.orderReference === id(120))).toBe(false);
+  // An unreadable answer never blanks the Orders page.
+  mocks.seated.mockRejectedValue(new Error("unavailable"));
+  const without = await run({ sessionCookie: "synthetic", afterOrderReference: null, limit: 50 });
+  expect(without.items).toHaveLength(50);
+  // A seated table that also has a paid round waiting is listed under today, as before.
+  mocks.seated.mockResolvedValue([id(120)]);
+  mocks.earlierPaidWaiting.mockResolvedValue([id(120)]);
+  const both = await run({ sessionCookie: "synthetic", afterOrderReference: null, limit: 50 });
+  expect(both.items.find((item) => item.orderReference === id(120))?.listedBusinessDate).toBe(
+    "2026-11-30",
+  );
 });
 
 it("v15 batch-5: a table whose every round was cancelled unpaid still lists its rounds, each Cancelled", async () => {
