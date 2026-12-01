@@ -240,6 +240,26 @@ export function fixture(observedAt = at) {
       });
     },
     service: () => createCustomerDiningCheckoutComposition(options),
+    /** The payment clock's own owner ports: the seal is the commitment's second version. */
+    clock: {
+      repository: {
+        load: options.dining.repository.load,
+        append: async ({ record }: { record: DiningCheckoutCommitment }) => {
+          if (stored === null || stored.paymentRequestedAt !== null)
+            throw new Error("synthetic clock contention");
+          stored = record;
+          writes++;
+          return { status: "Created" as const, record, version: 2 };
+        },
+      },
+      audit: {
+        create: async (request: { record: DiningCheckoutCommitment; observedAt: string }) => ({
+          ...(await options.dining.audit.create(request as never)),
+          actionCode: "DINING_CHECKOUT_SEAL",
+        }),
+      },
+    },
+    stored: () => stored,
   };
 }
 

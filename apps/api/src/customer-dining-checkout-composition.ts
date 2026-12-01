@@ -25,6 +25,7 @@ import {
   type CustomerDiningBindingCompositionOptions,
 } from "./customer-dining-binding-composition.js";
 import { rethrowCheckoutHeld } from "./customer-checkout-hold.js";
+import { isTableMoved } from "./customer-dining-table-moved.js";
 
 export interface CustomerDiningCheckoutCompositionOptions {
   readonly scope: CustomerDiningBindingCompositionOptions["scope"];
@@ -220,7 +221,9 @@ export function createCustomerDiningCheckoutComposition(
         ? owner.prepareForOrdering(command)
         : owner.prepare(command));
     } catch (error) {
-      if (error instanceof DiningCheckoutServiceError) throw error;
+      // WP-2423 item 17: Dining's "table moved" (the Clock seal of a first round placed before a
+      // move included) passes on as itself, also from a second copy of the owner module.
+      if (error instanceof DiningCheckoutServiceError || isTableMoved(error)) throw error;
       // Another participant's checkout holds this Cart version: refuse distinctly, not "unavailable".
       if (isDiningCheckoutHeld(error)) rethrowCheckoutHeld(error);
       return unavailable();

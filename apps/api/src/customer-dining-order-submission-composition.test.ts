@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { createCustomerDiningOrderSubmissionComposition } from "./customer-dining-order-submission-composition.js";
 import { orderSubmissionFixture } from "../test-support/dining-order-submission-fixture.js";
 
 /**
@@ -39,4 +40,38 @@ it("WP-2423 table-move-send: with no move, an unavailable dependency keeps its o
     code: "ORDER_CREATE_TABLE_MOVED",
   });
   expect(f.orderWrites()).toBe(0);
+});
+
+/**
+ * WP-2423 item 17 (first-round-table-move): staff moved the party after Ordering placed the
+ * guest's first round and before Dining sealed its payment clock. Dining refuses the seal as table
+ * moved; the payment start answered a generic "unavailable" (503, retried until the round lapsed)
+ * and now answers table moved (409 payment_table_moved). No clock is sealed, so the round can't be
+ * paid from the old table; nothing was charged.
+ */
+function clockService(f: ReturnType<typeof orderSubmissionFixture>) {
+  return createCustomerDiningOrderSubmissionComposition({ ...f.options, clock: f.clock });
+}
+it("WP-2423 item 17: with no move, the first round's payment clock is sealed", async () => {
+  const f = orderSubmissionFixture();
+  const sealed = await clockService(f).preparePaymentClock(f.orderInput);
+  expect(sealed.clock.state).toBe("PaymentPending");
+  expect(f.orderWrites()).toBe(1);
+});
+it("WP-2423 item 17: a first round placed before staff moved its party answers table moved at payment start", async () => {
+  const f = orderSubmissionFixture();
+  // Ordering places the round (the guest's first payment step) ...
+  await f.orderService().create(f.orderInput);
+  expect(f.orderWrites()).toBe(1);
+  // ... staff move the party, then the phone asks to start paying.
+  f.moveParty();
+  for (let attempt = 0; attempt < 2; attempt++)
+    await expect(clockService(f).preparePaymentClock(f.orderInput)).rejects.toMatchObject({
+      name: "OrderCreationError",
+      code: "ORDER_CREATE_TABLE_MOVED",
+    });
+  // No payment clock: the round stays unsealed history and no second Order is written.
+  expect(f.stored()?.state).toBe("Prepared");
+  expect(f.stored()?.paymentRequestedAt).toBeNull();
+  expect(f.orderWrites()).toBe(1);
 });

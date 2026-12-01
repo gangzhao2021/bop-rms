@@ -5,7 +5,7 @@ import {
   readClosedRecord,
 } from "@bop/identity";
 import { parseDiningCheckoutCommitment, type DiningCheckoutClockOptions } from "@rms/dining";
-import { createTableMovedLatch } from "./customer-dining-table-moved.js";
+import { createTableMovedLatch, isTableMoved } from "./customer-dining-table-moved.js";
 import {
   createCheckoutValidationService,
   createConfiguredCheckoutValidationService,
@@ -323,6 +323,11 @@ function createVersionedCustomerDiningOrderSubmissionComposition<V extends 1 | 2
       } catch (error) {
         if (error instanceof OrderCreationError || error instanceof CheckoutValidationError)
           throw error;
+        // WP-2423 item 17 (first-round-table-move): staff moved the party after this first round
+        // was placed and before its payment clock was sealed. Dining refuses the seal (nothing
+        // sealed, nothing charged): the phone is told the table moved, as for a round not yet
+        // placed, instead of an unavailable payment retried until the round lapses.
+        if (isTableMoved(error)) throw new OrderCreationError("ORDER_CREATE_TABLE_MOVED");
         return unavailable();
       }
     },
