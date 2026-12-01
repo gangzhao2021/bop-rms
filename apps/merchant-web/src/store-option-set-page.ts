@@ -64,10 +64,13 @@ export function optionSetSaveEffectText(effect: OptionSetSaveEffect): string[] {
     lines.push(offDefaultText(off.optionName, off.productNames));
   return lines;
 }
-/** A choice guests start with on some dishes is turned off (before and after Save). */
+/**
+ * A choice guests start with on some dishes is turned off (before and after Save). WP-2423 item 16:
+ * the menu still lists, and the choice comes back with no listing.
+ */
 export function offDefaultText(option: string, dishes: readonly string[]): string {
   return t(
-    "Guests start with {option} on {dishes}. While {option} isn't offered, guests choose another choice themselves, and the menu can't be listed. To list other changes meanwhile, make another option the Default. Tick Offered again when it's back.",
+    "Guests start with {option} on {dishes}. While {option} isn't offered, guests see it greyed out and choose another choice themselves. You can still list the menu. Tick Offered again when it's back: guests start with it again, with nothing to list.",
     { option, dishes: dishes.join(listSeparator()) },
   );
 }
