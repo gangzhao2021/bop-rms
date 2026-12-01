@@ -186,13 +186,13 @@ jobs:
         run: pnpm isolated-database:acceptance
 
   merchant-browser:
-    name: merchant browser ${{ matrix.shard }}/3
+    name: merchant browser ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Check out repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
@@ -206,7 +206,7 @@ jobs:
       - name: Merchant browser acceptance shard
         run: |
           pnpm --filter @bop-rms/merchant-web exec playwright install --with-deps chromium
-          pnpm --filter @bop-rms/merchant-web exec playwright test --shard=${{ matrix.shard }}/3
+          pnpm --filter @bop-rms/merchant-web exec playwright test --shard=${{ matrix.shard }}/4
 
   verify:
     name: verify
