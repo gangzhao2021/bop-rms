@@ -22,6 +22,7 @@ vi.mock("./customer-checkout-session-read.js", () => ({
 async function fixture(
   returned?: (orderBatchReference: string) => Promise<boolean>,
   cancelledBy?: (paymentOperationReference: string) => Promise<"Staff" | "Guest" | "System" | null>,
+  paidAtTable?: (orderReference: string, orderBatchReference: string) => Promise<boolean>,
 ) {
   const original = await createPaymentIntentCreationService(
     harness({ prepared: preparation({ committedAt: at }) }).ports,
@@ -83,6 +84,7 @@ async function fixture(
     terminal,
     ...(returned === undefined ? {} : { returned }),
     ...(cancelledBy === undefined ? {} : { cancelledBy }),
+    ...(paidAtTable === undefined ? {} : { paidAtTable }),
   });
   const p = original.record.intent.preparation;
   const fact = {
@@ -357,4 +359,66 @@ it("a round cancelled before Payment recorded an outcome, or before any payment,
     });
     expect(asked).toEqual([refs.operation, refs.operation]);
   }
+});
+
+// Batch 72 (v15 b70 live): the guest left the payment page open, the phone payment ended (stopped
+// with the card provider, or declined) or never finished, and staff took the round at the table.
+// The page kept saying "Payment not finished ... wasn't sent to the kitchen" (or "declined, amount
+// to pay") after a reload while the round was paid and cooking.
+it("a round staff took at the table is said as paid at the table, whatever the phone did", async () => {
+  const asked: string[][] = [];
+  const failedWith = (reason: "Cancelled" | "Declined", f: Awaited<ReturnType<typeof fixture>>) => {
+    const failed = {
+      ...f.success,
+      outcome: "Failed" as const,
+      amount: null,
+      failureReason: reason,
+      retryDisposition: "Never" as const,
+    };
+    return {
+      ...failed,
+      event: createPaymentTerminalEnvelope({
+        eventReference: id(89),
+        correlationReference: refs.operation,
+        fact: failed as never,
+      }),
+    };
+  };
+  for (const [phone, answer, status, failure] of [
+    ["Cancelled", async () => true, "Failed", "PaidAtTable"],
+    ["Declined", async () => true, "Failed", "PaidAtTable"],
+    // No outcome on the phone (the card provider never created it): paid at the table, never
+    // "still being confirmed".
+    [null, async () => true, "Failed", "PaidAtTable"],
+    ["Cancelled", async () => false, "Failed", "NotCompleted"],
+    ["Declined", async () => false, "Failed", "Declined"],
+    [null, async () => false, "Pending", null],
+    // Payment can't be read: said as before, never an outage.
+    [
+      "Declined",
+      async () => {
+        throw new Error("synthetic outage");
+      },
+      "Failed",
+      "Declined",
+    ],
+  ] as const) {
+    const f = await fixture(undefined, undefined, async (order, batch) => {
+      asked.push([order, batch]);
+      return answer();
+    });
+    if (phone !== null) f.terminal.read.mockResolvedValue(failedWith(phone, f));
+    expect(await f.service.read(f.input)).toMatchObject({ status, failure });
+  }
+  // A payment that went through on the phone is never asked about.
+  const paid = await fixture(undefined, undefined, async () => {
+    throw new Error("not asked");
+  });
+  paid.terminal.read.mockResolvedValue(paid.success);
+  expect(await paid.service.read(paid.input)).toMatchObject({ status: "Succeeded", failure: null });
+  expect(asked).toHaveLength(7);
+  const p = (await fixture()).original.record.intent.preparation;
+  expect(new Set(asked.map((pair) => pair.join("/")))).toEqual(
+    new Set([String(p.orderReference) + "/" + String(p.orderBatchReference)]),
+  );
 });

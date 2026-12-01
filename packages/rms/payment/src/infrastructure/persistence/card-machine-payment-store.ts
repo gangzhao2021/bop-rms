@@ -228,6 +228,37 @@ export async function readStorePaymentTakenBefore(
 }
 
 /**
+ * WP-2423 batch 72 (DEC-UNPAID-ROUND-STAFF-PAYMENT): whether staff recorded this round's payment
+ * at the Store (on the card machine or in cash, `card_machine_payment`). The guest's own payment
+ * result reads it, so a phone payment that ended or never finished is told as "staff took payment
+ * at your table" once staff recorded it, never as "not paid". The caller has already proven the
+ * guest's checkout owns this order and round; read in the caller's transaction, under the Store.
+ */
+export async function readOrderBatchPaidAtStore(
+  tx: { query(sql: string, values: readonly unknown[]): Promise<unknown> },
+  scope: { readonly brandReference: string; readonly storeReference: string },
+  orderReference: string,
+  orderBatchReference: string,
+): Promise<boolean> {
+  const brandReference = parsePaymentReference(scope.brandReference);
+  const storeReference = parsePaymentReference(scope.storeReference);
+  const order = parsePaymentReference(orderReference);
+  const batch = parsePaymentReference(orderBatchReference);
+  await tx.query("SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)", [
+    brandReference,
+    storeReference,
+  ]);
+  const found = rows(
+    await tx.query(
+      "SELECT EXISTS (SELECT 1 FROM rms_payment.card_machine_payment WHERE brand_id=$1 AND store_id=$2 AND order_id=$3 AND order_batch_id=$4) AS found",
+      [brandReference, storeReference, order, batch],
+    ),
+  );
+  if (found.length !== 1 || typeof found[0]?.found !== "boolean") return fail();
+  return found[0].found;
+}
+
+/**
  * WP-2423 Q7: Payment-owned card-machine payments and refunds. The caller holds the transaction,
  * authorizes the staff member and the Store, and supplies server-resolved facts only.
  */

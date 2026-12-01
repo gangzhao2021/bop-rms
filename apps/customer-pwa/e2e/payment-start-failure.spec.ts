@@ -1078,6 +1078,198 @@ test("@production a round the restaurant cancels while its card is offered says 
   await expect(page.getByText("这件", { exact: false })).toHaveCount(0);
 });
 
+/** Batch 72: a reload restores this checkout from the guest's session (as on a phone). */
+const reloadable = (page: Page) =>
+  page.route("**/api/v1/customer/session/csrf", (route) =>
+    route.fulfill({
+      headers: { "cache-control": "no-store" },
+      json: { schemaVersion: 1, csrfToken: "d".repeat(43), checkoutSessionReference: session },
+    }),
+  );
+
+// Batch 72 (v15 b70 live, DEC-UNPAID-ROUND-STAFF-PAYMENT): the guest left the payment page open,
+// and staff took the round on the card machine at the table. The tab moved to "Payment not
+// finished ... wasn't sent to the kitchen. Ask staff" and kept saying it after a reload while the
+// round was paid and cooking. It now says staff took payment at the table and the round is going
+// to the kitchen, with nothing to pay and no card to try, in English and Chinese.
+test("@production a round staff take at the table while its card is offered says paid at the table", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await checkout(page, { channel: "DineIn", intents: created });
+  await reloadable(page);
+  let paidAtTable = false;
+  await page.route(`**/api/v1/checkout-sessions/${session}/payment-result`, (route) =>
+    route.fulfill({
+      headers: { "cache-control": "no-store" },
+      json: {
+        schemaVersion: 1,
+        payment: {
+          checkoutSessionReference: session,
+          paymentIntentReference: id(11),
+          orderReference: id(12),
+          status: paidAtTable ? "Failed" : "Pending",
+          total: { amountMinor: "2260", currency: "CAD" },
+          payBy: new Date(Date.now() + 600_000).toISOString(),
+          failure: paidAtTable ? "PaidAtTable" : null,
+        },
+      },
+    }),
+  );
+  await goToPayment(page);
+  const main = page.getByRole("main");
+  await expect(main.getByText("Synthetic secure card component")).toBeVisible();
+  // Staff press "Paid on card machine" on Orders; the guest touches nothing.
+  paidAtTable = true;
+  await expect(page).toHaveURL(/\/checkout\/result$/u, { timeout: 20_000 });
+  const said = async (zh: boolean) => {
+    await expect(
+      page.getByRole("heading", { name: zh ? "已在桌边付款" : "Paid at your table", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        zh
+          ? "店员已在桌边收了这一轮的款，正在送去厨房。"
+          : "Staff took payment for this round at your table. It’s going to the kitchen.",
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        zh
+          ? "这一轮已由店员在桌边收款，这里不用再付。您的手机没有扣款。"
+          : "This round was paid with staff at your table, so there’s nothing to pay here. Your phone wasn’t charged.",
+      ),
+    ).toBeVisible();
+    for (const wrong of zh
+      ? ["付款未完成", "没有送到厨房", "被拒", "应付"]
+      : ["not finished", "wasn’t sent to the kitchen", "declined", "Amount to pay"])
+      await expect(page.getByText(wrong, { exact: false })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /another card|Try again|换一张卡/u }),
+    ).toHaveCount(0);
+  };
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await said(false);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    await page.screenshot({ path: `test-results/payment-paid-at-table-en-${width}.png` });
+  }
+  // A reload reads it again from the server: still paid at the table.
+  await page.reload();
+  await said(false);
+  await expectNoInternalText(page);
+  await page.getByRole("button", { name: "切换到中文" }).click();
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await said(true);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    await page.screenshot({ path: `test-results/payment-paid-at-table-zh-Hans-${width}.png` });
+  }
+});
+
+// Batch 72 (v15 b70 live minor): the guest's card was declined and staff then took the round in
+// cash. The result page kept "Payment declined ... Amount to pay $7.77 / Try another card".
+test("@production a declined round staff then took in cash no longer asks the guest to pay", async ({
+  page,
+}) => {
+  await checkout(page, { channel: "DineIn", intents: created });
+  await reloadable(page);
+  let tookCash = false;
+  await page.route(`**/api/v1/checkout-sessions/${session}/payment-result`, (route) =>
+    route.fulfill({
+      headers: { "cache-control": "no-store" },
+      json: {
+        schemaVersion: 1,
+        payment: {
+          checkoutSessionReference: session,
+          paymentIntentReference: id(11),
+          orderReference: id(12),
+          status: "Failed",
+          total: { amountMinor: "777", currency: "CAD" },
+          payBy: new Date(Date.now() + 600_000).toISOString(),
+          failure: tookCash ? "PaidAtTable" : "Declined",
+        },
+      },
+    }),
+  );
+  await goToPayment(page);
+  await page.goto("/checkout/result");
+  await expect(page.getByRole("heading", { name: "Payment declined", exact: true })).toBeVisible();
+  tookCash = true;
+  await page.reload();
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await expect(
+      page.getByRole("heading", { name: "Paid at your table", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("Amount to pay", { exact: false })).toHaveCount(0);
+    await expect(page.getByText("declined", { exact: false })).toHaveCount(0);
+    await expect(page.getByText("at the counter", { exact: false })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /another card/u })).toHaveCount(0);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    await page.screenshot({ path: `test-results/payment-declined-then-cash-${width}.png` });
+  }
+  await expectNoInternalText(page);
+});
+
+// Batch 72: staff stopped the guest's phone payment to take the round at the table (an explicit
+// "Stop the phone payment" on Orders) and haven't recorded it yet. The guest's page never says the
+// payment "wasn't finished in time" or that the round wasn't sent: it was stopped, nothing was
+// charged, and staff take payment at the table.
+test("@production a phone payment staff stopped to take it at the table says so, not timed out", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await checkout(page, { channel: "DineIn", intents: created });
+  let stopped = false;
+  await page.route(`**/api/v1/checkout-sessions/${session}/payment-result`, (route) =>
+    route.fulfill({
+      headers: { "cache-control": "no-store" },
+      json: {
+        schemaVersion: 1,
+        payment: {
+          checkoutSessionReference: session,
+          paymentIntentReference: id(11),
+          orderReference: id(12),
+          status: stopped ? "Failed" : "Pending",
+          total: { amountMinor: "2260", currency: "CAD" },
+          payBy: new Date(Date.now() + 600_000).toISOString(),
+          failure: stopped ? "NotCompleted" : null,
+        },
+      },
+    }),
+  );
+  await goToPayment(page);
+  stopped = true;
+  await expect(page).toHaveURL(/\/checkout\/result$/u, { timeout: 20_000 });
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await expect(
+      page.getByText("This phone payment was stopped before it was paid. Nothing was charged."),
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        "This round hasn’t gone to the kitchen yet. Ask staff to take payment at your table.",
+      ),
+    ).toBeVisible();
+    await expect(page.getByText("wasn’t finished in time", { exact: false })).toHaveCount(0);
+    await expect(page.getByText("wasn’t sent to the kitchen", { exact: false })).toHaveCount(0);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+  }
+  await page.getByRole("button", { name: "切换到中文" }).click();
+  await expect(page.getByText("这笔手机付款在付款前已停止，没有扣款。")).toBeVisible();
+  await expect(page.getByText("这一轮还没有送到厨房。请让店员在桌边收款。")).toBeVisible();
+  await expectNoInternalText(page);
+});
+
 /**
  * WP-2423 item 17 (first-round-table-move): the guest's round was placed at the old table (its
  * dishes left the cart) and staff moved the party before its payment started. That round can never

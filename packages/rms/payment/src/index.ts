@@ -306,6 +306,7 @@ export * from "./application/card-machine-payment.js";
 export {
   createPostgresCardMachinePaymentStore,
   listPaperSlipDifferences,
+  readOrderBatchPaidAtStore,
   readStorePaymentTakenBefore,
   type RecordedPaperSlipDifference,
 } from "./infrastructure/persistence/card-machine-payment-store.js";

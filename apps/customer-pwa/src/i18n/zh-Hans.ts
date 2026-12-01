@@ -1934,6 +1934,14 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Staff already took payment": "店员已收款",
   "This round was paid with staff at your table, so there’s nothing to pay here. Your phone wasn’t charged.":
     "这一轮已由店员在桌边收款，这里不用再付。您的手机没有扣款。",
+  // Batch 72 (DEC-UNPAID-ROUND-STAFF-PAYMENT): the guest's payment result after staff took it.
+  "Paid at your table": "已在桌边付款",
+  "Staff took payment for this round at your table. It’s going to the kitchen.":
+    "店员已在桌边收了这一轮的款，正在送去厨房。",
+  "This phone payment was stopped before it was paid. Nothing was charged.":
+    "这笔手机付款在付款前已停止，没有扣款。",
+  "This round hasn’t gone to the kitchen yet. Ask staff to take payment at your table.":
+    "这一轮还没有送到厨房。请让店员在桌边收款。",
   "Pay by {time}": "请在 {time} 前付款",
   "About 5 minutes left to pay. After {time} this order is cancelled and you won’t be charged.":
     "付款时间还剩约 5 分钟。{time} 之后订单会取消，不会扣款。",

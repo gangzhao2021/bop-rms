@@ -9,6 +9,7 @@ import {
   createPaymentTerminalService,
   parsePaymentInstant,
   parsePaymentIntentCreationRecord,
+  readOrderBatchPaidAtStore,
 } from "../../packages/rms/payment/src/index.ts";
 import { createCustomerSessionPaymentResult } from "../../apps/api/dist/customer-session-payment-result.js";
 import { isPilotRuntime, pilotProviderEnvironment } from "./pilot-environment.mjs";
@@ -89,12 +90,18 @@ export function createInternalPaymentTerminal(
   // v15 b15: a payment whose round staff cancelled before it was paid says so.
   const cancelledBy = (paymentOperationReference) =>
     transactions.run((tx) => readCheckoutRoundCancellation(tx, scope, paymentOperationReference));
+  // Batch 72 (DEC-UNPAID-ROUND-STAFF-PAYMENT): staff took this round's payment at the table.
+  const paidAtTable = (orderReference, orderBatchReference) =>
+    transactions.run((tx) =>
+      readOrderBatchPaidAtStore(tx, scope, orderReference, orderBatchReference),
+    );
   const resultOptions = {
     access: checkout.accessOptions,
     history,
     terminal,
     returned,
     cancelledBy,
+    paidAtTable,
   };
   const reader = createCustomerSessionPaymentResult(resultOptions);
   const service = createPaymentTerminalService({

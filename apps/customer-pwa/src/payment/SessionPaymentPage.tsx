@@ -51,13 +51,15 @@ export const cardWatchIntervalMs = 10_000;
 /**
  * v15 b15: an offered card's payment ended without being taken — the restaurant cancelled its
  * round, its time to pay ran out, or its payer stopped it — so the result page says which.
+ * Batch 72: or staff took the round's payment at the table (nothing is due on the phone).
  */
 export function cardWatchEnds(answer: SessionPaymentResult): boolean {
   return (
     answer.status === "Failed" &&
     (answer.failure === "CancelledByStaff" ||
       answer.failure === "NotCompleted" ||
-      answer.failure === "StoppedByGuest")
+      answer.failure === "StoppedByGuest" ||
+      answer.failure === "PaidAtTable")
   );
 }
 
