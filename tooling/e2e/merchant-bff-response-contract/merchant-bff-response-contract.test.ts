@@ -697,6 +697,8 @@ const queueView = {
   nextAfterOrderReference: null,
   // Batch 56: the Store's orders on its business day, for the Orders header.
   todayOrderCount: 74,
+  // Batch 76: earlier-day orders not listed with Today (asked for with the day count).
+  earlierDayNotListedCount: 3,
   lines: null,
   pickupContact: null,
   paymentPosition: null,
@@ -766,6 +768,8 @@ const detailView = {
   // DEC-CHECKOUT-SESSION-OUTAGE: online pickup is full this hour and turned guests away.
   pickupHour: { full: true, endsAt: at(45), turnedAway: 2 },
   todayOrderCount: 74,
+  // Batch 76: earlier-day orders not listed with Today (asked for with the day count).
+  earlierDayNotListedCount: 3,
 } satisfies Queue;
 const pickupDetailView = {
   items: [heldPickup],
@@ -831,6 +835,8 @@ const pickupDetailView = {
   // DEC-CHECKOUT-SESSION-OUTAGE: online pickup is full this hour and turned guests away.
   pickupHour: { full: true, endsAt: at(45), turnedAway: 2 },
   todayOrderCount: 74,
+  // Batch 76: earlier-day orders not listed with Today (asked for with the day count).
+  earlierDayNotListedCount: 3,
 } satisfies Queue;
 
 type KitchenList = Extract<Output<"kitchenQuery">, { items: unknown }>;

@@ -104,11 +104,9 @@ for (const language of ["en", "zh-Hans"] as const)
       await frame(page, language);
       await page.goto("/app/reports/operations");
       await page.getByRole("button", { name: zh ? "按时段报表" : "Sales by period" }).click();
-      const line = page
-        .locator(".store-reports__lines > div")
-        .filter({
-          hasText: zh ? "收款和订单不一样的纸单" : "Paper slips that took another amount",
-        });
+      const line = page.locator(".store-reports__lines > div").filter({
+        hasText: zh ? "收款和订单不一样的纸单" : "Paper slips that took another amount",
+      });
       await expect(line.locator("dd")).toHaveText(
         zh
           ? "−$6.50 （在刷卡机批次和钱箱里，不算在净实收里）"
