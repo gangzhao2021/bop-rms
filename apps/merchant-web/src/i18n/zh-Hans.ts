@@ -9739,8 +9739,8 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Paid in cash during the outage": "停电/断网时现金付款",
   "Paid on the card machine during the outage": "停电/断网时刷卡付款",
   "Record paper payment · {amount}": "录入纸单付款 · {amount}",
-  "Don't charge the guest again. If the total isn't what the paper slip says, record it anyway and tell a manager, who corrects it on Orders with a recorded refund.":
-    "不要再向客人收款。如果总额和纸质单不一致，仍请录入并告诉经理，由经理在订单页用有记录的退款更正。",
+  "Don't charge the guest again. If the paper slip took another amount, enter it above with why: the order stays as it is and the difference is recorded.":
+    "不要再向客人收款。纸单收的金额不一样时，在上面填写金额和原因：订单不变，差额会单独记下。",
   "Card declined? Try another card.": "刷卡被拒？请换一张卡。",
   "The total changed. Check it against the paper slip, then record the payment.":
     "总额有变化。请和纸质单核对后再录入付款。",
@@ -10766,4 +10766,26 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "{dish}: {amount} goes back on the bill. The comp stays on the record, marked undone.":
     "{dish}：{amount} 重新算回账单。免单记录保留，标为已撤销。",
   "Undo · bill goes up {amount}": "撤销 · 账单增加 {amount}",
+  // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): the amount a paper slip actually took.
+  "Amount on the card machine slip ($)": "刷卡机签购单上的金额（$）",
+  "Cash taken, from the slip ($)": "纸单上收的现金（$）",
+  "Copy the total from the slip. If it differs from the order, the difference is recorded in your name so the day's totals match; more than $5.00 is recorded by a manager. Don't change the dishes.":
+    "照纸单抄总额。和订单不一样时，差额以你的名字记下，当天的合计才对得上；差额超过 $5.00 由经理录入。不要改菜品。",
+  "If the slip differs from the order, why": "纸单和订单不一样的原因",
+  "A price changed since the slip was written": "写纸单后价格改过",
+  "Charged the wrong amount": "刷错了金额",
+  "Took the wrong amount": "收错了金额",
+  "The amount on the slip is different from the order. Choose why below, then record it. Don't change the dishes.":
+    "纸单上的金额和订单不一样。请在下面选原因，再录入。不要改菜品。",
+  "The order comes to {totalMinor}, and the slip says a different amount. Choose why below, then record it. Don't change the dishes.":
+    "订单是 {totalMinor}，纸单上的金额不一样。请在下面选原因，再录入。不要改菜品。",
+  "The slip differs from the order by more than $5.00, so a manager records it. Give the slip to a manager: they record it on Orders, under Sent, not paid yet. Don't charge the guest again.":
+    "纸单和订单相差超过 $5.00，要由经理录入。请把纸单交给经理，经理在“订单”的“已发送、未付款”里录入。不要再向客人收款。",
+  "The order comes to {totalMinor}; the slip differs by more than $5.00, so a manager records it. Give the slip to a manager: they record it on Orders, under Sent, not paid yet. Don't charge the guest again.":
+    "订单是 {totalMinor}，纸单相差超过 $5.00，要由经理录入。请把纸单交给经理，经理在“订单”的“已发送、未付款”里录入。不要再向客人收款。",
+  "Paper slips that differ": "和订单不一样的纸单",
+  "1 paper order's slip took another amount than the order. Recorded with who and why.":
+    "1 张纸单收的金额和订单不一样。已记下是谁录入、为什么。",
+  "{count} paper orders' slips took another amount than the order. Recorded with who and why.":
+    "{count} 张纸单收的金额和订单不一样。已记下是谁录入、为什么。",
 });

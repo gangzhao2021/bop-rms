@@ -89,6 +89,13 @@ export class CounterOrderClientError extends Error {
        * order (`placedOrderNumber` when known). Nothing was recorded (or, before a send, placed).
        */
       | "SlipAlreadyRecorded"
+      /**
+       * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): the slip's amount differs from the order
+       * (`totalMinor`) and no reason was given. Nothing was recorded.
+       */
+      | "SlipAmountDiffers"
+      /** Batch 70: the slip differs by more than $5.00; a manager records it. Nothing recorded. */
+      | "SlipDifferenceNeedsManager"
       | "AlreadyPaid"
       | "NotPayable"
       | "Invalid"
@@ -103,7 +110,7 @@ export class CounterOrderClientError extends Error {
       | "OutcomeUnknown",
     /** ItemUnavailable: the line the store cannot sell now. ItemShort: the short item's first line. */
     readonly lineIndex: number | null = null,
-    /** AmountChanged: the amount to charge now. */
+    /** AmountChanged: the amount to charge now. SlipAmountDiffers and the manager's: the order's. */
     readonly totalMinor: string | null = null,
     /** TableCartHasItems: what guests put in the table's shared cart and haven't sent. */
     readonly pendingItems: readonly TableCartItem[] = [],
@@ -504,6 +511,20 @@ export interface PaperPayment {
   readonly takenAt: string;
   /** b11 review: staff confirmed this slip, already recorded with another order (sent only then). */
   readonly slipConfirmation?: SlipConfirmation;
+  /**
+   * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): what the slip took (cents), sent only when staff
+   * entered it, with why it differs from the order (null when they don't know it does).
+   */
+  readonly slipAmountMinor?: string;
+  readonly slipDifferenceReason?: PaperSlipDifferenceReason | null;
+}
+/** WP-2423 batch 70: why a paper slip took another amount than the order entered from it. */
+export type PaperSlipDifferenceReason = "PriceChanged" | "ChargedWrongAmount";
+/** WP-2423 batch 70: the paper slip difference recorded with a payment. */
+export interface RecordedSlipDifference {
+  readonly slipTakenMinor: string;
+  readonly differenceMinor: string;
+  readonly reason: PaperSlipDifferenceReason;
 }
 /**
  * DEC-PAPER-SEND-IDEMPOTENT (b11 review): what staff confirmed about a paper slip already recorded
@@ -573,8 +594,31 @@ function parseRecordedPayment(
       "acceptance",
       ...(paidInCash ? ["cash"] : []),
     ],
-    ["orderBatchReference"],
+    ["orderBatchReference", "slipDifference"],
   );
+  // WP-2423 batch 70: a paper slip that took another amount, as recorded with the payment.
+  let slipDifference: RecordedSlipDifference | null = null;
+  if (raw.slipDifference !== undefined) {
+    const d = record(raw.slipDifference, [
+      "slipTakenMinor",
+      "differenceMinor",
+      "reason",
+      "approval",
+    ]);
+    if (
+      typeof d.slipTakenMinor !== "string" ||
+      !minorPattern.test(d.slipTakenMinor) ||
+      typeof d.differenceMinor !== "string" ||
+      !/^-?[1-9][0-9]{0,15}$/u.test(d.differenceMinor) ||
+      (d.reason !== "PriceChanged" && d.reason !== "ChargedWrongAmount")
+    )
+      return invalid();
+    slipDifference = Object.freeze({
+      slipTakenMinor: d.slipTakenMinor,
+      differenceMinor: d.differenceMinor,
+      reason: d.reason,
+    });
+  }
   let cash: RecordedCardPayment["cash"] = null;
   if (paidInCash) {
     const c = record(raw.cash, ["cashTotalMinor", "roundingMinor", "tenderedMinor", "changeMinor"]);
@@ -608,6 +652,7 @@ function parseRecordedPayment(
     takenAt: raw.takenAt,
     acceptance: raw.acceptance,
     cash,
+    ...(slipDifference === null ? {} : { slipDifference }),
   });
 }
 
@@ -644,6 +689,15 @@ function paymentErrorOf(status: number | null, body: Record<string, unknown>) {
   if (code === "paid_online") return new CounterOrderClientError("PaidOnline");
   if (code === "phone_payment_open") return new CounterOrderClientError("PhonePaymentOpen");
   if (code === "slip_already_recorded") return slipAlreadyRecorded(body);
+  // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): the slip's amount against the order's.
+  if (code === "slip_amount_differs" || code === "slip_difference_needs_manager")
+    return new CounterOrderClientError(
+      code === "slip_amount_differs" ? "SlipAmountDiffers" : "SlipDifferenceNeedsManager",
+      null,
+      typeof body.totalMinor === "string" && minorPattern.test(body.totalMinor)
+        ? body.totalMinor
+        : null,
+    );
   if (status === 400 || code === "card_machine_input_invalid")
     return new CounterOrderClientError("Invalid");
   // The server's own answer that it could not record it (nothing was recorded): record again.
@@ -780,6 +834,8 @@ export interface RecordedCardPayment {
     readonly tenderedMinor: string;
     readonly changeMinor: string;
   } | null;
+  /** WP-2423 batch 70: what the paper slip took when it differs from the order; null otherwise. */
+  readonly slipDifference?: RecordedSlipDifference | null;
 }
 
 async function errorOf(response: Response): Promise<Record<string, unknown>> {
@@ -1055,6 +1111,9 @@ export function createCounterOrderClient(
       readonly tenderedMinor?: string;
       /** b11 review: a paper slip already recorded with another order, confirmed by staff. */
       readonly slipConfirmation?: SlipConfirmation;
+      /** WP-2423 batch 70: what the paper slip took, and why it differs (null: not known). */
+      readonly slipAmountMinor?: string;
+      readonly slipDifferenceReason?: PaperSlipDifferenceReason | null;
     }): Promise<RecordedCardPayment> {
       const response = await post("/merchant/orders/card-machine-payment", command);
       if (response.ok)

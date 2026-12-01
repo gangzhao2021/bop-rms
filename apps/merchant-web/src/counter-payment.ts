@@ -85,6 +85,8 @@ export function payIntentKey(
   slip: string,
   takenAt: string | null,
   tenderedMinor: string | null,
+  /** WP-2423 batch 70: a paper slip's amount and reason (another one is another payment). */
+  paperSlip: string | null = null,
 ): string {
   return JSON.stringify([
     orderBatchReference,
@@ -92,6 +94,7 @@ export function payIntentKey(
     inCash ? "" : slip.trim(),
     takenAt,
     tenderedMinor,
+    ...(paperSlip === null ? [] : [paperSlip]),
   ]);
 }
 
@@ -147,6 +150,25 @@ export function paperPaymentProblem(
       );
     case "AlreadyPaid":
       return paperAlreadyRecordedText();
+    // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): the slip took another amount than the order.
+    case "SlipAmountDiffers":
+      return error.totalMinor === null
+        ? t(
+            "The amount on the slip is different from the order. Choose why below, then record it. Don't change the dishes.",
+          )
+        : t(
+            "The order comes to {totalMinor}, and the slip says a different amount. Choose why below, then record it. Don't change the dishes.",
+            { totalMinor: cad(error.totalMinor) },
+          );
+    case "SlipDifferenceNeedsManager":
+      return error.totalMinor === null
+        ? t(
+            "The slip differs from the order by more than $5.00, so a manager records it. Give the slip to a manager: they record it on Orders, under Sent, not paid yet. Don't charge the guest again.",
+          )
+        : t(
+            "The order comes to {totalMinor}; the slip differs by more than $5.00, so a manager records it. Give the slip to a manager: they record it on Orders, under Sent, not paid yet. Don't charge the guest again.",
+            { totalMinor: cad(error.totalMinor) },
+          );
     case "Invalid":
       // A paper order's cash is its cash total (nothing to type); only the slip and time are entered.
       return inCash
@@ -422,4 +444,15 @@ export function paidNoteText(input: {
         "Recorded after the outage and accepted. If it was already made and handed over, mark it ready in Kitchen and handed over in Pickup.",
       )
     : t("Paid and sent to the kitchen.");
+}
+
+/**
+ * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): the amount staff copied from a paper slip ("23.40"),
+ * in cents; null when it is not a plain dollar amount. Money is never a float.
+ */
+export function slipAmountMinor(value: string): string | null {
+  const match = /^\$?\s*(0|[1-9][0-9]{0,6})(?:\.([0-9]{1,2}))?$/u.exec(value.trim());
+  if (match === null) return null;
+  const minor = BigInt(match[1] ?? "0") * 100n + BigInt((match[2] ?? "0").padEnd(2, "0"));
+  return minor > 0n ? minor.toString() : null;
 }

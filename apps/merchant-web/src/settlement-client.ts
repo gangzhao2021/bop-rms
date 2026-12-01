@@ -163,7 +163,12 @@ export interface SettlementCash {
   readonly refunded: SettlementAmount;
   /** WP-2423 M163: cash taken back after a refund made by mistake; undefined from older servers. */
   readonly takenBack?: SettlementAmount;
-  /** Received less refunded (plus taken back, when the server reports it). */
+  /**
+   * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): paper cash slips that took another amount than their
+   * order; the amount is signed (slip less order). Undefined from older servers.
+   */
+  readonly paperSlipDifference?: SettlementAmount;
+  /** Received less refunded (plus taken back and paper slip differences, when reported). */
   readonly netMinor: string;
   readonly recordedAfterOutageCount: number;
 }
@@ -176,6 +181,8 @@ export interface SettlementCardMachine {
   readonly refunded: SettlementAmount;
   /** WP-2423 M163: charged back on the machine after a refund made by mistake (older: absent). */
   readonly takenBack?: SettlementAmount;
+  /** WP-2423 batch 70: paper slips that took another amount (signed, slip less order). */
+  readonly paperSlipDifference?: SettlementAmount;
 }
 
 const amount = (value: unknown): SettlementAmount | null => {
@@ -232,6 +239,19 @@ const withTakenBack = (c: Record<string, unknown>) => {
   if (!Object.hasOwn(c, "takenBack")) return {};
   const parsed = amount(c.takenBack);
   return parsed === null ? fail() : { takenBack: parsed };
+};
+/** WP-2423 batch 70: paper slip differences, a signed amount; absent from older servers. */
+const withSlipDifference = (c: Record<string, unknown>) => {
+  if (!Object.hasOwn(c, "paperSlipDifference")) return {};
+  const raw = exact(c.paperSlipDifference, ["count", "amountMinor", "currencyCode"]);
+  if (raw.currencyCode !== "CAD") return fail();
+  return {
+    paperSlipDifference: Object.freeze({
+      count: count(raw.count),
+      amountMinor: signedMinor(raw.amountMinor),
+      currencyCode: "CAD" as const,
+    }),
+  };
 };
 const optionalText = (value: unknown, max: number) => (value === null ? null : text(value, max));
 const optionalMinor = (value: unknown) => (value === null ? null : minor(value));
@@ -496,6 +516,9 @@ export function parseSettlementView(value: unknown): SettlementView {
               "recordedAfterOutageCount",
               "refunded",
               ...(Object.hasOwn(raw.cardMachine as object, "takenBack") ? ["takenBack"] : []),
+              ...(Object.hasOwn(raw.cardMachine as object, "paperSlipDifference")
+                ? ["paperSlipDifference"]
+                : []),
             ]);
             const taken = amount(c.taken),
               refunded = amount(c.refunded);
@@ -506,6 +529,7 @@ export function parseSettlementView(value: unknown): SettlementView {
               recordedAfterOutageCount: count(c.recordedAfterOutageCount),
               refunded,
               ...withTakenBack(c),
+              ...withSlipDifference(c),
             });
           })(),
         }),
@@ -522,6 +546,9 @@ export function parseSettlementView(value: unknown): SettlementView {
               "netMinor",
               "recordedAfterOutageCount",
               ...(Object.hasOwn(raw.cash as object, "takenBack") ? ["takenBack"] : []),
+              ...(Object.hasOwn(raw.cash as object, "paperSlipDifference")
+                ? ["paperSlipDifference"]
+                : []),
             ]);
             const received = amount(c.received),
               refunded = amount(c.refunded);
@@ -534,6 +561,7 @@ export function parseSettlementView(value: unknown): SettlementView {
               netMinor: signedMinor(c.netMinor),
               recordedAfterOutageCount: count(c.recordedAfterOutageCount),
               ...withTakenBack(c),
+              ...withSlipDifference(c),
             });
           })(),
         }),

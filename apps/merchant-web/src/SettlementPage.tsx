@@ -306,6 +306,19 @@ export function SettlementReport({
                 </span>
               </li>
             ) : null}
+            {view.cardMachine.paperSlipDifference !== undefined &&
+            view.cardMachine.paperSlipDifference.count > 0 ? (
+              // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): paper slips that took another amount.
+              <li>
+                <span className="overview-count__label">{t("Paper slips that differ")}</span>
+                <strong className="overview-count__value">
+                  {signedSettlementMoney(view.cardMachine.paperSlipDifference.amountMinor)}
+                </strong>
+                <span className="overview-count__detail">
+                  {paperSlipDifferenceDetail(view.cardMachine.paperSlipDifference.count)}
+                </span>
+              </li>
+            ) : null}
             <li>
               <span className="overview-count__label">{t("Card machine net")}</span>
               <strong className="overview-count__value">
@@ -342,7 +355,8 @@ export function SettlementReport({
         </p>
       ) : view.cash.received.count === 0 &&
         view.cash.refunded.count === 0 &&
-        (view.cash.takenBack?.count ?? 0) === 0 ? null : (
+        (view.cash.takenBack?.count ?? 0) === 0 &&
+        (view.cash.paperSlipDifference?.count ?? 0) === 0 ? null : (
         <section className="store-card settlement__cash" aria-labelledby="settlement-cash">
           <header>
             <h3 id="settlement-cash">{t("Cash")}</h3>
@@ -376,6 +390,19 @@ export function SettlementReport({
                 <strong className="overview-count__value">{money(view.cash.takenBack)}</strong>
                 <span className="overview-count__detail">
                   {t("Money taken back after a refund made by mistake")}
+                </span>
+              </li>
+            ) : null}
+            {view.cash.paperSlipDifference !== undefined &&
+            view.cash.paperSlipDifference.count > 0 ? (
+              // WP-2423 batch 70: paper cash slips that took another amount (in the drawer).
+              <li>
+                <span className="overview-count__label">{t("Paper slips that differ")}</span>
+                <strong className="overview-count__value">
+                  {signedSettlementMoney(view.cash.paperSlipDifference.amountMinor)}
+                </strong>
+                <span className="overview-count__detail">
+                  {paperSlipDifferenceDetail(view.cash.paperSlipDifference.count)}
                 </span>
               </li>
             ) : null}
@@ -1008,8 +1035,24 @@ export function allMethodsNetMinor(view: SettlementView): string | null | undefi
 export function cardMachineNetMinor(card: NonNullable<SettlementView["cardMachine"]>): string {
   return (
     BigInt(netMinor(card.taken.amountMinor, card.refunded.amountMinor)) +
-    BigInt(card.takenBack?.amountMinor ?? "0")
+    BigInt(card.takenBack?.amountMinor ?? "0") +
+    // WP-2423 batch 70: what paper slips took above (or below) their orders is on the machine.
+    BigInt(card.paperSlipDifference?.amountMinor ?? "0")
   ).toString();
+}
+/** WP-2423 batch 70: a signed amount, "+$1.50" or "−$2.00". */
+export function signedSettlementMoney(amountMinor: string): string {
+  const value = BigInt(amountMinor);
+  return (value < 0n ? "−" : "+") + formatSettlementMoney((value < 0n ? -value : value).toString());
+}
+/** WP-2423 batch 70: what the paper slip difference line says under its amount. */
+export function paperSlipDifferenceDetail(count: number): string {
+  return count === 1
+    ? t("1 paper order's slip took another amount than the order. Recorded with who and why.")
+    : t(
+        "{count} paper orders' slips took another amount than the order. Recorded with who and why.",
+        { count },
+      );
 }
 export function SettlementPage({
   storeLabel,

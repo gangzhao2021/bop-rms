@@ -12,6 +12,9 @@ import {
   type SlipConfirmation,
 } from "./staff-order-entry.js";
 import { PaperSlipConfirm } from "./PaperSlipConfirm.js";
+import { PaperSlipAmount, paperSlipFields } from "./PaperSlipAmount.js";
+import { slipAmountMinor } from "./counter-payment.js";
+import type { PaperSlipDifferenceReason } from "./staff-order-entry.js";
 import {
   paidAtDayNote,
   paidAtInstant,
@@ -147,6 +150,9 @@ export function StaffRoundPaymentAction({
   // answered, so recording again is the same payment (never a new one the server calls paid).
   const [cashUnanswered, setCashUnanswered] = useState(false);
   const [paidAt, setPaidAt] = useState("");
+  // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): what the paper slip took, and why it differs.
+  const [slipAmount, setSlipAmount] = useState("");
+  const [slipReason, setSlipReason] = useState<PaperSlipDifferenceReason | null>(null);
   const [amount, setAmount] = useState(amountDueMinor);
   const [reading, setReading] = useState<"Idle" | "Reading" | "Failed" | "NotDue" | "PhoneOpen">(
     "Idle",
@@ -308,16 +314,21 @@ export function StaffRoundPaymentAction({
   const paperCashMinor = paperCash ? cashTotalMinor(BigInt(amount)).toString() : null;
   const ready =
     (cash !== null ? cash.ready : paperCash || validSlipReference(slip.trim())) &&
-    (!recordedAfterOutage || paperInstant !== null);
+    (!recordedAfterOutage ||
+      (paperInstant !== null &&
+        (slipAmount.trim() === "" || slipAmountMinor(slipAmount) !== null)));
   const record = async () => {
     if (busy || amount === null || !ready) return;
     const tenderedMinor = paperCashMinor ?? cash?.receivedMinor?.toString() ?? null;
+    const slipFields = recordedAfterOutage ? paperSlipFields(slipAmount, slipReason) : {};
     const intent = JSON.stringify([
       orderBatchReference,
       amount,
       inCash ? "" : slip.trim(),
       paperInstant,
       tenderedMinor,
+      // Batch 70: another slip amount or reason is another payment.
+      ...(Object.keys(slipFields).length === 0 ? [] : [slipFields]),
     ]);
     if (operation.current?.key !== intent)
       operation.current = { key: intent, reference: serviceOperationReference() };
@@ -337,6 +348,7 @@ export function StaffRoundPaymentAction({
         takenAt: recordedAfterOutage ? paperInstant : null,
         ...(tenderedMinor === null ? {} : { tenderedMinor }),
         ...(confirmed === null ? {} : { slipConfirmation: confirmed }),
+        ...slipFields,
       });
       slipConfirmation.current = null;
       setMessage(
@@ -585,6 +597,21 @@ export function StaffRoundPaymentAction({
               {paidAtDayNote(paperInstant, Date.now(), timeZone)}
             </p>
           ) : null}
+          <PaperSlipAmount
+            idPrefix={"paper-" + orderBatchReference}
+            amount={slipAmount}
+            reason={slipReason}
+            inCash={inCash}
+            disabled={busy}
+            onAmount={(value) => {
+              setSlipAmount(value);
+              setMessage(null);
+            }}
+            onReason={(value) => {
+              setSlipReason(value);
+              setMessage(null);
+            }}
+          />
         </>
       ) : null}
       {message !== null && !paidAtRefused ? <p role="status">{message}</p> : null}

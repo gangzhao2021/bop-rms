@@ -50,6 +50,7 @@ import {
   paymentUrgentMinutes,
   paymentWindowNotice,
   counterPayByText,
+  slipAmountMinor,
 } from "./counter-payment.js";
 import { cashTotalMinor, createTableCheckoutClient } from "./table-checkout-client.js";
 import { tableFactsFromBill } from "./table-order-facts.js";
@@ -75,6 +76,8 @@ import {
   type TableCartItem,
 } from "./staff-order-entry.js";
 import { PaperSlipConfirm } from "./PaperSlipConfirm.js";
+import { PaperSlipAmount, paperSlipFields } from "./PaperSlipAmount.js";
+import type { PaperSlipDifferenceReason } from "./staff-order-entry.js";
 import {
   keptConfirmationOf,
   paidNoteFrom,
@@ -1147,6 +1150,10 @@ export function StaffOrderEntryPage({
   const [paper, setPaper] = useState(() => keptSent?.paper ?? false);
   const [paidAt, setPaidAt] = useState("");
   const [slip, setSlip] = useState("");
+  // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): what the paper slip took, and why it differs.
+  const [slipAmount, setSlipAmount] = useState("");
+  const [slipReason, setSlipReason] = useState<PaperSlipDifferenceReason | null>(null);
+  const slipAmountValid = slipAmount.trim() === "" || slipAmountMinor(slipAmount) !== null;
   // WP-2423 M52 (DEC-COUNTER-CASH): how the counter guest pays, and the cash they handed over.
   const [tender, setTender] = useState<"CardMachine" | "Cash">(
     () => keptSent?.tender ?? "CardMachine",
@@ -1851,7 +1858,9 @@ export function StaffOrderEntryPage({
     (alreadyInOrder === null || alreadyInOrderChecked) &&
     (!paper ||
       tablePaysLater ||
-      (paperInstant !== null && (paperTender === "Cash" || validSlipReference(slip.trim()))));
+      (paperInstant !== null &&
+        slipAmountValid &&
+        (paperTender === "Cash" || validSlipReference(slip.trim()))));
 
   const send = async (
     includeTableCart: {
@@ -1892,8 +1901,16 @@ export function StaffOrderEntryPage({
       paper && !tablePaysLater && paperInstant !== null
         ? (() => {
             const slipReference = paperTender === "Cash" || slip.trim() === "" ? null : slip.trim();
+            const slipFields = paperSlipFields(slipAmount, slipReason);
             const key = paperPaymentDigest(
-              JSON.stringify([placeOperation.current, paperTender, slipReference, paperInstant]),
+              JSON.stringify([
+                placeOperation.current,
+                paperTender,
+                slipReference,
+                paperInstant,
+                // Batch 70: another slip amount or reason is another payment.
+                ...(Object.keys(slipFields).length === 0 ? [] : [slipFields]),
+              ]),
             );
             if (paperOperation.current?.key !== key)
               paperOperation.current = { key, reference: serviceOperationReference() };
@@ -1904,6 +1921,7 @@ export function StaffOrderEntryPage({
               slipReference,
               takenAt: paperInstant,
               ...(confirmed === null ? {} : { slipConfirmation: confirmed }),
+              ...slipFields,
             };
           })()
         : undefined;
@@ -2092,6 +2110,8 @@ export function StaffOrderEntryPage({
         setPaper(false);
         setPaidAt("");
         setSlip("");
+        setSlipAmount("");
+        setSlipReason(null);
         setPaidAtRefused(false);
         paperOperation.current = null;
         slipConfirmation.current = null;
@@ -2188,7 +2208,9 @@ export function StaffOrderEntryPage({
         ? cashTender(BigInt(expectedTotalMinor), received, largeChangeConfirmed)
         : null;
     if (cash !== null ? !cash.ready : !inCash && !validSlipReference(slip.trim())) return;
-    if (placed.recordedAfterOutage && paperInstant === null) return;
+    if (placed.recordedAfterOutage && (paperInstant === null || !slipAmountValid)) return;
+    // WP-2423 batch 70: a paper payment says what its slip took, when staff entered it.
+    const slipFields = placed.recordedAfterOutage ? paperSlipFields(slipAmount, slipReason) : {};
     const takenAt = placed.recordedAfterOutage ? paperInstant : null;
     const tenderedMinor = paperCash
       ? cashTotalMinor(BigInt(expectedTotalMinor)).toString()
@@ -2200,6 +2222,7 @@ export function StaffOrderEntryPage({
       slip.trim(),
       takenAt,
       tenderedMinor,
+      Object.keys(slipFields).length === 0 ? null : JSON.stringify(slipFields),
     );
     if (payOperation.current?.key !== intent)
       payOperation.current = { key: intent, reference: serviceOperationReference() };
@@ -2221,6 +2244,7 @@ export function StaffOrderEntryPage({
         takenAt,
         ...(tenderedMinor === null ? {} : { tenderedMinor }),
         ...(confirmed === null ? {} : { slipConfirmation: confirmed }),
+        ...slipFields,
       });
     } catch (error) {
       const failure =
@@ -2284,6 +2308,8 @@ export function StaffOrderEntryPage({
     setPlaced(null);
     setPaidAt("");
     setSlip("");
+    setSlipAmount("");
+    setSlipReason(null);
     setReceived("");
     setLargeChangeConfirmed(false);
     setCashUnanswered(false);
@@ -2311,6 +2337,8 @@ export function StaffOrderEntryPage({
     setPaper(false);
     setPaidAt("");
     setSlip("");
+    setSlipAmount("");
+    setSlipReason(null);
     setTender("CardMachine");
     setReceived("");
     setLargeChangeConfirmed(false);
@@ -3293,6 +3321,17 @@ export function StaffOrderEntryPage({
                           "Sending records the order and the cash taken during the outage together. Don't take the cash again.",
                         )}
                   </p>
+                  <PaperSlipAmount
+                    idPrefix="counter-paper"
+                    amount={slipAmount}
+                    reason={slipReason}
+                    inCash={paperTender === "Cash"}
+                    onAmount={(value) => {
+                      setSlipAmount(value);
+                      setProblem(null);
+                    }}
+                    onReason={setSlipReason}
+                  />
                 </div>
               ) : null}
             </fieldset>
@@ -3835,6 +3874,18 @@ export function StaffOrderEntryPage({
                           {paidAtDayNote(paperInstant, now, timeZone)}
                         </p>
                       ) : null}
+                      <PaperSlipAmount
+                        idPrefix="counter-charge"
+                        amount={slipAmount}
+                        reason={slipReason}
+                        inCash={counterCash}
+                        disabled={phase === "Recording"}
+                        onAmount={setSlipAmount}
+                        onReason={(value) => {
+                          setSlipReason(value);
+                          setProblem(null);
+                        }}
+                      />
                     </>
                   ) : null}
                   {problem !== null && !paidAtRefused ? <p role="alert">{problem}</p> : null}
@@ -3906,7 +3957,7 @@ export function StaffOrderEntryPage({
                     ? // DEC-PAPER-ORDER-PAID-AT-SEND: a sale that already happened is recorded, never
                       // cancelled or charged again; a wrong amount is corrected with a recorded refund.
                       t(
-                        "Don't charge the guest again. If the total isn't what the paper slip says, record it anyway and tell a manager, who corrects it on Orders with a recorded refund.",
+                        "Don't charge the guest again. If the paper slip took another amount, enter it above with why: the order stays as it is and the difference is recorded.",
                       )
                     : tableMode
                       ? t(
