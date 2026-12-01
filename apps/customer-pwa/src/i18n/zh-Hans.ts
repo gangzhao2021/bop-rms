@@ -1931,6 +1931,9 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "This order is being cancelled and you haven’t been charged.": "这笔订单正在取消，您没有被扣款。",
   "This page updates by itself.": "本页会自动更新。",
   "Your order was cancelled and you haven’t been charged.": "订单已取消，没有扣款。",
+  "Staff already took payment": "店员已收款",
+  "This round was paid with staff at your table, so there’s nothing to pay here. Your phone wasn’t charged.":
+    "这一轮已由店员在桌边收款，这里不用再付。您的手机没有扣款。",
   "Pay by {time}": "请在 {time} 前付款",
   "About 5 minutes left to pay. After {time} this order is cancelled and you won’t be charged.":
     "付款时间还剩约 5 分钟。{time} 之后订单会取消，不会扣款。",

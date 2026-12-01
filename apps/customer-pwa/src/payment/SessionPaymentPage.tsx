@@ -89,7 +89,13 @@ export type PaymentStartFailureState =
   /** The table pays at the end, so nothing here takes payment: back to its cart. */
   | "table_pays_later"
   /** WP-2423 M19: the time to pay ran out before any card was offered; nothing was charged. */
-  | "window_ended";
+  | "window_ended"
+  /**
+   * Batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): staff already took payment for this round at the
+   * table. The server refuses that only while no phone payment can take money, so nothing was
+   * charged on the phone, card offered or not.
+   */
+  | "paid_at_store";
 
 /**
  * WP-2423 item 2: which panel a failed start shows. No money moves before a guest submits the secure
@@ -107,6 +113,7 @@ export function paymentStartFailureState(
   // The server made no order for this checkout, so no card offered here can have been charged.
   if (code === "already_ordered") return "already_ordered";
   if (code === "denied" || code === "conflict") return "denied";
+  if (code === "paid_at_store") return "paid_at_store";
   if (cardOffered) return "unknown";
   switch (code) {
     case "store_closed":
@@ -327,6 +334,8 @@ function PreparedSessionPaymentPage({
     | "window_ended"
     /** Time ran out with the card form open and never submitted; the Store is cancelling it. */
     | "time_up"
+    /** Batch 70: staff already took payment for this round at the table; nothing to pay here. */
+    | "paid_at_store"
     | "unavailable"
   >("loading");
   /** WP-2423 M19: until when this payment is accepted, on the server's clock. */
@@ -851,6 +860,21 @@ function PreparedSessionPaymentPage({
           <h2>{t("Time to pay ran out")}</h2>
           <p>{t("This order is being cancelled and you haven’t been charged.")}</p>
           <p>{t("This page updates by itself.")}</p>
+        </section>
+      ) : null}
+      {status === "paid_at_store" ? (
+        <section className="checkout-attention" role="alert">
+          <h2>{t("Staff already took payment")}</h2>
+          <p>
+            {t(
+              "This round was paid with staff at your table, so there’s nothing to pay here. Your phone wasn’t charged.",
+            )}
+          </p>
+          {store?.serviceMode === "DineIn" ? (
+            <Link className="cart-primary-link" to="/dine-in/session">
+              {t("See your table")}
+            </Link>
+          ) : null}
         </section>
       ) : null}
       {status === "window_ended" ? (

@@ -29,7 +29,13 @@ type RetryState =
   | { readonly step: "submitting" }
   | {
       readonly step: "stopped";
-      readonly reason: "retry_limit" | "window_ended" | "retry_pending" | "unknown";
+      readonly reason:
+        | "retry_limit"
+        | "window_ended"
+        | "retry_pending"
+        /** Batch 70: staff already took payment for this round at the table. */
+        | "paid_at_store"
+        | "unknown";
     };
 
 /** Plain words for why another card cannot be tried; never codes. */
@@ -44,6 +50,11 @@ export const retryStoppedText = {
   },
   get retry_pending() {
     return t("Your last card is still being checked. Check the payment status again.");
+  },
+  get paid_at_store() {
+    return t(
+      "This round was paid with staff at your table, so there’s nothing to pay here. Your phone wasn’t charged.",
+    );
   },
   get unknown() {
     return t("We couldn’t open another card payment. Check your connection and try again.");
@@ -83,7 +94,8 @@ export function RetryCardPanel({
         error instanceof SessionPaymentClientError &&
         (error.code === "retry_limit" ||
           error.code === "window_ended" ||
-          error.code === "retry_pending")
+          error.code === "retry_pending" ||
+          error.code === "paid_at_store")
           ? error.code
           : "unknown",
     });

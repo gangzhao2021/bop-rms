@@ -55,6 +55,11 @@ export class SessionPaymentClientError extends Error {
       | "round_returned"
       /** v15 b15: the restaurant (or its time to pay) cancelled this round; nothing was charged. */
       | "round_cancelled"
+      /**
+       * Batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): staff already took payment for this round at the
+       * table (card machine or cash); nothing was charged on the phone.
+       */
+      | "paid_at_store"
       | "unknown",
     /** already_ordered: the guest's own order that holds these dishes, when the server named it. */
     readonly placedOrder: {
@@ -127,6 +132,7 @@ export function createSessionPaymentClient() {
     payment_table_moved: "table_moved",
     payment_round_returned: "round_returned",
     payment_round_cancelled: "round_cancelled",
+    payment_paid_at_store: "paid_at_store",
   } as const;
   async function post(
     session: string,
