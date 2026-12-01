@@ -75,7 +75,7 @@ v15 第 70 批实测（major）：先吃后付的桌台在"结账 → 断网时�
    纸质单决定 2 一致）；差额走上面的字段。确认框里差额存在时，账单那一行写"按账单记为已付"，另列"纸单实收"和
    "差额（连同原因记下）"，不再写"刷卡机实收 $账单"。
 
-v15 上线（第 72 批）：迁移 `2001_012_create_dining_table_paper_slip_difference`（`2001-release-002`）；
+v15 上线（第 72 批）：迁移 `2001_008_create_dining_table_paper_slip_difference`（`2001-release-002`）；
 api 角色 `rms_payment.dining_table_paper_slip_difference` SELECT/INSERT（`pilot-acl-additions.json`，Owner
 2026-10-14 常设批准）；无权限目录、角色或 compose 变更；重建 API 与商户端 dist 后重启。授权须在窗口内应用并复读
 成功后再重启（第 70 批教训）。

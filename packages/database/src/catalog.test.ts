@@ -863,7 +863,7 @@ describe("migration catalog", () => {
       "2001_005_create_paper_slip_difference",
       "2001_006_create_paper_order_handover",
       "2001_007_alter_pickup_in_person_handed_over_on_paper",
-      "2001_012_create_dining_table_paper_slip_difference",
+      "2001_008_create_dining_table_paper_slip_difference",
     ]);
     expect(
       first.migrations.every((migration) => /^[0-9a-f]{64}$/u.test(migration.checksumSha256)),
