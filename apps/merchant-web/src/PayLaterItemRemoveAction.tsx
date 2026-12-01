@@ -51,7 +51,7 @@ export function payLaterRemoveFailureText(failure: Failure) {
       );
     case "Comped":
       return t(
-        "A manager comped or discounted this dish, so it stays on the bill at that price and on the kitchen's board. If the guests don't want it, tell the kitchen. Once the table pays, a manager can give the money back from the payment; it is recorded.",
+        "A manager comped or discounted this dish, so only a manager can take it off the bill: its comp is undone with it, and both are recorded. A dish the guest paid for with points stays on the bill.",
       );
     case "Unknown":
       return t(

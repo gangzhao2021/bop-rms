@@ -79,6 +79,7 @@ import { playKitchenChime } from "./alert-chime.js";
 import { orderWhen, storeTime, unbrokenWhen } from "./StoreTime.js";
 export { orderWhen };
 import { compedText, compRecordLabel, partCompedText } from "./ItemCompAction.js";
+import { CompUndoAction, compUndoneText } from "./CompUndoAction.js";
 import {
   counterAwaitingCardMachine,
   counterPayByText,
@@ -1863,15 +1864,29 @@ export function batchesRefundedEarlier(detail: CurrentOrderDetail): ReadonlySet<
  * v15 M87/M161: every comp, discount and points line of the order, open or closed, with what it
  * took off (tax included), why, who and when — kept on the record, never only a lower total.
  */
-function CompRecordsNote({
+export function CompRecordsNote({
   detail,
   timeZone,
+  undo,
 }: {
   readonly detail: CurrentOrderDetail;
   readonly timeZone: string | undefined;
+  /**
+   * Batch 70 (DEC-COMP-REVERSAL): where a manager may undo a comp (the Orders page); absent, the
+   * records are only read.
+   */
+  readonly undo?:
+    | {
+        readonly csrf: string;
+        readonly fetcher?: typeof fetch | undefined;
+        readonly onSettled: () => void;
+      }
+    | undefined;
 }) {
   const comps = detail.order.batches.flatMap((batch) => batch.compedItems);
-  if (comps.length === 0) return null;
+  // Batch 70: comps undone stay listed, with their reversal; the bill no longer carries them.
+  const undone = detail.order.batches.flatMap((batch) => batch.compReversals);
+  if (comps.length === 0 && undone.length === 0) return null;
   const names = new Map(detail.lines.items.map((line) => [line.orderItemReference, line.name]));
   return (
     <ul className="order-comp-records" aria-label={t("Comps and discounts")}>
@@ -1885,6 +1900,35 @@ function CompRecordsNote({
           <span className="bop-amount">
             {"−" +
               orderMoney({ amountMinor: comp.amountMinor, currencyCode: "CAD" }) +
+              " " +
+              t("incl. tax")}
+          </span>
+          {undo !== undefined &&
+          comp.reversible === true &&
+          comp.reductionReference !== undefined ? (
+            <CompUndoAction
+              orderReference={detail.order.orderReference}
+              reductionReference={comp.reductionReference}
+              dish={names.get(comp.orderItemReference) ?? t("Dish")}
+              amountMinor={comp.amountMinor}
+              discount={comp.kind !== "Comp"}
+              csrf={undo.csrf}
+              fetcher={undo.fetcher}
+              onSettled={undo.onSettled}
+            />
+          ) : null}
+        </li>
+      ))}
+      {undone.map((entry, index) => (
+        <li key={"undone:" + entry.orderItemReference + ":" + String(index)} data-undone="">
+          <span>
+            {compRecordLabel(names.get(entry.orderItemReference) ?? t("Dish"), entry, undefined) +
+              " · " +
+              compUndoneText(entry, timeZone)}
+          </span>{" "}
+          <span className="bop-amount">
+            {"+" +
+              orderMoney({ amountMinor: entry.amountMinor, currencyCode: "CAD" }) +
               " " +
               t("incl. tax")}
           </span>
@@ -6026,7 +6070,11 @@ export function CurrentOrderQueuePage({
                         position={detail.paymentPosition}
                         fetcher={fetcher}
                       />
-                      <CompRecordsNote detail={detail} timeZone={timeZone} />
+                      <CompRecordsNote
+                        detail={detail}
+                        timeZone={timeZone}
+                        undo={{ csrf, fetcher, onSettled: () => reload(after) }}
+                      />
                       <WithRoundPhones
                         csrf={csrf}
                         diningSessionReference={detail.order.diningSessionReference}

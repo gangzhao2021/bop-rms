@@ -200,12 +200,13 @@ it("Coordinator 2026-10-30: a refusal names what to do instead, with the way the
   // Paid: money back from the table's payment, on the order's page.
   expect(notice("AlreadyPaid", [])).toContain('href="/operations/orders/' + id(1) + '"');
   expect(notice("AlreadyPaid", [])).toContain("Give money back from the payment");
-  // DEC-KITCHEN-ONE-TAP: a comped dish stays on the bill; nothing more to comp, nobody to ask.
+  // Batch 70 (DEC-COMP-REVERSAL): a comped dish comes off only by a manager, its comp undone with
+  // it; nothing more to comp.
   const comped = notice("Comped", []);
-  expect(comped).toContain("stays on the bill at that price");
+  expect(comped).toContain("only a manager can take it off the bill");
   expect(comped).not.toContain("Ask a manager to comp them.");
   expect(comped).not.toContain("Comp these dishes");
-  expect(payLaterRemoveFailureText("Comped")).toContain("tell the kitchen");
+  expect(payLaterRemoveFailureText("Comped")).toContain("its comp is undone with it");
 });
 
 // v15 b20 live check: the panel read "1 × Beef noodles (TEST) · $14.13" and the button "Take the

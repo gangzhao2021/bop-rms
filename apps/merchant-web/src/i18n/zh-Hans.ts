@@ -6584,10 +6584,10 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "这张订单在显示后有变动。请刷新后再试。",
   "These dishes were already made or served, so they stay on the bill. To not charge the table for them, comp them with a reason instead; the comp is recorded.":
     "这些菜已经做好或上桌，所以留在账单上。如果不想向这桌收这些菜的钱，请改为填写原因免单，免单会被记录。",
-  "A manager comped or discounted this dish, so it stays on the bill at that price and on the kitchen's board. If the guests don't want it, tell the kitchen. Once the table pays, a manager can give the money back from the payment; it is recorded.":
-    "店长已为这道菜免单或打折，它按那个价格留在账单上，也留在厨房屏幕上。客人不要了，请告诉厨房。这桌付款后，店长可以从付款里退钱给客人，退款会被记录。",
-  "The kitchen hasn't marked {dishes} started. Once comped or discounted, a dish can't come off the bill. If the guests may not want it, take it off the bill instead, so the kitchen stops it.":
-    "厨房还没标记开始做{dishes}。免单或打折后，这道菜就不能从账单取消了。客人可能不要的话，请改为从账单取消，厨房就会停做。",
+  "A manager comped or discounted this dish, so only a manager can take it off the bill: its comp is undone with it, and both are recorded. A dish the guest paid for with points stays on the bill.":
+    "店长已为这道菜免单或打折，所以只有店长可以把它从账单取消：免单会一起撤销，两者都会被记录。客人用积分抵扣的菜留在账单上。",
+  "The kitchen hasn't marked {dishes} started. If the guests may not want it, take it off the bill instead, so the kitchen stops it.":
+    "厨房还没标记开始做{dishes}。客人可能不要的话，请改为从账单取消，厨房就会停做。",
   "This table has paid, so dishes can't come off its bill. A manager gives the guest money back from the table's payment instead; it is recorded.":
     "这桌已经付款，菜不能再从账单删除。请店长改为从这桌的付款里退钱给客人，退款会被记录。",
   "Comp these dishes": "为这些菜免单",
@@ -10734,4 +10734,17 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "{channel}没有算当天收款又全部退回的 {orders}（{amount}）。结算把它们算进{channel}的实收和退款，所以那两项都多 {amount}；净实收相同。",
   "Reports lists {orders} ({amount}) taken and given back the same day apart, so its {channel} taken and refunded each read {amount} less than here. Net taken is the same.":
     "报表把当天收款又全部退回的 {orders}（{amount}）另外列出，所以报表的{channel}实收和退款都比这里少 {amount}。净实收相同。",
+  // Batch 70 (DEC-COMP-REVERSAL, runbook G15): a manager undoes a comp made by mistake.
+  "Comped by mistake": "免单操作错了",
+  "Comped the wrong dish": "免错了菜",
+  "Dish taken off the bill": "菜已从账单取消",
+  "Only a manager can undo a comp or discount.": "只有店长可以撤销免单或折让。",
+  "This table has paid. Its comps stay as they are.": "这桌已经付款，免单保持不变。",
+  "This comp was already undone. Refresh the order.": "这笔免单已经撤销。请刷新订单。",
+  Undone: "已撤销",
+  "Undo comp": "撤销免单",
+  "Undo discount": "撤销折让",
+  "{dish}: {amount} goes back on the bill. The comp stays on the record, marked undone.":
+    "{dish}：{amount} 重新算回账单。免单记录保留，标为已撤销。",
+  "Undo · bill goes up {amount}": "撤销 · 账单增加 {amount}",
 });

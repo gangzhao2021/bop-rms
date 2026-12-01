@@ -1128,6 +1128,9 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
       // absent from an older server).
       const withSoldOut =
         value !== null && typeof value === "object" && Object.hasOwn(value, "unpaidSoldOutItems");
+      // Batch 70 (DEC-COMP-REVERSAL): comps undone on this round (absent from an older server).
+      const withCompReversals =
+        value !== null && typeof value === "object" && Object.hasOwn(value, "compReversals");
       const batch = exact(value, [
         "orderBatchReference",
         "sequence",
@@ -1146,6 +1149,7 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
         ...(withWaitingSince ? ["awaitingAcceptanceSince"] : []),
         ...(withUnpaidRemoval ? ["unpaidRemovableItems", "unpaidRemovedItems"] : []),
         ...(withComps ? ["compableItems", "compedItems"] : []),
+        ...(withCompReversals ? ["compReversals"] : []),
         ...(withKitchenReceived ? ["kitchenReceivedAt"] : []),
         ...(withKitchenRelease ? ["kitchenRelease"] : []),
         ...(withRefundLate ? ["automaticRefundLate"] : []),
@@ -1190,7 +1194,13 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
                   entry !== null &&
                   typeof entry === "object" &&
                   Object.hasOwn(entry, "compedQuantity");
+                // Batch 70: the comp's record and whether this reader may undo it now.
+                const undoable =
+                  entry !== null &&
+                  typeof entry === "object" &&
+                  Object.hasOwn(entry, "reductionReference");
                 const comp = exact(entry, [
+                  ...(undoable ? ["reductionReference", "reversible"] : []),
                   "orderItemReference",
                   "kind",
                   "percent",
@@ -1249,11 +1259,87 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
                         lineQuantity: comp.lineQuantity as number,
                       }
                     : {}),
+                  ...(undoable
+                    ? {
+                        reductionReference: reference(comp.reductionReference),
+                        reversible: typeof comp.reversible === "boolean" ? comp.reversible : fail(),
+                      }
+                    : {}),
                 });
               }),
             )
           : fail()
         : Object.freeze([]);
+      const compReversals = withCompReversals
+        ? Array.isArray(batch.compReversals) && batch.compReversals.length <= 500
+          ? Object.freeze(
+              batch.compReversals.map((entry: unknown) => {
+                const undone = exact(entry, [
+                  "orderItemReference",
+                  "kind",
+                  "percent",
+                  "compedQuantity",
+                  "lineQuantity",
+                  "amountMinor",
+                  "reasonCode",
+                  "reversalReasonCode",
+                  "reversedAt",
+                  "byLabel",
+                ]);
+                const code = (value: unknown) =>
+                  typeof value === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(value);
+                const dishCount = (value: unknown) =>
+                  Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= 999;
+                if (
+                  (undone.kind !== "Comp" &&
+                    undone.kind !== "Percent" &&
+                    undone.kind !== "Amount") ||
+                  (undone.percent !== null &&
+                    (typeof undone.percent !== "number" ||
+                      !Number.isInteger(undone.percent) ||
+                      undone.percent < 1 ||
+                      undone.percent > 99)) ||
+                  (undone.compedQuantity !== null && !dishCount(undone.compedQuantity)) ||
+                  !dishCount(undone.lineQuantity) ||
+                  typeof undone.amountMinor !== "string" ||
+                  !/^[1-9][0-9]{0,15}$/u.test(undone.amountMinor) ||
+                  !code(undone.reasonCode) ||
+                  !code(undone.reversalReasonCode) ||
+                  typeof undone.reversedAt !== "string" ||
+                  !Number.isFinite(Date.parse(undone.reversedAt)) ||
+                  (undone.byLabel !== null &&
+                    (typeof undone.byLabel !== "string" || undone.byLabel.length > 120))
+                )
+                  return fail();
+                return Object.freeze({
+                  orderItemReference: reference(undone.orderItemReference),
+                  kind: undone.kind as "Comp" | "Percent" | "Amount",
+                  percent: undone.percent as number | null,
+                  compedQuantity: undone.compedQuantity as number | null,
+                  lineQuantity: undone.lineQuantity as number,
+                  amountMinor: undone.amountMinor,
+                  reasonCode: undone.reasonCode as string,
+                  reversalReasonCode: undone.reversalReasonCode as string,
+                  reversedAt: undone.reversedAt as string,
+                  byLabel: undone.byLabel as string | null,
+                });
+              }),
+            )
+          : fail()
+        : Object.freeze(
+            [] as {
+              readonly orderItemReference: string;
+              readonly kind: "Comp" | "Percent" | "Amount";
+              readonly percent: number | null;
+              readonly compedQuantity: number | null;
+              readonly lineQuantity: number;
+              readonly amountMinor: string;
+              readonly reasonCode: string;
+              readonly reversalReasonCode: string;
+              readonly reversedAt: string;
+              readonly byLabel: string | null;
+            }[],
+          );
       if ((compableItems.length > 0 || compedItems.length > 0) && item.orderType !== "DineIn")
         return fail();
       const awaitingAcceptanceSince = withWaitingSince ? batch.awaitingAcceptanceSince : null;
@@ -1421,6 +1507,8 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
         compableItems,
         /** Comps and discounts on this round (tax included), never removed. */
         compedItems,
+        /** Batch 70 (DEC-COMP-REVERSAL): comps undone on this round, with why, when and who. */
+        compReversals,
         /**
          * WP-2423 M04: paid and accepted, still on its way to the kitchen (null once there, or from
          * an older server). "NotInKitchen": a minute after acceptance it has not arrived.

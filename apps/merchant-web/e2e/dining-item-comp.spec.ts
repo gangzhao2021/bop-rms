@@ -218,10 +218,11 @@ test("@production a manager discounts a started dish from the Tables page; only 
   await group.getByLabel(/Synthetic boiled fish/u).check();
   const removableNote = group.getByRole("note").filter({ hasText: "hasn't marked" });
   await expect(removableNote).toHaveCount(0);
-  // A comped dish can't come off the bill afterwards: said before, while removal is still open.
+  // A dish the kitchen hasn't started may simply come off the bill instead: said before the comp.
+  // (Batch 70: a comped dish can still come off later, by a manager, with its comp undone.)
   await group.getByLabel(/Synthetic mapo tofu/u).check();
   await expect(removableNote).toContainText(
-    "The kitchen hasn't marked Synthetic mapo tofu started. Once comped or discounted, a dish can't come off the bill.",
+    "The kitchen hasn't marked Synthetic mapo tofu started. If the guests may not want it, take it off the bill instead",
   );
   await group.getByLabel(/Synthetic mapo tofu/u).uncheck();
   await expect(removableNote).toHaveCount(0);

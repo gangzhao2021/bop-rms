@@ -642,7 +642,7 @@ export function ItemCompAction({
       {stillRemovable.length > 0 ? (
         <p role="note">
           {t(
-            "The kitchen hasn't marked {dishes} started. Once comped or discounted, a dish can't come off the bill. If the guests may not want it, take it off the bill instead, so the kitchen stops it.",
+            "The kitchen hasn't marked {dishes} started. If the guests may not want it, take it off the bill instead, so the kitchen stops it.",
             { dishes: stillRemovable.map((line) => line.name).join(listSeparator()) },
           )}
         </p>
