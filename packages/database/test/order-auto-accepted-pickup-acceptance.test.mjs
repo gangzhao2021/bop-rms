@@ -743,9 +743,10 @@ it("the card machine, changed stock and a large order each leave it to a person,
     const large = await seedPaidPickup({ quantity: 16 });
     const fifteen = await seedPaidPickup({ quantity: 15 });
     // Recorded on the card machine: staff accept it themselves, and no reason is said.
-    await world.seedCardMachinePayment(machine);
+    // The event is the one the machine's record publishes (batch 70: its record is read first).
+    const { event: machinePaid } = await world.seedCardMachinePayment(machine);
     assert.equal(
-      (await transactions().run((tx) => paid.consume(tx, machine.event))).result.status,
+      (await transactions().run((tx) => paid.consume(tx, machinePaid))).result.status,
       "AwaitingOrderAcceptance",
     );
     assert.deepEqual(await acceptances(machine), []);

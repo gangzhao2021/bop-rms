@@ -25,7 +25,11 @@ import {
   createKitchenWorkLifecycleService,
   createPostgresKitchenWorkLifecycleStore,
 } from "../../rms/kitchen/src/index.ts";
-import { createPostgresCapturedBatchPaymentSource } from "../../rms/payment/src/index.ts";
+import {
+  createCardMachinePaymentEnvelope,
+  createPostgresCapturedBatchPaymentSource,
+  createPostgresCardMachinePaymentStore,
+} from "../../rms/payment/src/index.ts";
 import { recordStorePresence } from "../../rms/store/src/index.ts";
 import { createCustomerSubmissionInventoryFinalizer } from "../../../apps/api/src/customer-submission-inventory-finalizer.ts";
 import { appendEventInTransaction } from "../../bop/eventing/src/index.ts";
@@ -1067,17 +1071,22 @@ export async function withAutoAcceptWorld({ caseId, orderType }, work) {
       /**
        * TEST-ONLY money fixture: this order's payment recorded on the card machine, the quickest owner
        * fact Payment reads as paid another way. `refundedMinor`: also refunded there already.
+       * Returns `event`, the PaymentSucceeded the card-machine record publishes (batch 70: readers
+       * read a Batch's card-machine record first, so the paid event is the machine's own, as the
+       * counter's staff path emits it; the online event seeded beside it is a test-only shortcut
+       * 2001_004 refuses in the pilot).
        */
       const seedCardMachinePayment = async (order, { refundedMinor = null } = {}) => {
         const intent = (
           await query(
-            "SELECT t.payment_intent_id::text AS intent,t.payment_attempt_id::text AS attempt,i.payment_operation_id::text AS operation FROM rms_payment.payment_terminal_fact t JOIN rms_payment.payment_intent i ON i.payment_intent_id=t.payment_intent_id WHERE t.order_id=$1",
+            'SELECT t.payment_intent_id::text AS intent,t.payment_attempt_id::text AS attempt,i.payment_operation_id::text AS operation,i.guest_session_id::text AS guest,i.source_cart_id::text AS cart,i.source_cart_version::int AS "cartVersion",i.quote_id::text AS quote,i.capacity_allocation_id::text AS capacity,to_char(i.prepared_at AT TIME ZONE \'UTC\',\'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"\') AS "committedAt",to_char(i.capacity_expires_at AT TIME ZONE \'UTC\',\'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"\') AS "capacityExpiresAt" FROM rms_payment.payment_terminal_fact t JOIN rms_payment.payment_intent i ON i.payment_intent_id=t.payment_intent_id WHERE t.order_id=$1',
             [order.orderReference],
           )
         )[0];
         const payment = fresh();
         const total = order.items.reduce((sum, item) => sum + item.pricing.total.amountMinor, 0n);
-        const at = time(-minutes(40));
+        // Taken on the machine just after checkout held the order (a payment never predates it).
+        const at = new Date(Date.parse(intent.committedAt) + 1000).toISOString();
         await admin.query("SET session_replication_role = replica");
         try {
           await admin.query(
@@ -1100,20 +1109,22 @@ export async function withAutoAcceptWorld({ caseId, orderType }, work) {
                 orderReference: order.orderReference,
                 orderBatchReference: order.orderBatchReference,
                 submissionReference: order.submissionReference,
-                sourceCartReference: fresh(),
-                sourceCartVersion: 1,
+                // The order's own cart, quote, guest and capacity, as the counter's record names them.
+                sourceCartReference: intent.cart,
+                sourceCartVersion: intent.cartVersion,
                 brandReference: scope.brandReference,
                 storeReference: scope.storeReference,
-                guestSessionReference: fresh(),
-                quoteReference: fresh(),
-                capacityAllocationReference: fresh(),
+                guestSessionReference: intent.guest,
+                quoteReference: intent.quote,
+                capacityAllocationReference: intent.capacity,
                 readiness: "PaymentPending",
                 transactionBoundary: "OrderSubmissionPaymentPreparation",
                 orderAllocation: { amountMinor: String(total), currencyCode: "CAD" },
                 tip: { amountMinor: "0", currencyCode: "CAD" },
                 total: { amountMinor: String(total), currencyCode: "CAD" },
-                committedAt: at,
-                capacityExpiresAt: new Date(Date.parse(at) + minutes(30)).toISOString(),
+                // The order's capacity hold, as checkout held it when the order was paid.
+                committedAt: intent.committedAt,
+                capacityExpiresAt: intent.capacityExpiresAt,
                 sourceDigest: hashText("preparation" + payment),
               }),
               total,
@@ -1137,7 +1148,7 @@ export async function withAutoAcceptWorld({ caseId, orderType }, work) {
                 hashText("fixture-refund" + payment),
                 fresh(),
                 refundedMinor === "All" ? total : refundedMinor,
-                time(-minutes(35)),
+                new Date(Date.parse(at) + 1000).toISOString(),
                 fresh(),
                 fresh(),
               ],
@@ -1145,7 +1156,13 @@ export async function withAutoAcceptWorld({ caseId, orderType }, work) {
         } finally {
           await admin.query("SET session_replication_role = origin");
         }
-        return { total };
+        const record = await transactions().run((tx) =>
+          createPostgresCardMachinePaymentStore({
+            scope: ownerScope,
+            authorize: async () => true,
+          }).loadByIntent(tx, intent.intent),
+        );
+        return { total, event: createCardMachinePaymentEnvelope(record) };
       };
       /** Kitchen's decision for a round it does not make (a bottled drink), as intake records it. */
       const seedNotPrepared = async (order) => {
