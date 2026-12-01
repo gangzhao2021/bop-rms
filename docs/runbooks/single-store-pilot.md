@@ -857,14 +857,23 @@ at the table before entering anything, so nothing is made or charged twice:
 3. If it offers **Add them to this round**: use it. Nothing is retyped, and the phone can't double it.
 4. If the guest's round shows unpaid on the table: don't enter it again and don't cancel it. Open the
    table's order (`Tables` → `Take payment on the table's order`, or `Orders`) → the round →
-   **Take payment at the table** (在桌边收款). It shows the amount with the tip the guest chose. If it
-   says the guest started paying on their phone, ask them first. Charge it on the card machine, then
-   `Paid on card machine` (or choose Cash, enter what they handed you, `Cash received`). The round goes
-   to the kitchen paid, and the guest's phone can no longer pay it.
-   - "The guest just paid for this round on their phone": the phone payment won. Nothing was recorded;
-     refund the card machine charge on the machine.
-   - "still going through": nothing was recorded. Ask the guest, wait a minute, try again; if their phone
-     payment goes through, refund the machine charge on the machine.
+   **Take payment at the table** (在桌边收款). Opening it settles the guest's phone payment first, so you
+   know before you charge anything. It shows the amount with the tip the guest chose. Charge it on the
+   card machine, then `Paid on card machine` (or choose Cash, enter what they handed you, `Cash received`).
+   The round goes to the kitchen paid, and the guest's phone can no longer pay it (their phone says staff
+   already took payment). While the card service is down, a guest whose phone couldn't start paying is
+   taken this way too: nothing needs the card service.
+   - "The guest tried to pay on their phone and it didn't go through": tell them you're taking it here.
+   - "may still go through, so don't charge the card machine or take cash yet": don't charge. Ask the
+     guest to check their phone, then `Check again` in a minute. If the card service stays down until the
+     round's time to pay ends, a manager cancels the round after checking with the guest, then you enter
+     it for the table and charge it on the card machine; a phone charge that still arrives is refunded
+     automatically.
+   - "The guest already paid for this round on their phone": don't charge it.
+   - "The guest just paid for this round on their phone" after you recorded: nothing was recorded; refund
+     the card machine charge on the machine.
+   - "still going through" after you recorded: nothing was recorded. Ask the guest, wait a minute, try
+     again; if their phone payment goes through, refund the machine charge on the machine.
 5. From the second guest, tell the manager: it is probably system-wide. From the third failed start within
    10 minutes Home also says so (**Guests' phone payments are not starting**, see
    [the alert](#alert-payment-starts-failing)). The manager can set dine-in payment timing to pay at the end
