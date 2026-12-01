@@ -22,6 +22,9 @@ import {
 import { recordPaperOrderPayment } from "../../../apps/api/src/merchant-paper-order-payment.ts";
 import { createMerchantPaperOrderHandover } from "../../../apps/api/src/merchant-paper-order-handover.ts";
 import { listPaperOrderHandovers } from "../../rms/ordering/src/index.ts";
+import { createPaperPickupHandOver } from "../../../apps/api/src/paper-handover-follow-through.ts";
+import { appendAuditRecordInTransaction } from "../../bop/audit/src/index.ts";
+import { pickupHandoffAuditDetails } from "../../rms/fulfillment/src/index.ts";
 import {
   counterOrderIntentHash,
   createMerchantCounterOrder,
@@ -799,10 +802,117 @@ export async function exerciseCounterCardMachinePayment({
     ).rows[0].n,
     0,
   );
+  // WP-2423 batch 70 final check (G5): the paper cash order was marked handed over during the
+  // outage. Once the kitchen's dishes are ready (Fulfillment's real readiness), the business
+  // worker's paper-handover step hands it over as the System, under this restricted role: Pickup
+  // records it HandedOverOnPaper in the name of the staff member who said so, when it catches up
+  // (the slip's time stays on Ordering's mark), and a second run writes nothing.
+  let paperHandedOver = false;
+  const onPickupReady = !paperCash
+    ? undefined
+    : async ({ state, source, query, readyEvent }) => {
+        const handover = marked[0];
+        // The journey's own clock: its kitchen recorded the dishes ready at its time.
+        const now = () =>
+          new Date(Math.max(Date.now(), Date.parse(readyEvent.occurredAt) + 2000)).toISOString();
+        const workstation = { deviceReference: next(), pickupLocationReference: next() };
+        const step = createPaperPickupHandOver({
+          scope: ownerScope,
+          now,
+          nextReference: next,
+          authorize: async () => true,
+          workstation,
+          installContext: async (tx, selected) => {
+            assert.deepEqual(selected, ownerScope);
+            await tx.query(
+              "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
+              [ownerScope.brandReference, ownerScope.storeReference],
+            );
+          },
+          store: {
+            sha256: sha,
+            validateCurrentSource: async (transaction, orderReference) =>
+              (await source.resolve({ transaction, query: { ...query, orderReference } }))
+                .orderType === "Pickup",
+            deriveCompletionReference: (kind, identity) => {
+              const d = sha(kind + ":" + identity).slice(7);
+              return [
+                "0190fa39",
+                d.slice(0, 4),
+                "7" + d.slice(4, 7),
+                "8" + d.slice(7, 10),
+                d.slice(10, 22),
+              ].join("-");
+            },
+            appendAudit: async (transaction, audit) =>
+              appendAuditRecordInTransaction(transaction, {
+                auditId: audit.auditReference,
+                brandId: ownerScope.brandReference,
+                storeId: ownerScope.storeReference,
+                actor: { type: "User", reference: audit.actorReference },
+                actionCode: audit.actionCode,
+                targetType: "Fulfillment",
+                targetId: audit.fulfillmentReference,
+                ...pickupHandoffAuditDetails(audit),
+                correlationId: audit.correlationReference,
+                occurredAt: audit.occurredAt,
+                sourceChannel: "SYSTEM",
+                dataClassification: "Confidential",
+                retentionPolicyCode: "FULFILLMENT_BUSINESS_RECORD",
+                retentionPolicyVersion: 1,
+              }),
+          },
+        });
+        assert.equal(state.canonicalPhase, "Ready");
+        const handoffs = async () =>
+          (
+            await admin.query(
+              `SELECT h.actor_id::text AS actor, h.handed_over_at, v.identity_check, v.reason,
+                v.verified_by_actor_id::text AS verified_by
+               FROM rms_fulfillment.pickup_handoff_record h
+               JOIN rms_fulfillment.fulfillment f ON f.brand_id=h.brand_id AND f.store_id=h.store_id
+                AND f.fulfillment_id=h.fulfillment_id
+               LEFT JOIN rms_fulfillment.pickup_in_person_verification v
+                ON v.brand_id=h.brand_id AND v.store_id=h.store_id
+                AND v.pickup_in_person_verification_id=h.pickup_in_person_verification_id
+               WHERE f.order_id=$1`,
+              [orderReference],
+            )
+          ).rows;
+        assert.deepEqual(await handoffs(), []);
+        assert.equal(await runner.run((tx) => step(tx, handover)), "Done");
+        const recorded = await handoffs();
+        assert.equal(recorded.length, 1);
+        assert.deepEqual(
+          [
+            recorded[0].actor,
+            recorded[0].identity_check,
+            recorded[0].reason,
+            recorded[0].verified_by,
+          ],
+          [handover.actorReference, "HandedOverOnPaper", "ProofNotIssued", handover.actorReference],
+        );
+        // Recorded when Pickup caught up, after the dishes were ready; the slip's time is the mark's.
+        assert.ok(recorded[0].handed_over_at.getTime() > Date.parse(handover.handedOverAt));
+        assert.deepEqual(
+          (
+            await admin.query(
+              "SELECT o.phase_after FROM rms_fulfillment.pickup_handoff_operation o JOIN rms_fulfillment.fulfillment f ON f.brand_id=o.brand_id AND f.store_id=o.store_id AND f.fulfillment_id=o.fulfillment_id WHERE f.order_id=$1",
+              [orderReference],
+            )
+          ).rows.map((row) => row.phase_after),
+          ["Completed"],
+        );
+        // The next cycle finds it handed over and writes nothing.
+        assert.equal(await runner.run((tx) => step(tx, handover)), "Done");
+        assert.equal((await handoffs()).length, 1);
+        paperHandedOver = true;
+      };
   if (positive)
     await exerciseCapturedOrderKitchen({
       // WP-2423 item 11: a paid counter order reaches the kitchen of a Store set up in the product.
       kitchenRoutingThroughProduct: true,
+      onPickupReady,
       admin,
       runner,
       role,
@@ -847,6 +957,7 @@ export async function exerciseCounterCardMachinePayment({
         });
       },
     });
+  if (positive && paperCash) assert.equal(paperHandedOver, true, "the paper order was handed over");
   if (positive) {
     // DEC-PAPER-SEND-IDEMPOTENT (v15 batch-9 L5): the paper send's answer was lost after its
     // order and payment were recorded, and the order went on (accepted, in the kitchen). Sent
