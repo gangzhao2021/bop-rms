@@ -423,6 +423,105 @@ export async function exerciseCounterCardMachinePayment({
   assert.match(waiting.orderNumber, /^[1-9][0-9]*$/u);
   assert.equal(Date.parse(waiting.payBy), Date.parse(String(clock.capacityExpiresAt)));
 
+  // WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): the manager gate of the composed command, with
+  // real sessions resolved under the restricted role. The slip took $7.00 more than the order.
+  const slipDifferences = async () =>
+    (await admin.query("SELECT count(*)::int AS n FROM rms_payment.paper_slip_difference")).rows[0]
+      .n;
+  const slipCommand = (session, runs = null) =>
+    createMerchantCardMachinePayment({
+      persistence: {
+        ...session.persistence,
+        ...(runs === null ? {} : { transactions: runs }),
+        now: () => new Date().toISOString(),
+      },
+      authentication: session.authentication,
+      admission,
+      environment: "Test",
+      nextReference: next,
+    });
+  const systemTaken = (
+    amounts.total.amountMinor +
+    (paperCash ? roundCashTotal(amounts.total.amountMinor).roundingMinor : 0n)
+  ).toString();
+  const slipTaken = (BigInt(systemTaken) + 700n).toString();
+  const slipInput = (session, extra) => {
+    const base = payInput();
+    return {
+      sessionCookie: session.sessionCookie,
+      csrf: session.csrf,
+      command: {
+        ...base.command,
+        slipAmountMinor: slipTaken,
+        slipDifferenceReason: "PriceChanged",
+        ...extra,
+      },
+    };
+  };
+  // Front of house (no payment.refund.approve): a $7.00 difference is a manager's to record, the
+  // answer carries the order's amount, and nothing is written.
+  await assert.rejects(slipCommand(counterSession)(slipInput(counterSession, {})), {
+    code: "CARD_MACHINE_SLIP_DIFFERENCE_NEEDS_MANAGER",
+    totalMinor: systemTaken,
+  });
+  // Without a reason it is asked for first, whoever records it.
+  await assert.rejects(
+    slipCommand(counterSession)(slipInput(counterSession, { slipDifferenceReason: null })),
+    { code: "CARD_MACHINE_SLIP_AMOUNT_DIFFERS", totalMinor: systemTaken },
+  );
+  assert.deepEqual(await counts(), before);
+  assert.equal(await slipDifferences(), 0);
+  // A manager (payment.refund.approve) records it as a manager. The run is rolled back so the
+  // journey goes on with the order unpaid; inside it, the difference was written as the manager's.
+  const slipManagerActor = next();
+  const slipManager = await seedMerchantAcceptanceSession({
+    admin,
+    runner,
+    role,
+    scope,
+    actor: slipManagerActor,
+    at,
+    extraPermissions: ["ordering.order.create_staff", "payment.refund.approve"],
+    referencePrefix: "01909b83",
+    sessionReferencePrefix: "01909b84",
+  });
+  const rolledBack = Symbol("rolled back");
+  let inside = null;
+  const rollingBack = {
+    run: async (work) => {
+      let result;
+      await runner
+        .run(async (tx) => {
+          result = await work(tx);
+          inside = (
+            await tx.query(
+              "SELECT difference_minor::text AS difference,approval,actor_id::text AS actor FROM rms_payment.paper_slip_difference",
+              [],
+            )
+          ).rows;
+          throw rolledBack;
+        })
+        .catch((error) => {
+          if (error !== rolledBack) throw error;
+        });
+      return result;
+    },
+  };
+  const managed = await slipCommand(slipManager, rollingBack)(slipInput(slipManager, {}));
+  assert.equal(managed.status, "Recorded");
+  assert.deepEqual(managed.slipDifference, {
+    slipTakenMinor: slipTaken,
+    differenceMinor: "700",
+    reason: "PriceChanged",
+    approval: "Manager",
+  });
+  assert.equal(inside?.length, 1);
+  assert.equal(inside[0].approval, "Manager");
+  assert.equal(inside[0].difference, "700");
+  assert.equal(inside[0].actor, slipManagerActor);
+  assert.deepEqual(await counts(), before);
+  assert.equal(await slipDifferences(), 0);
+
   // The send's own composition: the payment command at the server's total, as paid.
   const answer = await recordPaperOrderPayment(
     command,

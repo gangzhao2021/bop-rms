@@ -608,7 +608,15 @@ export function createMerchantCardMachinePayment(options: {
                   "Allow";
               return current;
             },
-            recheck: async (current) => (await current.allowed()) === true,
+            // Batch 70 review: a manager's right to record a slip difference above the staff limit
+            // is asked again before the commit, as the counter-order permission is. Withdrawn
+            // meanwhile, nothing is recorded (the staff member tries again and is told to fetch a
+            // manager).
+            recheck: async (current) =>
+              (await current.allowed()) === true &&
+              (!manager ||
+                (await current.authorizeAction(paperSlipDifferenceManagerPermission))?.effect ===
+                  "Allow"),
             denied: () => fail("CARD_MACHINE_PERMISSION_DENIED"),
           },
           async (authority) => {
