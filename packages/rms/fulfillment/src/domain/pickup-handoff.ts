@@ -58,7 +58,13 @@ export interface PickupInPersonVerificationRecord {
    * OrderNumberCalled (WP-2423 M21): a counter order with no pickup code; staff called its number
    * and handed it to the customer who answered. Only while no proof was ever issued.
    */
-  readonly identityCheck: "OrderNumberAndName" | "OrderNumberAndPhoneLast4" | "OrderNumberCalled";
+  /**
+   * HandedOverOnPaper (WP-2423 batch 70 review, runbook gap G5): a counter order taken on paper
+   * during an outage and handed over then; the staff member who entered it said so. Only while no
+   * proof was ever issued.
+   */
+  readonly identityCheck:
+    "OrderNumberAndName" | "OrderNumberAndPhoneLast4" | "OrderNumberCalled" | "HandedOverOnPaper";
   /**
    * CodeLocked (WP-2423): five wrong pickup codes locked code checks for a still-valid proof.
    * CodeNotShown (WP-2423): the proof is still valid and unlocked but the customer cannot show it;
@@ -510,9 +516,11 @@ export function parsePickupInPersonVerificationRecord(
     raw.verificationMethod !== "InPerson" ||
     (raw.identityCheck !== "OrderNumberAndName" &&
       raw.identityCheck !== "OrderNumberAndPhoneLast4" &&
-      raw.identityCheck !== "OrderNumberCalled") ||
-    // A called number is a check only for an order that never had a pickup code.
-    (raw.identityCheck === "OrderNumberCalled" && raw.reason !== "ProofNotIssued") ||
+      raw.identityCheck !== "OrderNumberCalled" &&
+      raw.identityCheck !== "HandedOverOnPaper") ||
+    // A called number (or a paper handover) is a check only for an order that never had a code.
+    ((raw.identityCheck === "OrderNumberCalled" || raw.identityCheck === "HandedOverOnPaper") &&
+      raw.reason !== "ProofNotIssued") ||
     (raw.reason !== "ProofExpired" &&
       raw.reason !== "ProofNotIssued" &&
       raw.reason !== "CodeLocked" &&

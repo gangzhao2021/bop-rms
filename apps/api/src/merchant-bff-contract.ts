@@ -114,6 +114,7 @@ import type {
   createMerchantPaperPaidAtCheck,
   createMerchantRoundPaymentPreview,
 } from "./merchant-card-machine-payment.js";
+import type { createMerchantPaperOrderHandover } from "./merchant-paper-order-handover.js";
 import type { createMerchantCardMachineCancellationRefund } from "./merchant-card-machine-refund.js";
 import type { createMerchantCardMachineOrdinaryRefund } from "./merchant-card-machine-ordinary-refund.js";
 import type { createMerchantUnmatchedCaptureRefund } from "./merchant-unmatched-capture-refund.js";
@@ -588,6 +589,11 @@ export interface MerchantBffRouterOptions {
    * payment record will check it), so a certain refusal never leaves it placed and unpaid.
    */
   readonly paperPaidAtCheck?: ReturnType<typeof createMerchantPaperPaidAtCheck>;
+  /**
+   * WP-2423 batch 70 review (runbook gap G5): a paper order already made and handed over (or
+   * served) during the outage is recorded so, with the slip's time, when staff enter it.
+   */
+  readonly paperOrderHandover?: ReturnType<typeof createMerchantPaperOrderHandover>;
   /** WP-2423 Q7: staff record the card-machine refund of a cancelled card-machine order. */
   readonly cardMachineRefund?: ReturnType<typeof createMerchantCardMachineCancellationRefund>;
   /** WP-2423 item 4: staff record an item refund of a card-machine payment made on the machine. */

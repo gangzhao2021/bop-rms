@@ -20,6 +20,8 @@ import {
   createMerchantPaperPaidAtCheck,
 } from "../../../apps/api/src/merchant-card-machine-payment.ts";
 import { recordPaperOrderPayment } from "../../../apps/api/src/merchant-paper-order-payment.ts";
+import { createMerchantPaperOrderHandover } from "../../../apps/api/src/merchant-paper-order-handover.ts";
+import { listPaperOrderHandovers } from "../../rms/ordering/src/index.ts";
 import {
   counterOrderIntentHash,
   createMerchantCounterOrder,
@@ -87,6 +89,9 @@ export async function exerciseCounterCardMachinePayment({
     "GRANT SELECT,INSERT ON rms_payment.card_machine_payment,rms_payment.card_machine_refund,rms_payment.paper_slip_difference,rms_ordering.counter_order_entry TO " +
       role,
   );
+  // WP-2423 batch 70 review (G5): a paper order already handed over (pilot-acl-additions, api
+  // SELECT/INSERT).
+  await admin.query("GRANT SELECT,INSERT ON rms_ordering.paper_order_handover TO " + role);
   // WP-2423 Q7 slice 2: the staff record of a dine-in round (pilot-acl-additions, api SELECT).
   await admin.query("GRANT SELECT ON rms_ordering.staff_dining_round_entry TO " + role);
   // v15 batch 7 (merged tables' rounding on the order read; pilot-acl-additions, api SELECT).
@@ -558,6 +563,74 @@ export async function exerciseCounterCardMachinePayment({
     events: before.events + 1,
     audits: before.audits + 1,
   });
+  // WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT, runbook gap G5): the staff member who entered
+  // it says it was already made and handed over during the outage, at the slip's time. Ordering
+  // records it once, append-only, in their name (a real session under the restricted role); the
+  // System then finishes the round in Kitchen and Pickup from this fact.
+  const handovers = async () =>
+    (await admin.query("SELECT count(*)::int AS n FROM rms_ordering.paper_order_handover")).rows[0]
+      .n;
+  const markHandedOver = createMerchantPaperOrderHandover({
+    persistence: { ...counterSession.persistence, now: () => new Date().toISOString() },
+    authentication: counterSession.authentication,
+    nextReference: next,
+  });
+  const markInput = {
+    sessionCookie: counterSession.sessionCookie,
+    csrf: counterSession.csrf,
+    orderReference,
+    orderBatchReference: String(batch.orderBatchReference),
+    handedOverAt: paperTakenAt,
+  };
+  // A time after now, or one past the back-entry window, is refused and nothing is written.
+  for (const handedOverAt of [
+    new Date(Date.now() + 5 * 60_000).toISOString(),
+    new Date(Date.now() - 73 * 60 * 60_000).toISOString(),
+  ])
+    await assert.rejects(markHandedOver({ ...markInput, handedOverAt }), {
+      code: "PAPER_ORDER_HANDOVER_INPUT_INVALID",
+    });
+  assert.equal(await handovers(), 0);
+  assert.deepEqual(await markHandedOver(markInput), {
+    status: "Created",
+    handedOverAt: paperTakenAt,
+  });
+  // Sent again (a lost answer), it is the same record.
+  assert.deepEqual(await markHandedOver(markInput), {
+    status: "AlreadyRecorded",
+    handedOverAt: paperTakenAt,
+  });
+  assert.equal(await handovers(), 1);
+  const marked = await runner.run((tx) =>
+    listPaperOrderHandovers(tx, ownerScope, { orderReferences: [orderReference] }),
+  );
+  assert.deepEqual(
+    marked.map((entry) => [
+      entry.orderBatchReference,
+      entry.orderType,
+      entry.handedOverAt,
+      entry.actorReference,
+    ]),
+    [[String(batch.orderBatchReference), "Pickup", paperTakenAt, marked[0]?.actorReference]],
+  );
+  assert.notEqual(marked[0]?.actorReference, merchant.actorReference);
+  assert.equal(
+    (
+      await admin.query(
+        "SELECT count(*)::int AS n FROM platform_audit.audit_record WHERE action_code='ORDERING_PAPER_ORDER_HANDED_OVER' AND reason_code='HANDED_OVER_DURING_OUTAGE'",
+      )
+    ).rows[0].n,
+    1,
+  );
+  // Append-only: never changed or removed, even by the owner.
+  await assert.rejects(
+    admin.query("UPDATE rms_ordering.paper_order_handover SET handed_over_at=now()"),
+    /append-only/u,
+  );
+  await assert.rejects(
+    admin.query("DELETE FROM rms_ordering.paper_order_handover"),
+    /append-only/u,
+  );
   // The same staff command replays; another payment of the same Batch is refused.
   assert.equal((await command(payInput())).status, "AlreadyRecorded");
   await assert.rejects(command(payInput({ operationReference: id(2), takenAt: null })), {
@@ -951,6 +1024,48 @@ async function exerciseCounterUnpaidCancellation({
   const unpaid = await listed();
   assert.equal(unpaid?.currentPhase, "Submitted");
   assert.equal(unpaid.counter.recordedAfterOutage, false);
+  // WP-2423 batch 70 review (G5): only an order entered from paper can be marked as handed over
+  // during an outage; this live counter order is refused, as the pilot API role (rendered ACL), and
+  // the database refuses the row even outside the product.
+  await assert.rejects(
+    createMerchantPaperOrderHandover({
+      persistence: { ...managerSession.persistence, now: () => new Date().toISOString() },
+      authentication: managerSession.authentication,
+      nextReference: next,
+    })({
+      sessionCookie: managerSession.sessionCookie,
+      csrf: managerSession.csrf,
+      orderReference,
+      orderBatchReference: String(batch.orderBatchReference),
+      handedOverAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+    }),
+    { code: "PAPER_ORDER_HANDOVER_NOT_PAPER" },
+  );
+  await assert.rejects(
+    pilot.runner.run(async (tx) => {
+      await tx.query(
+        "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
+        [scope.brandReference, scope.storeReference],
+      );
+      return tx.query(
+        "INSERT INTO rms_ordering.paper_order_handover VALUES ($1,$2,$3,$4,'Pickup',date_trunc('milliseconds',now())-interval '10 minutes',$5,date_trunc('milliseconds',now()),$6)",
+        [
+          scope.brandReference,
+          scope.storeReference,
+          orderReference,
+          String(batch.orderBatchReference),
+          manager,
+          next(),
+        ],
+      );
+    }),
+    /not for a round entered from paper/u,
+  );
+  assert.equal(
+    (await admin.query("SELECT count(*)::int AS n FROM rms_ordering.paper_order_handover")).rows[0]
+      .n,
+    0,
+  );
   assert.equal(unpaid.counter.canCancelUnpaid, true);
   assert.equal(unpaid.counter.cancelledBeforePayment, null);
   const heldBefore = await reserved();

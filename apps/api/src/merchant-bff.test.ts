@@ -3684,6 +3684,7 @@ async function serveCounter(
     | "staffDiningRound"
     | "paperPaidAtCheck"
     | "roundPaymentPreview"
+    | "paperOrderHandover"
   > = {},
 ) {
   const app = express();
@@ -3703,6 +3704,107 @@ async function serveCounter(
   if (!address || typeof address === "string") throw new Error("listener unavailable");
   return `http://127.0.0.1:${address.port}`;
 }
+it("WP-2423 batch 70 review (G5): a paper send says it was already handed over; the order stands whether or not it is recorded", async () => {
+  const order = "0190fa01-0000-7000-8000-000000000011",
+    batch = "0190fa01-0000-7000-8000-000000000012";
+  const placed = {
+    status: "Placed" as const,
+    orderReference: order,
+    orderBatchReference: batch,
+    orderNumber: "14",
+    orderVersion: 1,
+    orderMinor: "1000",
+    tipMinor: "0",
+    totalMinor: "1000",
+    payBy: "2026-10-13T18:30:00.000Z",
+    recordedAfterOutage: true,
+  };
+  const counterOrder = vi.fn<NonNullable<MerchantBffRouterOptions["counterOrder"]>>(
+    async () => placed,
+  );
+  const paid = {
+    status: "Recorded" as const,
+    orderReference: order,
+    orderBatchReference: batch,
+    amountMinor: "1000",
+    recordingReason: "RecordedAfterOutage" as const,
+    takenAt: "2026-10-13T16:00:00.000Z",
+    recordedAt: "2026-10-13T18:01:00.000Z",
+  };
+  const cardMachinePayment = vi.fn<NonNullable<MerchantBffRouterOptions["cardMachinePayment"]>>(
+    async () => paid,
+  );
+  const paperOrderHandover = vi.fn<NonNullable<MerchantBffRouterOptions["paperOrderHandover"]>>(
+    async () => ({ status: "Created" as const, handedOverAt: "2026-10-13T16:00:00.000Z" }),
+  );
+  const root = await serveCounter({
+    counterOrder,
+    cardMachinePayment,
+    paperPaidAtCheck: async () => undefined,
+    paperOrderHandover,
+  });
+  const headers = {
+    ...safeHeaders,
+    Cookie: "__Host-bop-merchant=" + sessionCookie,
+    "X-BOP-CSRF": csrf,
+    "Content-Type": "application/json",
+  };
+  const body = {
+    operationReference: "0190fa01-0000-7000-8000-000000000013",
+    lines: [],
+    recordedAfterOutage: true,
+    paperPayment: {
+      operationReference: "0190fa01-0000-7000-8000-000000000014",
+      tender: "CardMachine",
+      slipReference: "A1B2",
+      takenAt: "2026-10-13T16:00:00.000Z",
+    },
+    paperHandedOver: { handedOverAt: "2026-10-13T16:00:00.000Z" },
+  };
+  const submit = (value: unknown) =>
+    request(root, "/merchant/counter/orders", {
+      method: "POST",
+      body: JSON.stringify(value),
+      headers,
+    });
+  const answered = await submit(body);
+  expect(answered.status).toBe(200);
+  const json = (await answered.json()) as Record<string, unknown>;
+  expect(json.handover).toEqual({ status: "Recorded", handedOverAt: "2026-10-13T16:00:00.000Z" });
+  // The order command never sees the field; the mark is recorded for the placed round.
+  expect(counterOrder.mock.calls[0]?.[0].command).not.toHaveProperty("paperHandedOver");
+  expect(paperOrderHandover).toHaveBeenCalledWith({
+    sessionCookie,
+    csrf,
+    orderReference: order,
+    orderBatchReference: batch,
+    handedOverAt: "2026-10-13T16:00:00.000Z",
+  });
+  // Not recorded: the order and its payment stand, and the answer says so.
+  paperOrderHandover.mockRejectedValueOnce(new Error("synthetic-private"));
+  const failed = await submit(body);
+  expect(failed.status).toBe(200);
+  const failedJson = (await failed.json()) as Record<string, unknown>;
+  expect(failedJson.handoverError).toBe("handover_not_recorded");
+  expect(failedJson.payment).toMatchObject({ status: "Recorded" });
+  expect(JSON.stringify(failedJson)).not.toContain("synthetic");
+  // Only a paper order may say so, and only in its own shape; nothing is placed otherwise.
+  const calls = counterOrder.mock.calls.length;
+  for (const value of [
+    { ...body, recordedAfterOutage: false },
+    { ...body, paperHandedOver: { handedOverAt: "yesterday" } },
+    { ...body, paperHandedOver: { handedOverAt: "2026-10-13T16:00:00.000Z", by: "x" } },
+  ]) {
+    const refused = await submit(value);
+    expect(refused.status).toBe(400);
+  }
+  expect(counterOrder.mock.calls.length).toBe(calls);
+  // A send that does not say so is answered as before (no handover key).
+  const plain = await submit({ ...body, paperHandedOver: undefined });
+  const plainJson = (await plain.json()) as Record<string, unknown>;
+  expect(plainJson).not.toHaveProperty("handover");
+  expect(plainJson).not.toHaveProperty("handoverError");
+});
 it("WP-2423 Q7: protects counter order and card-machine transport and maps refusals to stable codes", async () => {
   const order = "0190fa01-0000-7000-8000-000000000001",
     batch = "0190fa01-0000-7000-8000-000000000002";

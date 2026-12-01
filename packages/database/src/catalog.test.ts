@@ -859,6 +859,8 @@ describe("migration catalog", () => {
       "2001_001_create_order_header_dining_session_index",
       "2001_001_create_paper_slip_difference",
       "2001_002_create_online_payment_start_failure",
+      "2001_002_create_paper_order_handover",
+      "2001_003_alter_pickup_in_person_handed_over_on_paper",
       "2001_003_create_order_item_price_reduction_reversal",
       "2001_004_alter_card_machine_guest_round",
     ]);

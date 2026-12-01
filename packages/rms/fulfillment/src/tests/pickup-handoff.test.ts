@@ -526,6 +526,18 @@ describe("WP-2423 in-person handoff when the customer cannot show a still-valid 
       "PICKUP_HANDOFF_INPUT_INVALID",
     );
   });
+  it("WP-2423 batch 70 review (G5): a paper handover during an outage is its own check, only without a pickup code", () => {
+    const paper: Record<string, unknown> = {
+      ...record({ identityCheck: "HandedOverOnPaper", reason: "ProofNotIssued" }),
+    };
+    delete paper.codeNotShownCause;
+    expect(parsePickupInPersonVerificationRecord(paper).identityCheck).toBe("HandedOverOnPaper");
+    for (const reason of ["ProofExpired", "CodeLocked"])
+      code(
+        () => parsePickupInPersonVerificationRecord({ ...paper, reason }),
+        "PICKUP_HANDOFF_INPUT_INVALID",
+      );
+  });
   it("still reads older in-person records that carry no cause, with the same shape", () => {
     const older: Record<string, unknown> = { ...record({ reason: "CodeLocked" }) };
     delete older.codeNotShownCause;

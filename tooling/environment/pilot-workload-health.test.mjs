@@ -126,6 +126,7 @@ it("keeps business loop reports separate and refuses arbitrary file targets", ()
       tableOnlineRefund: "business-table-online-refund.health.json",
       guestTableClose: "business-guest-table-close.health.json",
       ordinaryRefundFollowThrough: "business-ordinary-refund-follow-through.health.json",
+      paperHandover: "business-paper-handover.health.json",
       contactRetention: "business-contact-retention.health.json",
       webhookEvidenceRetention: "business-webhook-evidence-retention.health.json",
       pickupCapacitySchedule: "business-pickup-capacity-schedule.health.json",

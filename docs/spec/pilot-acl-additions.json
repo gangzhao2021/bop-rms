@@ -6248,6 +6248,24 @@
     },
     {
       "type": "table",
+      "schema": "rms_ordering",
+      "object": "paper_order_handover",
+      "column": null,
+      "privilege": "SELECT",
+      "principal": "api",
+      "approval": "Owner standing approval 2026-10-14 (\"我都批准，之后不需要问我\"); WP-2423 batch 70 review DEC-PAPER-SLIP-AMOUNT (runbook gap G5): a paper order entered after an outage records that it was already made and handed over during the outage (who said so and the slip's time), so Kitchen, Pickup and Tables finish it instead of staff closing it one by one (append-only)"
+    },
+    {
+      "type": "table",
+      "schema": "rms_ordering",
+      "object": "paper_order_handover",
+      "column": null,
+      "privilege": "INSERT",
+      "principal": "api",
+      "approval": "Owner standing approval 2026-10-14 (\"我都批准，之后不需要问我\"); WP-2423 batch 70 review DEC-PAPER-SLIP-AMOUNT (runbook gap G5): a paper order entered after an outage records that it was already made and handed over during the outage (who said so and the slip's time), so Kitchen, Pickup and Tables finish it instead of staff closing it one by one (append-only)"
+    },
+    {
+      "type": "table",
       "schema": "rms_payment",
       "object": "paper_slip_difference",
       "column": null,

@@ -8,7 +8,7 @@ import {
 } from "../../packages/rms/kitchen/src/index.ts";
 import { createPostgresOrderKitchenSourceStore } from "../../packages/rms/ordering/src/index.ts";
 import { isPilotRuntime } from "./pilot-environment.mjs";
-function createKitchenSource(resources) {
+export function createKitchenSource(resources) {
   if (!isPilotRuntime()) throw new Error("INTERNAL_KITCHEN_ONLY");
   const scope = resources.scope,
     active = () => resources.now() < resources.publicProfile.binding.validUntil;

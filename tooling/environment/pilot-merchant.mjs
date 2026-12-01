@@ -1671,6 +1671,9 @@ export async function createInternalMerchant(
               ...(counter.paperPaidAtCheck === undefined
                 ? {}
                 : { paperPaidAtCheck: counter.paperPaidAtCheck }),
+              ...(counter.paperOrderHandover === undefined
+                ? {}
+                : { paperOrderHandover: counter.paperOrderHandover }),
               // WP-2423 D1: the server accepts a card-machine-paid order or table round with its
               // payment record (staff member's acceptance authority, the Order's current version).
               ...(counter.cardMachinePayment === undefined

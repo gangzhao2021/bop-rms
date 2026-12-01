@@ -314,6 +314,7 @@ export {
   createPostgresKitchenBatchCancellation,
   listStoreKitchenBatchReceivedAt,
   listStoreKitchenOrderItemStates,
+  listKitchenBatchUnfinishedWork,
   listStoreKitchenBatchTouches,
   listStoreKitchenBatchesNotPrepared,
   listStoreKitchenBatchesWithNothingToPrepare,

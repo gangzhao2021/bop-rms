@@ -48,6 +48,7 @@ import {
 } from "../../apps/api/dist/merchant-card-machine-payment.js";
 import { createMerchantCardMachineCancellationRefund } from "../../apps/api/dist/merchant-card-machine-refund.js";
 import { createMerchantStaffDiningRound } from "../../apps/api/dist/merchant-staff-dining-round.js";
+import { createMerchantPaperOrderHandover } from "../../apps/api/dist/merchant-paper-order-handover.js";
 import { createDiningPayLaterRound } from "../../apps/api/dist/dining-pay-later-round.js";
 import { createDiningRefusedRoundTableClose } from "../../apps/api/dist/dining-refused-round-table-close.js";
 import {
@@ -332,6 +333,12 @@ export async function createInternalCounterOrder(
       pipeline,
       nextReference: reference,
       onUnexpected: (error) => reportUnexpected("INTERNAL_COUNTER_ORDER_UNAVAILABLE", error),
+    }),
+    // WP-2423 batch 70 review (G5): a paper order already handed over during the outage.
+    paperOrderHandover: createMerchantPaperOrderHandover({
+      persistence,
+      authentication,
+      nextReference: reference,
     }),
     // DEC-PAPER-ORDER-PAID-AT-SEND: a paper order's paid-at is checked before it is placed.
     paperPaidAtCheck: createMerchantPaperPaidAtCheck({

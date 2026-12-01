@@ -70,6 +70,8 @@ const moduleManifestInput =
         "order_staff_cancellation",
         "counter_order_entry",
         "staff_dining_round_entry",
+        // WP-2423 batch 70 review (G5): a paper order already handed over during the outage.
+        "paper_order_handover",
         // DEC-STAFF-ROUND-ONE-AT-A-TIME: staff rounds for one table take turns.
         "staff_dining_round_table_turn",
         "staff_dining_round_table_turn_end",

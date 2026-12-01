@@ -2520,6 +2520,17 @@ async function scanUnsupported(root, module, diagnostics) {
               "order_termination_record",
             ],
           },
+          // WP-2423 batch 70 review (G5): a paper order already handed over during the outage.
+          "src/infrastructure/persistence/paper-order-handover-store.ts": {
+            owner: "ordering",
+            tables: [
+              "paper_order_handover",
+              "order_batch",
+              "order_header",
+              "counter_order_entry",
+              "staff_dining_round_entry",
+            ],
+          },
           // WP-2423 Q7: the staff member and command behind a counter pickup order.
           "src/infrastructure/persistence/counter-order-entry-store.ts": {
             owner: "ordering",

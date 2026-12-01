@@ -60,7 +60,7 @@ const digest = (current: Preparation) =>
       }),
     )
     .digest("hex");
-function parseServeCommand(value: unknown) {
+export function parseServeCommand(value: unknown) {
   try {
     const raw = readClosedRecord(value, [
       "operationReference",
@@ -153,136 +153,170 @@ export function createMerchantDiningServeCommand(options: {
             },
           };
           authority.bind(businessTransaction);
-
-          const selected = await createPostgresMerchantOrderIndex({
-            ...scope,
-            authorize: guard,
-          }).find({ transaction: businessTransaction, orderReference: command.orderReference });
-          if (
-            !selected ||
-            selected.orderType !== "DineIn" ||
-            selected.diningSessionReference === null
-          )
-            return fail();
-          const observedAt = options.persistence.now();
-          const current = await createDiningOrderPreparationProgress({
-            ...scope,
-            authorize: guard,
-            authorizeKitchen: guard,
-          }).load({
-            transaction: businessTransaction,
-            ...scope,
-            orderReference: command.orderReference,
-            diningSessionReference: selected.diningSessionReference,
-            guestSessionReference: selected.guestSessionReference,
-            observedAt,
-          });
-          const prior = await createPostgresDiningItemServiceOperationReader({
+          return serveDiningOrderItem(businessTransaction, {
             scope,
-            authorize: guard,
-          }).load({
-            transaction: businessTransaction,
-            operationReference: command.operationReference,
-          });
-          if (prior) {
-            if (
-              String(prior.actorReference) !== String(resolved.actorReference) ||
-              String(prior.orderReference) !== command.orderReference ||
-              String(prior.orderItemReference) !== command.orderItemReference ||
-              prior.quantity !== command.quantity ||
-              prior.expectedOrderVersion !== command.expectedOrderVersion ||
-              prior.expectedItemServiceVersion !== command.expectedItemServiceVersion ||
-              prior.sessionVersion !== command.expectedSessionVersion ||
-              prior.tableAssignmentVersion !== command.expectedTableAssignmentVersion
-            )
-              return fail();
-            return Object.freeze({
-              status: "AlreadyCommitted" as const,
-              itemServiceVersion: prior.itemServiceVersion,
-            });
-          }
-          const item = current?.items.find(
-            (item) => String(item.orderItemReference) === command.orderItemReference,
-          );
-          if (!current || !item) return fail();
-          if (current.orderVersion !== command.expectedOrderVersion || item.phase !== "Ready")
-            return stale();
-          const table = await createMerchantDiningTableContext({
-            scope,
-            authorize: guard,
-            // A table checking out is still served (DEC-DINE-IN-PAY-LATER: close after serving).
-            allowClosingSession: true,
-          }).load(businessTransaction, selected.diningSessionReference, observedAt);
-          if (
-            table.sessionVersion !== command.expectedSessionVersion ||
-            table.tableAssignmentVersion !== command.expectedTableAssignmentVersion
-          )
-            return stale();
-          const record = parseDiningItemServiceRecord({
-            ...scope,
-            serviceReference: options.reference(),
-            operationReference: command.operationReference,
-            auditReference: options.reference(),
-            // WP-2423 item 8 ⑨: a merged table's dish is served at the party it joined.
-            diningSessionReference: table.diningSessionReference,
-            tableReference: table.tableReference,
-            sessionVersion: table.sessionVersion,
-            tableAssignmentVersion: table.tableAssignmentVersion,
-            orderReference: command.orderReference,
-            orderBatchReference: item.orderBatchReference,
-            orderItemReference: command.orderItemReference,
-            actorReference: resolved.actorReference,
-            expectedOrderVersion: command.expectedOrderVersion,
-            expectedItemServiceVersion: command.expectedItemServiceVersion,
-            itemServiceVersion: command.expectedItemServiceVersion + 1,
-            quantity: command.quantity,
-            purposeCode: "ServeDiningOrderItem",
-            permissionCode: "dining.item.serve",
-            servedAt: observedAt,
-            recordedAt: observedAt,
-            sourceCheckpoint: command.orderReference,
-            sourceDigest: digest(current),
-          });
-          const result = await createMerchantDiningItemServiceComposition({
-            scope,
+            actorReference: String(resolved.actorReference),
+            guard,
             now: options.persistence.now,
-            authorize: guard,
-            validateSource: async (_tx, candidate, fresh) =>
-              candidate.sourceDigest === digest(fresh) &&
-              String(candidate.sourceCheckpoint) === String(fresh.orderReference),
-            audit: async (fact) => ({
-              ...options.audit,
-              auditId: fact.auditReference,
-              brandId: fact.brandReference,
-              storeId: fact.storeReference,
-              actor: { type: "User", reference: resolved.actorReference },
-              actionCode: "DINING_ITEM_SERVED",
-              targetType: "OrderItem",
-              targetId: fact.orderItemReference,
-              correlationId: fact.operationReference,
-              occurredAt: fact.recordedAt,
-              afterSummary: { quantity: fact.quantity, version: fact.itemServiceVersion },
-              sourceChannel: "MERCHANT_WEB",
-              dataClassification: "Restricted",
-            }),
-          })
-            .commit({
-              transaction: businessTransaction,
-              record,
-              guestSessionReference: selected.guestSessionReference,
-              orderDiningSessionReference: selected.diningSessionReference,
-            })
-            .catch((error: unknown) => {
-              // M147: served (or changed) on another screen; certain, read under the item lock.
-              if (error instanceof DiningItemServiceChangedError) return stale();
-              throw error;
-            });
-          return Object.freeze({
-            status: result.status,
-            itemServiceVersion: result.record.itemServiceVersion,
+            reference: options.reference,
+            audit: options.audit,
+            command,
           });
         },
       ),
     );
   };
+}
+
+/**
+ * WP-2423 batch 70 review (runbook gap G5): one serve, in the caller's authorized transaction, as
+ * `actorReference`: the staff command below after its authorization, and the follow-through of a
+ * paper round already served during an outage (the staff member who said so).
+ */
+export async function serveDiningOrderItem(
+  businessTransaction: ConsumerTransaction,
+  input: {
+    readonly scope: {
+      readonly tenantReference: string;
+      readonly brandReference: string;
+      readonly storeReference: string;
+    };
+    readonly actorReference: string;
+    guard(): Promise<boolean>;
+    now(): string;
+    reference(): string;
+    readonly audit: Pick<
+      AppendAuditRecordInput,
+      "reasonCode" | "retentionPolicyCode" | "retentionPolicyVersion"
+    >;
+    readonly command: ReturnType<typeof parseServeCommand>;
+  },
+) {
+  const scope = input.scope,
+    guard = input.guard,
+    command = input.command;
+
+  const selected = await createPostgresMerchantOrderIndex({
+    ...input.scope,
+    authorize: guard,
+  }).find({ transaction: businessTransaction, orderReference: command.orderReference });
+  if (!selected || selected.orderType !== "DineIn" || selected.diningSessionReference === null)
+    return fail();
+  const observedAt = input.now();
+  const current = await createDiningOrderPreparationProgress({
+    ...input.scope,
+    authorize: guard,
+    authorizeKitchen: guard,
+  }).load({
+    transaction: businessTransaction,
+    ...input.scope,
+    orderReference: command.orderReference,
+    diningSessionReference: selected.diningSessionReference,
+    guestSessionReference: selected.guestSessionReference,
+    observedAt,
+  });
+  const prior = await createPostgresDiningItemServiceOperationReader({
+    scope,
+    authorize: guard,
+  }).load({
+    transaction: businessTransaction,
+    operationReference: command.operationReference,
+  });
+  if (prior) {
+    if (
+      String(prior.actorReference) !== String(input.actorReference) ||
+      String(prior.orderReference) !== command.orderReference ||
+      String(prior.orderItemReference) !== command.orderItemReference ||
+      prior.quantity !== command.quantity ||
+      prior.expectedOrderVersion !== command.expectedOrderVersion ||
+      prior.expectedItemServiceVersion !== command.expectedItemServiceVersion ||
+      prior.sessionVersion !== command.expectedSessionVersion ||
+      prior.tableAssignmentVersion !== command.expectedTableAssignmentVersion
+    )
+      return fail();
+    return Object.freeze({
+      status: "AlreadyCommitted" as const,
+      itemServiceVersion: prior.itemServiceVersion,
+    });
+  }
+  const item = current?.items.find(
+    (item) => String(item.orderItemReference) === command.orderItemReference,
+  );
+  if (!current || !item) return fail();
+  if (current.orderVersion !== command.expectedOrderVersion || item.phase !== "Ready")
+    return stale();
+  const table = await createMerchantDiningTableContext({
+    scope,
+    authorize: guard,
+    // A table checking out is still served (DEC-DINE-IN-PAY-LATER: close after serving).
+    allowClosingSession: true,
+  }).load(businessTransaction, selected.diningSessionReference, observedAt);
+  if (
+    table.sessionVersion !== command.expectedSessionVersion ||
+    table.tableAssignmentVersion !== command.expectedTableAssignmentVersion
+  )
+    return stale();
+  const record = parseDiningItemServiceRecord({
+    ...input.scope,
+    serviceReference: input.reference(),
+    operationReference: command.operationReference,
+    auditReference: input.reference(),
+    // WP-2423 item 8 ⑨: a merged table's dish is served at the party it joined.
+    diningSessionReference: table.diningSessionReference,
+    tableReference: table.tableReference,
+    sessionVersion: table.sessionVersion,
+    tableAssignmentVersion: table.tableAssignmentVersion,
+    orderReference: command.orderReference,
+    orderBatchReference: item.orderBatchReference,
+    orderItemReference: command.orderItemReference,
+    actorReference: input.actorReference,
+    expectedOrderVersion: command.expectedOrderVersion,
+    expectedItemServiceVersion: command.expectedItemServiceVersion,
+    itemServiceVersion: command.expectedItemServiceVersion + 1,
+    quantity: command.quantity,
+    purposeCode: "ServeDiningOrderItem",
+    permissionCode: "dining.item.serve",
+    servedAt: observedAt,
+    recordedAt: observedAt,
+    sourceCheckpoint: command.orderReference,
+    sourceDigest: digest(current),
+  });
+  const result = await createMerchantDiningItemServiceComposition({
+    scope,
+    now: input.now,
+    authorize: guard,
+    validateSource: async (_tx, candidate, fresh) =>
+      candidate.sourceDigest === digest(fresh) &&
+      String(candidate.sourceCheckpoint) === String(fresh.orderReference),
+    audit: async (fact) => ({
+      ...input.audit,
+      auditId: fact.auditReference,
+      brandId: fact.brandReference,
+      storeId: fact.storeReference,
+      actor: { type: "User", reference: input.actorReference },
+      actionCode: "DINING_ITEM_SERVED",
+      targetType: "OrderItem",
+      targetId: fact.orderItemReference,
+      correlationId: fact.operationReference,
+      occurredAt: fact.recordedAt,
+      afterSummary: { quantity: fact.quantity, version: fact.itemServiceVersion },
+      sourceChannel: "MERCHANT_WEB",
+      dataClassification: "Restricted",
+    }),
+  })
+    .commit({
+      transaction: businessTransaction,
+      record,
+      guestSessionReference: selected.guestSessionReference,
+      orderDiningSessionReference: selected.diningSessionReference,
+    })
+    .catch((error: unknown) => {
+      // M147: served (or changed) on another screen; certain, read under the item lock.
+      if (error instanceof DiningItemServiceChangedError) return stale();
+      throw error;
+    });
+  return Object.freeze({
+    status: result.status,
+    itemServiceVersion: result.record.itemServiceVersion,
+  });
 }

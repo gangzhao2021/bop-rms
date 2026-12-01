@@ -58,6 +58,7 @@ export async function startPilotBusinessWorker({
           directory,
           "business-ordinary-refund-follow-through",
         ),
+        paperHandover: createPilotWorkloadHealthObserver(directory, "business-paper-handover"),
         contactRetention: createPilotWorkloadHealthObserver(
           directory,
           "business-contact-retention",

@@ -194,6 +194,11 @@ export async function createInternalWorker(resources, observers = {}, options = 
           ]),
       // WP-2423 DEC-DINING-GUEST-TABLE-START: always on, so a started table is never orphaned.
       createInternalGuestTableCloseWorkload(resources, observers.guestTableClose),
+      // WP-2423 batch 70 review (runbook gap G5): always on; paper orders staff said were handed
+      // over during an outage are finished in Kitchen, Pickup and Tables from that fact.
+      ...(dependencies.createInternalPaperHandoverWorkload === undefined
+        ? []
+        : [dependencies.createInternalPaperHandoverWorkload(resources, observers.paperHandover)]),
       ...(options.cartExpiry === true ? [createInternalCartExpiryWorkload(resources)] : []),
       ...(options.diningCheckoutExpiry === true
         ? [createInternalDiningCheckoutExpiryWorkload(resources, observers.diningCheckoutExpiry)]

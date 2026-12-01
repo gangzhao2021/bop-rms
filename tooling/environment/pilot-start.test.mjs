@@ -26,6 +26,7 @@ function fixture() {
               webhookEvidenceRetention: cycle,
               pickupCapacitySchedule: cycle,
               ordinaryRefundFollowThrough: cycle,
+              paperHandover: cycle,
             },
           }
         : cycle

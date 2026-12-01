@@ -31,6 +31,7 @@ import { createInternalDiningCheckoutExpiryWorkload } from "./pilot-dining-check
 import { createInternalTableOnlineRefundWorkload } from "./pilot-table-online-refund.mjs";
 import { createInternalOrdinaryRefundFollowThroughWorkload } from "./pilot-ordinary-refund-follow-through.mjs";
 import { createInternalGuestTableCloseWorkload } from "./pilot-guest-table-close.mjs";
+import { createInternalPaperHandoverWorkload } from "./pilot-paper-handover.mjs";
 import { createInternalCartExpiryWorkload } from "./pilot-cart-expiry.mjs";
 import { createInternalPaidWithoutFulfillableInventoryWorkload } from "./pilot-paid-without-fulfillable-inventory.mjs";
 import { createInternalPickupPaymentExpiryWorkload } from "./pilot-pickup-payment-expiry.mjs";
@@ -74,6 +75,7 @@ const factories = {
   createInternalTableOnlineRefundWorkload,
   createInternalOrdinaryRefundFollowThroughWorkload,
   createInternalGuestTableCloseWorkload,
+  createInternalPaperHandoverWorkload,
   createInternalCartExpiryWorkload,
   createInternalPaidWithoutFulfillableInventoryWorkload,
   createInternalPickupPaymentExpiryWorkload,
@@ -240,6 +242,12 @@ export function composeConfiguredBusinessWorker({
       // WP-2423 DEC-DINING-GUEST-TABLE-START: the System frees guest-started tables.
       createInternalGuestTableCloseWorkload: (r, observer) =>
         f.createInternalGuestTableCloseWorkload(r, observer, account),
+      // WP-2423 batch 70 review (runbook gap G5): paper orders already handed over are finished.
+      createInternalPaperHandoverWorkload: (r, observer) =>
+        f.createInternalPaperHandoverWorkload(r, observer, {
+          createProof: proof,
+          loadWorkstation: async () => (await installation.loadMerchantRuntime()).workstation,
+        }),
       // WP-2423 Q10: always on; daily removal of checkout contacts past the 30-day retention.
       createInternalContactRetentionWorkload: (r, observer) =>
         f.createInternalContactRetentionWorkload(r, observer),

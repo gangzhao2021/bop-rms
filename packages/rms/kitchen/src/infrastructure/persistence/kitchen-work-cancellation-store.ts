@@ -841,6 +841,60 @@ export async function listStoreKitchenOrderItemStates(
 }
 
 /**
+ * WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT, runbook gap G5): the kitchen work of one round
+ * (Order batch) still to finish: each work item of its open, unclosed tickets that is neither
+ * completed nor cancelled. Read so a round entered from paper, already made and handed over during
+ * the outage, is finished as the staff member who said so (a one-tap Finish on each).
+ */
+export async function listKitchenBatchUnfinishedWork(
+  tx: ConsumerTransaction,
+  scope: { readonly brandReference: string; readonly storeReference: string },
+  orderBatchReference: string,
+): Promise<
+  readonly {
+    readonly ticketReference: string;
+    readonly orderReference: string;
+    readonly workItemReference: string;
+    readonly orderItemReference: string;
+  }[]
+> {
+  const brand = guarded(() => parseKitchenTicketReference(scope.brandReference));
+  const store = guarded(() => parseKitchenTicketReference(scope.storeReference));
+  const batch = guarded(() => parseKitchenTicketReference(orderBatchReference));
+  try {
+    await tx.query("SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)", [
+      brand,
+      store,
+    ]);
+    const result = await tx.query(
+      "SELECT t.kitchen_ticket_id::text AS ticket,t.order_id::text AS order_id," +
+        "w.kitchen_work_item_id::text AS work_item,w.order_item_id::text AS order_item " +
+        "FROM rms_kitchen.kitchen_ticket t JOIN rms_kitchen.kitchen_work_item w ON w.brand_id=t.brand_id " +
+        "AND w.store_id=t.store_id AND w.kitchen_ticket_id=t.kitchen_ticket_id " +
+        "WHERE t.brand_id=$1 AND t.store_id=$2 AND t.order_batch_id=$3 AND t.status='Open' " +
+        "AND w.status NOT IN ('Completed','Cancelled') " +
+        "AND NOT EXISTS (SELECT 1 FROM rms_kitchen.kitchen_ticket_closure c WHERE c.brand_id=t.brand_id " +
+        "AND c.store_id=t.store_id AND c.kitchen_ticket_id=t.kitchen_ticket_id) " +
+        "ORDER BY t.kitchen_ticket_id,w.order_item_id,w.kitchen_work_item_id LIMIT 201",
+      [brand, store, batch],
+    );
+    if (result.rows.length > 200) return unavailable();
+    return Object.freeze(
+      result.rows.map((row) =>
+        Object.freeze({
+          ticketReference: parseKitchenTicketReference(row.ticket),
+          orderReference: parseKitchenTicketReference(row.order_id),
+          workItemReference: parseKitchenTicketReference(row.work_item),
+          orderItemReference: parseKitchenTicketReference(row.order_item),
+        }),
+      ),
+    );
+  } catch {
+    return unavailable();
+  }
+}
+
+/**
  * WP-2423 item 8a: batches (of at most 100 order batch references) the kitchen had nothing to
  * prepare for when they reached it (a bottle, a bag fee). A pickup of such a round is ready for
  * collection at once, so the merchant queue offers handover or refund, never "cancel".

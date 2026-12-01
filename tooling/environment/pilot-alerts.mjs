@@ -32,6 +32,7 @@ const COMPONENT_NAMES = Object.freeze({
   tableOnlineRefund: "refunds to guests' cards from table payments",
   guestTableClose: "freeing tables guests started",
   ordinaryRefundFollowThrough: "sending approved refunds to guests' cards",
+  paperHandover: "finishing paper orders already handed over",
   contactRetention: "customer contact deletion",
   webhookEvidenceRetention: "old card payment message deletion",
   pickupCapacitySchedule: "pickup times",

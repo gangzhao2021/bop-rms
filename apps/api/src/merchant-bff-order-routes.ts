@@ -28,6 +28,7 @@ import {
   recordPaperOrderPayment,
   splitPaperOrderPayment,
 } from "./merchant-paper-order-payment.js";
+import { recordPaperHandover, splitPaperHandover } from "./merchant-paper-order-handover.js";
 import { CardMachineRefundCommandError } from "./merchant-card-machine-refund.js";
 import { AcceptanceHoldRefundError } from "./merchant-order-acceptance-hold-refund.js";
 import { StaffOrderCancellationError } from "./merchant-order-staff-cancellation.js";
@@ -62,6 +63,8 @@ export function orderDetailResponse(
     paymentPosition: view.paymentPosition,
     // WP-2423 M163: money taken back on this order after a refund made by mistake (absent: not read).
     ...("moneyTakenBack" in view ? { moneyTakenBack: view.moneyTakenBack } : {}),
+    // WP-2423 batch 70 review: a paper slip that took another amount (absent: not read).
+    ...("paperSlipDifferences" in view ? { paperSlipDifferences: view.paperSlipDifferences } : {}),
     // WP-2423 Q10: the pickup customer's contact for this order (detail only).
     pickupContact:
       view.pickupContact === null
@@ -239,6 +242,29 @@ export function installMerchantOrderRoutes(
   router: Router,
   options: MerchantBffRouterOptions,
 ): void {
+  /**
+   * WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT, runbook gap G5): the send said the paper order
+   * was already made and handed over during the outage; it is recorded once the order is placed.
+   * The order stands either way: not recorded, the answer says so and the page tells staff to
+   * finish it on Kitchen and Pickup (or the table) as before.
+   */
+  const paperHandoverAnswer = async (
+    handedOverAt: string | null,
+    placed: {
+      readonly orderReference: string;
+      readonly orderBatchReference: string;
+      readonly recordedAfterOutage: boolean;
+    },
+    auth: { readonly sessionCookie: unknown; readonly csrf: unknown },
+    response: ExpressResponse,
+  ) => {
+    if (handedOverAt === null || !placed.recordedAfterOutage) return {};
+    if (options.paperOrderHandover === undefined)
+      return { handoverError: "handover_not_recorded" as const };
+    return recordPaperHandover(options.paperOrderHandover, auth, placed, handedOverAt, (error) =>
+      noteFailure(response, error),
+    );
+  };
   // WP-2423 OPS-ORDER-DETAIL: one Order of the selected Store with what was ordered.
   router.get("/orders/detail", safeRead(options), (request, response) => {
     const sessionCookie = cookie(request, "__Host-bop-merchant");
@@ -514,7 +540,12 @@ export function installMerchantOrderRoutes(
     }
     // DEC-PAPER-ORDER-PAID-AT-SEND: a paper order says how it was paid during the outage, and that
     // payment is recorded with it, so a sale that already happened is never left "to charge".
-    const split = splitPaperOrderPayment(request.body, { cashAllowed: true, required: true });
+    // WP-2423 batch 70 review (G5): a paper order already handed over during the outage says so.
+    const handover = splitPaperHandover(request.body);
+    const split =
+      handover === undefined
+        ? null
+        : splitPaperOrderPayment(handover.command, { cashAllowed: true, required: true });
     if (
       split === null ||
       (split.payment !== null && (!options.cardMachinePayment || !options.paperPaidAtCheck))
@@ -555,8 +586,15 @@ export function installMerchantOrderRoutes(
               : await recordPaperOrderPayment(recordPayment, auth, result, split.payment, (error) =>
                   noteFailure(response, error),
                 );
+          const handedOver = await paperHandoverAnswer(
+            handover?.handedOverAt ?? null,
+            result,
+            auth,
+            response,
+          );
           response.set("Cache-Control", NO_STORE);
           response.json({
+            ...handedOver,
             status: result.status,
             orderReference: result.orderReference,
             orderBatchReference: result.orderBatchReference,
@@ -642,7 +680,12 @@ export function installMerchantOrderRoutes(
     }
     // DEC-PAPER-ORDER-PAID-AT-SEND: a paper round the table pays now carries how it was paid
     // (card machine only: a table's cash is taken at checkout) and is recorded with it.
-    const split = splitPaperOrderPayment(request.body, { cashAllowed: false, required: false });
+    // WP-2423 batch 70 review (G5): a paper round already served during the outage says so.
+    const handover = splitPaperHandover(request.body);
+    const split =
+      handover === undefined
+        ? null
+        : splitPaperOrderPayment(handover.command, { cashAllowed: false, required: false });
     if (
       split === null ||
       (split.payment !== null && (!options.cardMachinePayment || !options.paperPaidAtCheck))
@@ -684,9 +727,16 @@ export function installMerchantOrderRoutes(
               : await recordPaperOrderPayment(recordPayment, auth, result, split.payment, (error) =>
                   noteFailure(response, error),
                 );
+          const handedOver = await paperHandoverAnswer(
+            handover?.handedOverAt ?? null,
+            result,
+            auth,
+            response,
+          );
           response.set("Cache-Control", NO_STORE);
           response.json({
             ...paid,
+            ...handedOver,
             status: result.status,
             orderReference: result.orderReference,
             orderBatchReference: result.orderBatchReference,

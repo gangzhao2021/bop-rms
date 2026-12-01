@@ -522,6 +522,8 @@ export {
 
 // WP-2423 Q7: staff-taken counter pickup orders.
 export * from "./infrastructure/persistence/counter-order-entry-store.js";
+// WP-2423 batch 70 review (runbook gap G5): a paper order already handed over during the outage.
+export * from "./infrastructure/persistence/paper-order-handover-store.js";
 export * from "./infrastructure/persistence/staff-dining-round-entry-store.js";
 export * from "./infrastructure/persistence/staff-dining-round-table-turn-store.js";
 
