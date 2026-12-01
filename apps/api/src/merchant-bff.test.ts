@@ -1327,6 +1327,23 @@ it("WP-2423: reads one order's detail with its lines and hides other Stores' ord
     await request(root, "/merchant/orders", { headers })
   ).json()) as object;
   expect(earlierScreen).not.toHaveProperty("todayOrderCount");
+  // Batch 76: likewise the earlier days' unfinished orders the first page could not list.
+  const notListed = { ...counted, earlierDayNotListedCount: 16 };
+  queue.mockResolvedValueOnce(notListed as never);
+  const earlierAsked = (await (
+    await request(root, "/merchant/orders", {
+      headers: { ...headers, "x-bop-orders-count": "today", "x-bop-orders-earlier": "count" },
+    })
+  ).json()) as { todayOrderCount?: unknown; earlierDayNotListedCount?: unknown };
+  expect(earlierAsked).toMatchObject({ todayOrderCount: 74, earlierDayNotListedCount: 16 });
+  queue.mockResolvedValueOnce(notListed as never);
+  const dayOnly = (await (
+    await request(root, "/merchant/orders", {
+      headers: { ...headers, "x-bop-orders-count": "today" },
+    })
+  ).json()) as object;
+  expect(dayOnly).toHaveProperty("todayOrderCount", 74);
+  expect(dayOnly).not.toHaveProperty("earlierDayNotListedCount");
 });
 
 it("protects price management transport and sanitizes command failures", async () => {

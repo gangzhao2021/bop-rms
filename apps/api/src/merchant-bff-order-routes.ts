@@ -105,6 +105,11 @@ const operationOf = (command: unknown) => fieldOf(command, "operationReference")
 
 /** Batch 56: a screen that reads the day's count asks for it (`X-Bop-Orders-Count: today`). */
 export const ordersDayCountHeader = "x-bop-orders-count";
+/**
+ * Batch 76: a screen that says how many earlier days' unfinished Orders the first page could not
+ * list asks for that count (`X-Bop-Orders-Earlier: count`); an earlier screen's parser refuses it.
+ */
+export const ordersEarlierCountHeader = "x-bop-orders-earlier";
 
 function orderQueueRow(item: MerchantOrderQueueItem) {
   return {
@@ -356,6 +361,7 @@ export function installMerchantOrderRoutes(
     }
     const orderQueue = options.orderQueue;
     const dayCountAsked = rawHeaderValues(request, ordersDayCountHeader).join() === "today";
+    const earlierCountAsked = rawHeaderValues(request, ordersEarlierCountHeader).join() === "count";
     // WP-2423: the Orders list and the pickup queue each fence several Orders in their own order;
     // on a first load they run together and may deadlock. The read is rerun (nothing committed);
     // a conflict that persists is "retry later", never a permission refusal.
@@ -377,6 +383,10 @@ export function installMerchantOrderRoutes(
           // the list it knows; its parser refuses fields it does not know).
           ...(typeof view.todayOrderCount === "number" && dayCountAsked
             ? { todayOrderCount: view.todayOrderCount }
+            : {}),
+          // Batch 76: earlier days' unfinished Orders the first page left off, when asked.
+          ...(typeof view.earlierDayNotListedCount === "number" && earlierCountAsked
+            ? { earlierDayNotListedCount: view.earlierDayNotListedCount }
             : {}),
         });
       })

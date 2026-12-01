@@ -44,6 +44,49 @@ const unavailable = (): never => {
   throw new Error("MERCHANT_ORDER_QUEUE_UNAVAILABLE");
 };
 
+/**
+ * Batch 76 (b69 live, Test Merchant 2: 1 paid round waiting, 5 tables still seated from earlier
+ * days and ~65 open earlier pickups): which earlier-day Orders the first Orders page lists with
+ * today's, in this order: a round sent today, a paid round waiting, a table still seated, stock
+ * held, an open pickup. The tables still seated (Dining names at most `limit`) have their own
+ * allowance beside `limit` others: sharing the 50, they pushed open pickups off Today, and behind
+ * 50 others a seated table fell off itself. What could not be listed (a paid round waiting, stock
+ * held or an open pickup; an Order that sent a round today is today's work) is returned to be
+ * counted, so the page says how many there are rather than how many fit; those stay on the page of
+ * their own day.
+ */
+export function earlierDayListing(input: {
+  readonly carried: readonly string[];
+  readonly paidWaiting: readonly string[];
+  readonly seated: readonly string[];
+  readonly held: readonly string[];
+  readonly openPickups: readonly string[];
+  readonly limit: number;
+}): { readonly listed: readonly string[]; readonly notListed: readonly string[] } {
+  const seated = new Set(input.seated);
+  const others = new Set(
+    [...new Set([...input.carried, ...input.paidWaiting, ...input.held, ...input.openPickups])]
+      .filter((reference) => !seated.has(reference))
+      .slice(0, input.limit),
+  );
+  const listed = [
+    ...new Set([
+      ...input.carried,
+      ...input.paidWaiting,
+      ...input.seated,
+      ...input.held,
+      ...input.openPickups,
+    ]),
+  ].filter((reference) => seated.has(reference) || others.has(reference));
+  const shown = new Set([...listed, ...input.carried]);
+  const notListed = new Set(
+    [...input.paidWaiting, ...input.held, ...input.openPickups].filter(
+      (reference) => !shown.has(reference),
+    ),
+  );
+  return Object.freeze({ listed: Object.freeze(listed), notListed: Object.freeze([...notListed]) });
+}
+
 /** Scoped current owner reads, not the old immutable Submitted/Fulfilled projection. */
 export function createMerchantOrderQueueRead(options: {
   transactions: { run<T>(work: (transaction: ConsumerTransaction) => Promise<T>): Promise<T> };
@@ -140,6 +183,10 @@ export function createMerchantOrderQueueRead(options: {
         )
           heldByOrder.set(entry.orderReference, entry);
       }
+      // Batch 76 (b69 live, TM2 ~65 open earlier pickups): the earlier days' unfinished Orders are
+      // read up to this many, so the Orders page can say how many there really are when more than
+      // the first page lists are waiting (each listed one costs a full read; a count does not).
+      const earlierCountCap = 500;
       // WP-2423 (2026-11-03): an accepted pickup of an earlier day that never ended is listed too,
       // held stock or not, so a guest who paid and got nothing is not left unseen.
       const openEarlierPickups = new Set(
@@ -147,7 +194,7 @@ export function createMerchantOrderQueueRead(options: {
           ? []
           : await withOptionalRead(
               transaction,
-              () => readEarlierOpenPickupOrders(transaction, scope, today, input.limit),
+              () => readEarlierOpenPickupOrders(transaction, scope, today, earlierCountCap),
               [] as readonly string[],
             ),
       );
@@ -159,7 +206,8 @@ export function createMerchantOrderQueueRead(options: {
           ? []
           : await withOptionalRead(
               transaction,
-              () => readEarlierOrdersAwaitingPaidAcceptance(transaction, scope, today, input.limit),
+              () =>
+                readEarlierOrdersAwaitingPaidAcceptance(transaction, scope, today, earlierCountCap),
               [] as readonly string[],
             );
       const carriedOrders = new Set([
@@ -188,17 +236,18 @@ export function createMerchantOrderQueueRead(options: {
       // Order. Earlier-day Orders beyond this count stay on the page of the day they were opened.
       // A seated table comes after a paid round still waiting and before held stock and open
       // pickups: its guests are in the room.
-      const earlierList = listing
-        ? [
-            ...new Set([
-              ...carried.map((order) => order.orderReference),
-              ...earlierPaidWaiting,
-              ...seatedEarlier,
-              ...heldByOrder.keys(),
-              ...openEarlierPickups,
-            ]),
-          ].slice(0, input.limit)
-        : [];
+      // Batch 76 (b69 live, TM2): still-seated tables have their own allowance, and the earlier
+      // days' unfinished Orders the first page could not list are counted (earlierDayListing).
+      const { listed: earlierList, notListed: earlierNotListed } = listing
+        ? earlierDayListing({
+            carried: carried.map((order) => order.orderReference),
+            paidWaiting: earlierPaidWaiting,
+            seated: seatedEarlier,
+            held: [...heldByOrder.keys()],
+            openPickups: [...openEarlierPickups],
+            limit: input.limit,
+          })
+        : { listed: [] as readonly string[], notListed: [] as readonly string[] };
       const earlier = new Set(earlierList);
       const index = await orderIndex.list({
         transaction,
@@ -209,6 +258,12 @@ export function createMerchantOrderQueueRead(options: {
           ? { excludeOrderReferences: earlierList }
           : { onlyOrderReference: input.onlyOrderReference }),
       });
+      // Batch 76: those the page itself holds (a quiet Store's page reaches earlier days) are
+      // listed, so not counted again.
+      const paged = new Set(index.items.map((item) => String(item.orderReference)));
+      const earlierDayNotListedCount = earlierNotListed.filter(
+        (reference) => !paged.has(reference),
+      ).length;
       const earlierItems = [];
       if (input.afterOrderReference === null && listing)
         for (const orderReference of earlierList)
@@ -595,6 +650,13 @@ export function createMerchantOrderQueueRead(options: {
         nextAfterOrderReference: index.nextAfterOrderReference,
         /** Batch 56: how many Orders the Store has on its current business day (absent: unknown). */
         ...(todayOrderCount === null ? {} : { todayOrderCount }),
+        /**
+         * Batch 76: earlier days' unfinished Orders left off the first page (first page only;
+         * absent when there are none).
+         */
+        ...(input.afterOrderReference === null && earlierDayNotListedCount > 0
+          ? { earlierDayNotListedCount }
+          : {}),
       });
     });
 }

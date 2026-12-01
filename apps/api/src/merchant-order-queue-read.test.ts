@@ -361,11 +361,12 @@ it("v15 batch 7: an earlier day's Order with a paid round never accepted is list
     today: async () => ({ businessDate: "2026-10-15", startsAt: "2026-10-15T08:00:00.000Z" }),
   });
   const view = await run({ sessionCookie: "synthetic", afterOrderReference: null, limit: 50 });
+  // Batch 76: read up to 500 (listed up to 50), so those the first page can't list are counted.
   expect(mocks.earlierPaidWaiting).toHaveBeenCalledWith(
     expect.anything(),
     expect.objectContaining({ storeReference: id(3) }),
     expect.objectContaining({ businessDate: "2026-10-15" }),
-    50,
+    500,
   );
   expect(view.items.map((item) => [item.orderReference, item.earlierDay])).toEqual([
     [id(110), true],
@@ -455,6 +456,127 @@ it("batch 69: a table still seated from an earlier day is on the first page behi
   expect(both.items.find((item) => item.orderReference === id(120))?.listedBusinessDate).toBe(
     "2026-11-30",
   );
+});
+
+it("batch 76: still-seated tables have their own allowance and the earlier days' unfinished orders not listed are counted", async () => {
+  mocks.cancelled.mockResolvedValue({ phase: "Cancelled", orderVersion: 2 });
+  mocks.carried.mockResolvedValue([]);
+  // TM2 (b69 live): 1 paid round waiting, 5 still-seated tables of earlier days and 65 open
+  // earlier pickups; 60 newer orders today.
+  mocks.earlierPaidWaiting.mockResolvedValue([id(500)]);
+  const seated = [601, 602, 603, 604, 605].map(id);
+  mocks.seated.mockResolvedValue(seated);
+  const pickups = Array.from({ length: 65 }, (_, n) => id(700 + n));
+  mocks.earlierOpen.mockResolvedValue(pickups);
+  const newer = Array.from({ length: 60 }, (_, n) => indexItem(300 - n, "2026-11-30"));
+  const earlierOf = (reference: string) =>
+    indexItem(parseInt(reference.slice(-12), 16), "2026-11-12");
+  mocks.list.mockImplementation(
+    async (input: {
+      onlyOrderReference?: string;
+      excludeOrderReferences?: string[];
+      afterOrderReference: string | null;
+    }) => {
+      if (input.onlyOrderReference !== undefined)
+        return { items: [earlierOf(input.onlyOrderReference)], nextAfterOrderReference: null };
+      const rest = newer.filter(
+        (item) =>
+          !(input.excludeOrderReferences ?? []).includes(item.orderReference) &&
+          (input.afterOrderReference === null || item.orderReference < input.afterOrderReference),
+      );
+      const page = rest.slice(0, 50);
+      return {
+        items: page,
+        nextAfterOrderReference: rest.length > 50 ? (page.at(-1)?.orderReference ?? null) : null,
+      };
+    },
+  );
+  const run = createMerchantOrderQueueRead({
+    transactions: {
+      run: async (work) => work({ query: async () => ({ rows: [], rowCount: 0 }) }),
+    },
+    authorize: async () => scope,
+    quoteVersion: 1,
+    now: () => "2026-11-30T23:00:00.000Z",
+    today: async () => ({ businessDate: "2026-11-30", startsAt: "2026-11-30T09:00:00.000Z" }),
+  });
+  const first = await run({ sessionCookie: "synthetic", afterOrderReference: null, limit: 50 });
+  // The earlier days' unfinished orders are read up to 500, so they can be counted.
+  expect(mocks.earlierOpen).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.anything(),
+    expect.anything(),
+    500,
+  );
+  const earlier = first.items.filter((item) => item.earlierDay).map((item) => item.orderReference);
+  // Every seated table is listed, beside 50 others: the paid round waiting and 49 pickups.
+  for (const table of seated) expect(earlier).toContain(table);
+  expect(earlier).toContain(id(500));
+  expect(earlier.filter((reference) => pickups.includes(reference))).toHaveLength(49);
+  expect(earlier).toHaveLength(55);
+  expect(first.items.filter((item) => !item.earlierDay)).toHaveLength(50);
+  // The 16 open pickups the first page could not list are counted, not hidden.
+  expect(first.earlierDayNotListedCount).toBe(16);
+  // A later page never repeats the count, and nothing left over is not counted.
+  const later = await run({
+    sessionCookie: "synthetic",
+    afterOrderReference: first.nextAfterOrderReference,
+    limit: 50,
+  });
+  expect(Object.hasOwn(later, "earlierDayNotListedCount")).toBe(false);
+  mocks.earlierOpen.mockResolvedValue(pickups.slice(0, 10));
+  const fits = await run({ sessionCookie: "synthetic", afterOrderReference: null, limit: 50 });
+  expect(Object.hasOwn(fits, "earlierDayNotListedCount")).toBe(false);
+  expect(fits.items.filter((item) => item.earlierDay)).toHaveLength(16);
+  // A seated table behind 50 other earlier-day orders is still listed (b67 #22).
+  mocks.earlierOpen.mockResolvedValue(pickups);
+  mocks.earlierPaidWaiting.mockResolvedValue(Array.from({ length: 50 }, (_, n) => id(800 + n)));
+  const busy = await run({ sessionCookie: "synthetic", afterOrderReference: null, limit: 50 });
+  const listed = busy.items.filter((item) => item.earlierDay).map((item) => item.orderReference);
+  for (const table of seated) expect(listed).toContain(table);
+  expect(busy.items.find((item) => item.orderReference === seated[0])).toMatchObject({
+    businessDate: "2026-11-12",
+    listedBusinessDate: "2026-11-12",
+  });
+  expect(busy.earlierDayNotListedCount).toBe(65);
+});
+
+it("batch 76: at a quiet Store the page itself holds the earlier pickups not listed apart; they are not counted again", async () => {
+  mocks.cancelled.mockResolvedValue({ phase: "Cancelled", orderVersion: 2 });
+  mocks.carried.mockResolvedValue([]);
+  const pickups = Array.from({ length: 60 }, (_, n) => id(700 + n));
+  mocks.earlierOpen.mockResolvedValue(pickups);
+  const all = [
+    ...Array.from({ length: 5 }, (_, n) => indexItem(300 - n, "2026-11-30")),
+    ...pickups.map((reference) => indexItem(parseInt(reference.slice(-12), 16), "2026-11-12")),
+  ];
+  mocks.list.mockImplementation(
+    async (input: { onlyOrderReference?: string; excludeOrderReferences?: string[] }) => {
+      if (input.onlyOrderReference !== undefined)
+        return {
+          items: all.filter((item) => item.orderReference === input.onlyOrderReference),
+          nextAfterOrderReference: null,
+        };
+      const rest = all.filter(
+        (item) => !(input.excludeOrderReferences ?? []).includes(item.orderReference),
+      );
+      return { items: rest.slice(0, 50), nextAfterOrderReference: null };
+    },
+  );
+  const view = await createMerchantOrderQueueRead({
+    transactions: {
+      run: async (work) => work({ query: async () => ({ rows: [], rowCount: 0 }) }),
+    },
+    authorize: async () => scope,
+    quoteVersion: 1,
+    now: () => "2026-11-30T23:00:00.000Z",
+    today: async () => ({ businessDate: "2026-11-30", startsAt: "2026-11-30T09:00:00.000Z" }),
+  })({ sessionCookie: "synthetic", afterOrderReference: null, limit: 50 });
+  // 50 listed apart, the other 10 on the page itself (and marked as open earlier pickups).
+  expect(view.items.filter((item) => item.earlierDay)).toHaveLength(50);
+  const onPage = view.items.filter((item) => !item.earlierDay && item.earlierOpenPickup);
+  expect(onPage).toHaveLength(10);
+  expect(Object.hasOwn(view, "earlierDayNotListedCount")).toBe(false);
 });
 
 it("v15 batch-5: a table whose every round was cancelled unpaid still lists its rounds, each Cancelled", async () => {
