@@ -1083,9 +1083,13 @@ export function TableSummary({
             some of it was paid in cash and rounded (the bill then shows a Cash rounding line);
             a table that paid on phones or by card was never rounded, so it is not told about
             cash. While some is left to pay, the note above still says it for the counter. */}
+        {/* Batch 74 (v15 b73 live): a table paying round by round says it too once staff took a
+            round of it in cash (its Cash rounding line is then on the total). */}
         {!closedByStaff &&
-        (splitPaid !== null || splitEnded !== null || summary.splitParts === undefined) &&
-        payLater &&
+        (!payLater ||
+          splitPaid !== null ||
+          splitEnded !== null ||
+          summary.splitParts === undefined) &&
         summary.cashRounding !== undefined &&
         nonZero(summary.cashRounding)
           ? wordGap() +
