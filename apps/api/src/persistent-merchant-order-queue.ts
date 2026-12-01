@@ -31,6 +31,7 @@ import {
   type OrderAutoAcceptanceBatchFact,
   type StaffOrderCancellationRecord,
   listOrderPriceReductions,
+  listOrderPriceReductionReversals,
   orderItemReductions,
   orderPriceReductionPermission,
   listCounterUnpaidCancellations,
@@ -775,6 +776,29 @@ export function createPersistentMerchantOrderQueue(options: {
               reasonCode: string;
               decidedAt: string;
               byLabel: string | null;
+              /** Batch 70 (DEC-COMP-REVERSAL): the comp's record, to undo it by. */
+              reductionReference: string;
+              /** Batch 70: this reader may undo it now (a manager's comp, the table unpaid). */
+              reversible: boolean;
+            }[]
+          >();
+          /**
+           * Batch 70 (DEC-COMP-REVERSAL): comps undone on this round — the comp as it was recorded
+           * and its reversal (why, when, who). Neither is ever deleted; the bill leaves both out.
+           */
+          const compReversals = new Map<
+            string,
+            {
+              orderItemReference: string;
+              kind: "Comp" | "Percent" | "Amount";
+              percent: number | null;
+              compedQuantity: number | null;
+              lineQuantity: number;
+              amountMinor: string;
+              reasonCode: string;
+              reversalReasonCode: string;
+              reversedAt: string;
+              byLabel: string | null;
             }[]
           >();
           // WP-2423 M61: who did what, on the one-order read only (see merchant-order-record-people).
@@ -1310,9 +1334,15 @@ export function createPersistentMerchantOrderQueue(options: {
               );
               // Batch 60: a line comped in part has a comp for each decision, read as one.
               const reduced = orderItemReductions(reductions);
+              // Batch 70: comps undone, listed beside the comps still standing.
+              const reversals = await listOrderPriceReductionReversals(
+                businessTransaction,
+                scoped,
+                payLaterOrders,
+              );
               // v15 M87/M161: who decided each comp, by name ("You" for the viewer), or their role.
               const decidedBy =
-                reductions.length === 0 || ownerScope === null
+                (reductions.length === 0 && reversals.length === 0) || ownerScope === null
                   ? null
                   : await (async () => {
                       const directory =
@@ -1324,7 +1354,10 @@ export function createPersistentMerchantOrderQueue(options: {
                         ]),
                       );
                       const others = [
-                        ...new Set(reductions.map((record) => record.actorReference)),
+                        ...new Set([
+                          ...reductions.map((record) => record.actorReference),
+                          ...reversals.map((record) => record.actorReference),
+                        ]),
                       ].filter((actor) => !names.has(actor));
                       for (const [actor, name] of await memberDisplayNames(
                         directory,
@@ -1360,6 +1393,29 @@ export function createPersistentMerchantOrderQueue(options: {
                       record.reasonCode === "POINTS_REDEMPTION" || decidedBy === null
                         ? null
                         : decidedBy(record.actorReference),
+                    reductionReference: record.reductionReference,
+                    // The command checks again under the bill's fences.
+                    reversible:
+                      compAllowed &&
+                      record.reasonCode !== "POINTS_REDEMPTION" &&
+                      !paid.has(record.orderReference) &&
+                      !writtenOff.has(record.orderReference),
+                  },
+                ]);
+              for (const record of reversals)
+                compReversals.set(record.orderBatchReference, [
+                  ...(compReversals.get(record.orderBatchReference) ?? []),
+                  {
+                    orderItemReference: record.orderItemReference,
+                    kind: record.reduction.kind,
+                    percent: record.reduction.percent,
+                    compedQuantity: record.reduction.compedQuantity,
+                    lineQuantity: record.reduction.lineQuantity,
+                    amountMinor: record.totalMinor.toString(),
+                    reasonCode: record.reduction.reasonCode,
+                    reversalReasonCode: record.reasonCode,
+                    reversedAt: record.reversedAt,
+                    byLabel: decidedBy === null ? null : decidedBy(record.actorReference),
                   },
                 ]);
               // v15 M176: tables merged into another, and the Order whose bill they are on now.
@@ -1672,12 +1728,19 @@ export function createPersistentMerchantOrderQueue(options: {
                   scoped,
                   [batch],
                 )) {
-                  // A comped or discounted dish stays on the bill (see the removal command).
+                  // Batch 70 (DEC-COMP-REVERSAL): a comped or discounted dish comes off only for
+                  // someone who may also comp (its comps are undone with it); a dish points paid
+                  // for stays on the bill (see the removal command).
+                  const lineComps = reduced.get(line);
                   if (
                     cancelAllowed &&
                     state === "NotStarted" &&
                     !removed.has(line) &&
-                    !reduced.has(line)
+                    (lineComps === undefined ||
+                      (compAllowed &&
+                        lineComps.records.every(
+                          (record) => record.reasonCode !== "POINTS_REDEMPTION",
+                        )))
                   )
                     unpaidRemovable.set(batch, [...(unpaidRemovable.get(batch) ?? []), line]);
                   // DEC-KITCHEN-ONE-TAP: any dish that reached the kitchen (see the comp command).
@@ -2309,6 +2372,11 @@ export function createPersistentMerchantOrderQueue(options: {
                         ),
                         compedItems: Object.freeze(
                           (comped.get(batch.orderBatchReference) ?? []).map((entry) =>
+                            Object.freeze(entry),
+                          ),
+                        ),
+                        compReversals: Object.freeze(
+                          (compReversals.get(batch.orderBatchReference) ?? []).map((entry) =>
                             Object.freeze(entry),
                           ),
                         ),

@@ -8,7 +8,11 @@ import {
 } from "@rms/kitchen";
 import {
   createPostgresOrderPayLaterConfirmationStore,
+  createPostgresOrderPriceReductionStore,
   createPostgresPayLaterItemCancellationStore,
+  orderPointsRedemptionReason,
+  orderPriceReductionPermission,
+  type OrderPriceReductionRecord,
   listOrderItemPrices,
   listOrderPriceReductions,
   orderItemReductions,
@@ -41,9 +45,11 @@ import {
  * cancellation without the refund: Ordering's fence and eligibility → the kitchen cancels the work
  * of exactly those lines (still unstarted) → Ordering's append-only cancellation on the
  * 'PayLater' basis (revision, audit) → fulfillment leaves them out → their reserved stock returns.
- * Refused once the table has paid (a paid table's dishes are refunded instead), and for a dish a
- * manager comped or discounted (DEC-KITCHEN-ONE-TAP: Start is optional, so a comped dish may still
- * read not started; its comp must never be left on a dish the table no longer has).
+ * Refused once the table has paid (a paid table's dishes are refunded instead).
+ * Batch 70 (DEC-COMP-REVERSAL, runbook G15): a dish a manager comped or discounted comes off only
+ * by someone who may comp (ordering.order.comp): its comps are reversed first, on their own
+ * records (reason DISH_REMOVED), in the same transaction, so no comp is ever left on a dish the
+ * table no longer has. A dish a guest's points paid for still stays on the bill (Loyalty's).
  */
 export type UnpaidItemRemovalErrorCode =
   | "UNPAID_ITEM_REMOVAL_INPUT_INVALID"
@@ -71,6 +77,20 @@ const databaseCode = (error: unknown) => {
 };
 
 const sha256 = (value: string) => "sha256:" + createHash("sha256").update(value).digest("hex");
+
+/**
+ * Batch 70: may the comps on the dishes being taken off be reversed with them? Only comps a manager
+ * made (never a guest's points), and only by someone who may comp. Refusal of the second
+ * permission is a refusal; an outage reading it is an outage.
+ */
+async function compsMayComeOff(
+  comps: readonly OrderPriceReductionRecord[],
+  mayComp: () => Promise<boolean>,
+): Promise<boolean> {
+  if (comps.length === 0) return true;
+  if (comps.some((comp) => comp.reasonCode === orderPointsRedemptionReason)) return false;
+  return mayComp();
+}
 
 /** The browser's intent: the round's dishes, the Order version it saw and a reason. */
 export function parseUnpaidItemRemovalCommand(value: unknown) {
@@ -213,6 +233,16 @@ export function createMerchantDiningUnpaidItemRemovalPreview(options: UnpaidItem
     command: unknown;
   }): Promise<{ readonly status: "Preview"; readonly totalMinor: string }> => {
     const session = await options.authentication.authorize(input);
+    // Batch 70: whether this session may also comp (and so undo a comp with the dish).
+    const mayCompIn = (transaction: Parameters<typeof resolveScope>[0]) => async () => {
+      const current = await resolveScope(
+        transaction,
+        input.sessionCookie,
+        orderPriceReductionPermission,
+        session.sessionReference,
+      ).catch(onlyRefusal(() => null));
+      return current !== null && (await current.allowed()) === true;
+    };
     const intent = parseUnpaidItemRemovalPreview(input.command);
     try {
       return await options.persistence.transactions.run((transaction) =>
@@ -237,6 +267,7 @@ export function createMerchantDiningUnpaidItemRemovalPreview(options: UnpaidItem
             const tx = transaction as unknown as ConsumerTransaction;
             const scope = authority.scope;
             const guard = () => authority.guard();
+            const mayComp = mayCompIn(transaction);
             const selected = {
               tenantReference: String(scope.selected.tenantReference),
               brandReference: String(scope.context.brand.brandReference),
@@ -267,12 +298,10 @@ export function createMerchantDiningUnpaidItemRemovalPreview(options: UnpaidItem
             }).prepare(tx, intent);
             if (prepared.status === "NotEligible") return fail(notEligibleCode(prepared.reason));
             const removing = new Set(prepared.plan.lines.map((line) => line.orderItemReference));
-            if (
-              (await listOrderPriceReductions(tx, owner, [intent.orderReference])).some(
-                (reduction) => removing.has(String(reduction.orderItemReference)),
-              )
-            )
-              return fail("UNPAID_ITEM_REMOVAL_COMPED");
+            const comps = (
+              await listOrderPriceReductions(tx, owner, [intent.orderReference])
+            ).filter((reduction) => removing.has(String(reduction.orderItemReference)));
+            if (!(await compsMayComeOff(comps, mayComp))) return fail("UNPAID_ITEM_REMOVAL_COMPED");
             const totalMinor = await billRemovalMinor(
               tx,
               owner,
@@ -309,6 +338,16 @@ export function createMerchantDiningUnpaidItemRemoval(options: UnpaidItemRemoval
   const resolveScope = createMerchantStoreScope(options.persistence);
   return async (input: { sessionCookie: unknown; csrf: unknown; command: unknown }) => {
     const session = await options.authentication.authorize(input);
+    // Batch 70: whether this session may also comp (and so undo a comp with the dish).
+    const mayCompIn = (transaction: Parameters<typeof resolveScope>[0]) => async () => {
+      const current = await resolveScope(
+        transaction,
+        input.sessionCookie,
+        orderPriceReductionPermission,
+        session.sessionReference,
+      ).catch(onlyRefusal(() => null));
+      return current !== null && (await current.allowed()) === true;
+    };
     const intent = parseUnpaidItemRemovalCommand(input.command);
     try {
       return await options.persistence.transactions.run((transaction) =>
@@ -333,6 +372,7 @@ export function createMerchantDiningUnpaidItemRemoval(options: UnpaidItemRemoval
             const tx = transaction as unknown as ConsumerTransaction;
             const scope = authority.scope;
             const guard = () => authority.guard();
+            const mayComp = mayCompIn(transaction);
             const selected = {
               tenantReference: String(scope.selected.tenantReference),
               brandReference: String(scope.context.brand.brandReference),
@@ -403,21 +443,39 @@ export function createMerchantDiningUnpaidItemRemoval(options: UnpaidItemRemoval
             // table no longer has and the bill could not be taken. The table is refunded after it
             // pays instead, which is recorded.
             const removing = new Set(plan.lines.map((line) => line.orderItemReference));
-            if (
-              (
-                await listOrderPriceReductions(
-                  tx,
-                  {
-                    brandReference: selected.brandReference,
-                    storeReference: selected.storeReference,
-                  },
-                  [intent.orderReference],
-                )
-              ).some((reduction) => removing.has(String(reduction.orderItemReference)))
-            )
-              return fail("UNPAID_ITEM_REMOVAL_COMPED");
+            const comps = (
+              await listOrderPriceReductions(
+                tx,
+                {
+                  brandReference: selected.brandReference,
+                  storeReference: selected.storeReference,
+                },
+                [intent.orderReference],
+              )
+            ).filter((reduction) => removing.has(String(reduction.orderItemReference)));
+            if (!(await compsMayComeOff(comps, mayComp))) return fail("UNPAID_ITEM_REMOVAL_COMPED");
             const cancellationReference = String(parseOrderingReference(options.nextReference()));
             const cancelledAt = String(parseOrderingInstant(options.persistence.now()));
+            // Batch 70 (DEC-COMP-REVERSAL): the dish's comps are reversed first, on their own
+            // records under the same operation, then the dish comes off; the kitchen refusing (the
+            // dish was started) rolls both back.
+            if (comps.length > 0) {
+              const reversed = await createPostgresOrderPriceReductionStore({
+                brandReference: selected.brandReference,
+                storeReference: selected.storeReference,
+                authorize: async (t, value) =>
+                  t === tx && value.orderReference === intent.orderReference && (await guard()),
+              }).reverse(tx, {
+                orderReference: intent.orderReference,
+                reductionReferences: comps.map((comp) => comp.reductionReference),
+                operationReference: intent.operationReference,
+                actorReference,
+                reasonCode: "DISH_REMOVED",
+                reversedAt: cancelledAt,
+                nextReference: options.nextReference,
+              });
+              if (reversed.status === "NotEligible") return fail("UNPAID_ITEM_REMOVAL_COMPED");
+            }
             const owned = async (
               t: ConsumerTransaction,
               identity: { orderReference: string; orderBatchReference: string },

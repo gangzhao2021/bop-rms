@@ -11,6 +11,7 @@ import { MerchantMenuError } from "./merchant-menus.js";
 import { DiningTableCheckoutError } from "./merchant-dining-table-checkout.js";
 import { UnpaidItemRemovalError } from "./merchant-dining-unpaid-item-removal.js";
 import { ItemCompError } from "./merchant-dining-item-comp.js";
+import { ItemCompReversalError } from "./merchant-dining-item-comp-reversal.js";
 
 /**
  * WP-2423 item 10: a failure is a permission refusal only when the error says so. These run through
@@ -645,6 +646,44 @@ it.each([
   expect(response.status).toBe(409);
   expect(await response.json()).toEqual({ error: "not_that_many" });
   expect(refused.reported).toEqual([]);
+});
+
+// Batch 70 (DEC-COMP-REVERSAL): undoing a comp answers its refusals by name, a permission refusal
+// as one, and an outage as 503.
+it("POST /orders/comp-items/reverse answers the result, the refusals and an outage", async () => {
+  const answer = async (reversal: () => Promise<unknown>) => {
+    const app = await serve({ itemCompReversal: reversal } as never);
+    const response = await app.post("/orders/comp-items/reverse");
+    return [response.status, await response.json(), response.headers.get("cache-control")];
+  };
+  expect(await answer(() => Promise.resolve({ status: "Reversed", reversals: [] }))).toEqual([
+    200,
+    { status: "Reversed", reversals: [] },
+    "no-store",
+  ]);
+  for (const [code, status, error] of [
+    ["ITEM_COMP_REVERSAL_ALREADY_PAID", 409, "already_paid"],
+    ["ITEM_COMP_REVERSAL_GUEST_PAYING", 409, "guest_paying"],
+    ["ITEM_COMP_REVERSAL_ALREADY_REVERSED", 409, "already_reversed"],
+    ["ITEM_COMP_REVERSAL_POINTS", 409, "points"],
+    ["ITEM_COMP_REVERSAL_NOT_FOUND", 409, "not_found"],
+    ["ITEM_COMP_REVERSAL_INPUT_INVALID", 400, "input_invalid"],
+    ["ITEM_COMP_REVERSAL_UNAVAILABLE", 503, "unavailable"],
+  ] as const)
+    expect(await answer(rejecting(new ItemCompReversalError(code)))).toEqual([
+      status,
+      { error },
+      "no-store",
+    ]);
+  const [deniedStatus] = await answer(
+    rejecting(new ItemCompReversalError("ITEM_COMP_REVERSAL_PERMISSION_DENIED")),
+  );
+  expect(deniedStatus).toBe(403);
+  expect(await answer(rejecting(new Error("boom")))).toEqual([
+    503,
+    { error: "unavailable" },
+    "no-store",
+  ]);
 });
 
 // WP-2423 b17: a merchant request whose JSON can't be read is the BFF's own answer, on every route,

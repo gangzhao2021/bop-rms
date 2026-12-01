@@ -98,6 +98,7 @@ import {
   createMerchantDiningItemComp,
   createMerchantDiningItemCompPreview,
 } from "../../apps/api/dist/merchant-dining-item-comp.js";
+import { createMerchantDiningItemCompReversal } from "../../apps/api/dist/merchant-dining-item-comp-reversal.js";
 import { createMerchantDiningTableOnlinePaymentStop } from "../../apps/api/dist/merchant-dining-table-online-payment.js";
 import { createInternalDiningTablePayments } from "./pilot-dining-table-payment.mjs";
 import {
@@ -1025,6 +1026,8 @@ export async function createInternalMerchant(
   const itemComp = createMerchantDiningItemComp(itemCompOptions);
   // v15 b16 (DEC-COMP-BILL-CENT): the amount the comp's confirm button names.
   const itemCompPreview = createMerchantDiningItemCompPreview(itemCompOptions);
+  // Batch 70 (DEC-COMP-REVERSAL): a manager undoes a comp made by mistake.
+  const itemCompReversal = createMerchantDiningItemCompReversal(itemCompOptions);
   const tableCashRefund = createMerchantDiningTableCashRefund({
     persistence,
     authentication: service,
@@ -1923,6 +1926,7 @@ export async function createInternalMerchant(
       unpaidItemRemovalPreview,
       itemComp,
       itemCompPreview,
+      itemCompReversal,
       diningOrderProgress,
       diningTableClosePlan,
       diningItemService,

@@ -41,6 +41,7 @@ import { UnpaidDepartureError } from "./merchant-dining-unpaid-departure.js";
 import { TablePaymentError } from "./merchant-dining-table-payment.js";
 import { UnpaidItemRemovalError } from "./merchant-dining-unpaid-item-removal.js";
 import { ItemCompError } from "./merchant-dining-item-comp.js";
+import { ItemCompReversalError } from "./merchant-dining-item-comp-reversal.js";
 import { MerchantOrderAcceptanceError } from "./merchant-order-acceptance-command.js";
 
 type MerchantOrderQueueItem = Awaited<
@@ -199,6 +200,8 @@ function orderQueueRow(item: MerchantOrderQueueItem) {
       // WP-2423 item 8 ① segment 2: dishes a manager may comp or discount, and those comped.
       compableItems: batch.compableItems,
       compedItems: batch.compedItems,
+      // Batch 70 (DEC-COMP-REVERSAL): comps undone on this round, beside their reversal.
+      compReversals: batch.compReversals,
       // WP-2423 item 8 ⑤: a guest round waiting for staff OK, not on the bill (null otherwise).
       waitingForStaff:
         batch.waitingForStaff === undefined || batch.waitingForStaff === null
@@ -1080,6 +1083,37 @@ export function installMerchantOrderRoutes(
           .status(error.code === "ITEM_COMP_INPUT_INVALID" ? 400 : 409)
           .set("Cache-Control", NO_STORE)
           .json({ error: error.code.replace(/^ITEM_COMP_/u, "").toLowerCase() });
+      });
+  });
+  // Batch 70 (DEC-COMP-REVERSAL, runbook G15): a manager undoes a comp or discount before the table
+  // pays (PIN-confirmed); the comp stays on the record with its reversal.
+  router.post("/orders/comp-items/reverse", sameOriginMutation(options), (request, response) => {
+    const auth = mutation(request, response);
+    if (auth === null) return;
+    if (!options.itemCompReversal) {
+      response.status(503).json({ error: "item_comp_reversal_unavailable" });
+      return;
+    }
+    void options
+      .itemCompReversal({ ...auth, command: request.body })
+      .then((result) => response.set("Cache-Control", NO_STORE).json(result))
+      .catch((error: unknown) => {
+        noteFailure(response, error);
+        if (
+          !(error instanceof ItemCompReversalError) ||
+          error.code === "ITEM_COMP_REVERSAL_UNAVAILABLE"
+        ) {
+          response.status(503).set("Cache-Control", NO_STORE).json({ error: "unavailable" });
+          return;
+        }
+        if (error.code === "ITEM_COMP_REVERSAL_PERMISSION_DENIED") {
+          denied(response);
+          return;
+        }
+        response
+          .status(error.code === "ITEM_COMP_REVERSAL_INPUT_INVALID" ? 400 : 409)
+          .set("Cache-Control", NO_STORE)
+          .json({ error: error.code.replace(/^ITEM_COMP_REVERSAL_/u, "").toLowerCase() });
       });
   });
   // WP-2423 DEC-DINE-IN-PAY-LATER: a table left without paying; a manager records it and its Order

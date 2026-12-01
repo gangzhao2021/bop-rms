@@ -44,6 +44,8 @@ export const fullSignInMutationPaths: ReadonlySet<string> = new Set([
   "/orders/remove-unpaid-items",
   // WP-2423 item 8 ① segment 2: a manager comps or discounts dishes (money off the bill).
   "/orders/comp-items",
+  // Batch 70 (DEC-COMP-REVERSAL): a manager undoes a comp (money back on the bill).
+  "/orders/comp-items/reverse",
   "/commerce/pricing/command",
   // DEC-BRAND-MULTI-STORE segment 9: a Store's own price change (attributed to who confirmed).
   "/commerce/store-prices/command",

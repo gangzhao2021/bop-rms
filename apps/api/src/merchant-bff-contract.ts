@@ -25,6 +25,7 @@ import type {
   createMerchantDiningItemComp,
   createMerchantDiningItemCompPreview,
 } from "./merchant-dining-item-comp.js";
+import type { createMerchantDiningItemCompReversal } from "./merchant-dining-item-comp-reversal.js";
 import type {
   createMerchantDiningTableCashRefund,
   createMerchantDiningTableOnlineRefund,
@@ -764,6 +765,8 @@ export interface MerchantBffRouterOptions {
   readonly itemComp?: ReturnType<typeof createMerchantDiningItemComp>;
   /** v15 b16 DEC-COMP-BILL-CENT: what that comp or discount would take off (no PIN, no record). */
   readonly itemCompPreview?: ReturnType<typeof createMerchantDiningItemCompPreview>;
+  /** Batch 70 (DEC-COMP-REVERSAL): a manager undoes a comp or discount before the table pays. */
+  readonly itemCompReversal?: ReturnType<typeof createMerchantDiningItemCompReversal>;
   readonly diningTableCommand?: ReturnType<typeof createMerchantDiningTableCommand>;
   /** WP-2423 item 8 ⑧ (Owner decision 3): move a table's party to another free table. */
   readonly diningTableMove?: ReturnType<typeof createMerchantDiningTableMove>;

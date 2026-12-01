@@ -71,6 +71,7 @@ import {
   createMerchantDiningItemComp,
   createMerchantDiningItemCompPreview,
 } from "../../../apps/api/src/merchant-dining-item-comp.ts";
+import { createMerchantDiningItemCompReversal } from "../../../apps/api/src/merchant-dining-item-comp-reversal.ts";
 import { createCustomerMember } from "../../../apps/api/src/customer-member.ts";
 import { createMemberPointsSweep } from "../../../apps/api/src/member-points-sweep.ts";
 import {
@@ -2150,6 +2151,13 @@ async function journey(journeyEnding) {
               )
             )[0].version,
           );
+        // Batch 70: the Order's detail as a given member of staff reads it.
+        const orderDetailAs = (who) =>
+          createPersistentMerchantOrderQueue({
+            persistence: persistenceOf(who),
+            quoteVersion: 1,
+            acceptanceConfigured: true,
+          })({ sessionCookie: who.sessionCookie, afterOrderReference: null, orderReference });
         // The Order's detail on the Orders page, as staff read it.
         const orderDetail = () =>
           createPersistentMerchantOrderQueue({
@@ -5224,6 +5232,8 @@ async function journey(journeyEnding) {
           assert.ok(Date.parse(received.get(second)) <= Date.now());
           for (const round of queuedWire.rounds)
             assert.ok(Object.hasOwn(round, "kitchenReceivedAt"));
+          // Batch 70: the bill before any comp, to compare the reversal against.
+          const billBeforeComp = await bill(manager);
           const comped = await comp(manager, { orderItemReferences: [mocha] });
           assert.deepEqual(
             comped.reductions.map((entry) => [entry.kind, entry.reasonCode]),
@@ -5288,6 +5298,185 @@ async function journey(journeyEnding) {
               )
             ).rows,
             [{ status: "Queued" }],
+          );
+
+          // ── Batch 70 (DEC-COMP-REVERSAL, runbook G15): the comp was a mistake. A manager undoes
+          // it on its own record; the comp stays, the money comes back to the bill exactly.
+          const reverse = (who, command) =>
+            createMerchantDiningItemCompReversal({
+              persistence: persistenceOf(who),
+              authentication: who.authentication,
+              nextReference: fresh,
+              installContext: async (tx, selected) => {
+                await tx.query(
+                  "SELECT set_config('bop.tenant_id',$1,true),set_config('bop.brand_id',$2,true),set_config('bop.store_id',$3,true)",
+                  [selected.tenantReference, selected.brandReference, selected.storeReference],
+                );
+              },
+            })({
+              ...as(who),
+              command: {
+                orderReference,
+                reductionReferences: [firstComp],
+                reasonCode: "ENTERED_IN_ERROR",
+                operationReference: fresh(),
+                ...command,
+              },
+            });
+          const [{ reduction_id: firstComp }] = await rows(
+            "SELECT reduction_id::text FROM rms_ordering.order_item_price_reduction WHERE order_item_id=$1",
+            [mocha],
+          );
+          // Orders offers the undo to the manager only, with the comp's record.
+          const offered = (await orderDetailAs(manager)).items[0].batches.flatMap(
+            (batch) => batch.compedItems,
+          );
+          assert.deepEqual(
+            offered.map((entry) => [entry.reductionReference, entry.reversible]),
+            [[firstComp, true]],
+          );
+          assert.deepEqual(
+            (await orderDetail()).items[0].batches
+              .flatMap((batch) => batch.compedItems)
+              .map((entry) => entry.reversible),
+            [false],
+          );
+          // A server, who may not comp, may not undo one either; nothing is written.
+          await assert.rejects(reverse(server), { code: "ITEM_COMP_REVERSAL_PERMISSION_DENIED" });
+          const undoOperation = fresh();
+          const undone = await reverse(manager, { operationReference: undoOperation });
+          assert.equal(undone.status, "Reversed");
+          assert.deepEqual(
+            undone.reversals.map((entry) => [
+              entry.reductionReference,
+              entry.reasonCode,
+              entry.restoredMinor,
+            ]),
+            [[firstComp, "ENTERED_IN_ERROR", comped.reductions[0].amountMinor]],
+          );
+          // The same request again (a lost answer) is its result; a second undo is refused.
+          assert.equal(
+            (await reverse(manager, { operationReference: undoOperation })).status,
+            "AlreadyReversed",
+          );
+          await assert.rejects(reverse(manager), { code: "ITEM_COMP_REVERSAL_ALREADY_REVERSED" });
+          const billAfterUndo = await bill(manager);
+          assert.equal(billAfterUndo.consistent, true);
+          assert.deepEqual(billAfterUndo.owed, billBeforeComp.owed);
+          // Both records stay; the reversal is attributed and audited, and can't be changed.
+          assert.deepEqual(
+            await rows(
+              "SELECT (SELECT count(*)::int FROM rms_ordering.order_item_price_reduction WHERE order_item_id=$1) AS comps," +
+                "(SELECT count(*)::int FROM rms_ordering.order_item_price_reduction_reversal WHERE order_item_id=$1 AND actor_id=$2 AND reason_code='ENTERED_IN_ERROR') AS reversals," +
+                "(SELECT count(*)::int FROM platform_audit.audit_record WHERE action_code='ORDER_ITEM_COMP_REVERSED' AND actor_reference=$2) AS audits",
+              [mocha, id(0x701)],
+            ),
+            [{ comps: 1, reversals: 1, audits: 1 }],
+          );
+          await assert.rejects(
+            admin.query(
+              "UPDATE rms_ordering.order_item_price_reduction_reversal SET reason_code='WRONG_DISH_CHOSEN' WHERE order_item_id=$1",
+              [mocha],
+            ),
+            /append-only price reduction reversal/u,
+          );
+          // Orders lists the comp as undone; the bill no longer carries it.
+          const detailAfterUndo = (await orderDetailAs(manager)).items[0];
+          assert.deepEqual(
+            detailAfterUndo.batches.flatMap((batch) => batch.compedItems),
+            [],
+          );
+          assert.deepEqual(
+            detailAfterUndo.batches
+              .flatMap((batch) => batch.compReversals)
+              .map((entry) => [entry.reasonCode, entry.reversalReasonCode, entry.amountMinor]),
+            [["QUALITY", "ENTERED_IN_ERROR", comped.reductions[0].amountMinor]],
+          );
+
+          // ── The dish can be comped again (the line is free once its comp is undone); then the
+          // guests refuse it. A manager takes it off the bill: its comp is undone with it
+          // (DISH_REMOVED), its kitchen work is cancelled, and the bill is the bill without it.
+          const recomped = await comp(manager, {
+            orderItemReferences: [mocha],
+            reasonCode: "LONG_WAIT",
+          });
+          assert.equal(recomped.reductions.length, 1);
+          assert.equal((await bill(manager)).consistent, true);
+          const removable = (await orderDetailAs(manager)).items[0].batches.flatMap(
+            (batch) => batch.unpaidRemovableItems,
+          );
+          assert.ok(removable.includes(mocha));
+          assert.ok(
+            !(await orderDetail()).items[0].batches
+              .flatMap((batch) => batch.unpaidRemovableItems)
+              .includes(mocha),
+          );
+          const removed = await removal(manager, {
+            expectedOrderVersion: await versionNow(),
+            operationReference: fresh(),
+            orderItemReferences: [mocha],
+          });
+          assert.equal(removed.status, "Removed");
+          assert.deepEqual(
+            await rows(
+              "SELECT r.reason_code,r.total_minor::text AS total FROM rms_ordering.order_item_price_reduction_reversal v " +
+                "JOIN rms_ordering.order_item_price_reduction r ON r.reduction_id=v.reduction_id WHERE v.order_item_id=$1 ORDER BY v.reversed_at",
+              [mocha],
+            ),
+            [
+              { reason_code: "QUALITY", total: comped.reductions[0].amountMinor },
+              { reason_code: "LONG_WAIT", total: recomped.reductions[0].amountMinor },
+            ],
+          );
+          assert.deepEqual(
+            await rows(
+              "SELECT reason_code FROM rms_ordering.order_item_price_reduction_reversal WHERE order_item_id=$1 ORDER BY reversed_at",
+              [mocha],
+            ),
+            [{ reason_code: "ENTERED_IN_ERROR" }, { reason_code: "DISH_REMOVED" }],
+          );
+          assert.deepEqual(
+            await rows(
+              "SELECT count(*)::int AS n FROM rms_ordering.order_item_staff_cancellation WHERE $1::uuid=ANY(order_item_ids)",
+              [mocha],
+            ),
+            [{ n: 1 }],
+          );
+          assert.deepEqual(
+            (
+              await admin.query(
+                "SELECT status FROM rms_kitchen.kitchen_work_item WHERE order_item_id=$1",
+                [mocha],
+              )
+            ).rows,
+            [{ status: "Cancelled" }],
+          );
+          const billAfterDishOff = await bill(manager);
+          assert.equal(billAfterDishOff.consistent, true);
+          assert.ok(
+            BigInt(billAfterDishOff.owed.totalMinor) < BigInt(billBeforeComp.owed.totalMinor),
+          );
+          // No comp stands on a dish the table no longer has.
+          assert.deepEqual(
+            (await orderDetailAs(manager)).items[0].batches.flatMap((batch) => batch.compedItems),
+            [],
+          );
+          // The day-end comps line is net: two comps given, both undone, none counted; both stay
+          // on the record with their reversals.
+          const decidedToday = await transactions().run((tx) =>
+            listStorePriceReductionsDecided(tx, scope, {
+              startsAt: time(-minutes(120)),
+              endsAt: new Date(Date.now() + 1000).toISOString(),
+            }),
+          );
+          assert.deepEqual(decidedToday, []);
+          assert.deepEqual(managerCompsTakenOff(decidedToday), managerCompsTakenOff([]));
+          assert.deepEqual(
+            await rows(
+              "SELECT count(*)::int AS n FROM rms_ordering.order_item_price_reduction WHERE order_item_id=$1",
+              [mocha],
+            ),
+            [{ n: 2 }],
           );
         }
         async function compedEnding() {
