@@ -255,9 +255,10 @@ async function advance(page: Page, ms: number) {
   }
 }
 
-// The last-orders countdown follows the wall clock against the fixed 21:30 in storefront-reads
-// (and the page clock moves on in the long-checkout test), so a comparison across a minute
-// boundary saw "20 min left" then "18 min left": mask the count, compare everything else.
+// The last-orders line follows the wall clock against the fixed 21:30 in storefront-reads (and
+// the page clock moves on in the long-checkout test): across a minute boundary it read "20 min
+// left" then "18 min left", and a CI run near 21:00 Toronto saw it on one read and not the next.
+// These specs compare the Cart through a checkout, not the countdown: leave that line out.
 const mainText = (page: Page) =>
   page
     .getByRole("main")
@@ -265,9 +266,9 @@ const mainText = (page: Page) =>
     .then((text) =>
       text
         .replace(/\s+/gu, " ")
-        .trim()
-        .replace(/\d+ min left/u, "N min left")
-        .replace(/还剩 \d+ 分钟/u, "还剩 N 分钟"),
+        .replace(/Last orders at \d{1,2}:\d{2} [ap]\.m\.( — \d+ min left)?\. ?/u, "")
+        .replace(/最后点单 \d{1,2}:\d{2}(，还剩 \d+ 分钟)?。 ?/u, "")
+        .trim(),
     );
 
 /** A table cart with a dish in it once the page knows the table pays at the end. */
