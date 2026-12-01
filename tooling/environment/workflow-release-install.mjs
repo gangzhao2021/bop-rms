@@ -143,16 +143,28 @@ export function runtimeFileName(release) {
 /**
  * Pure release plan: the Workflow versions and Publishing mutations one operation writes. The
  * definition is the repository's; only a test plans another one, to install a family as it was.
+ *
+ * `successor` (workflow-definition-upgrade.mjs, DEC-WORKFLOW-DEFINITION-UPGRADE) plans the next
+ * two versions of a family the Brand already holds instead of a new family: `previous` is the
+ * family's latest version and `head` its current Publishing release, which the new release
+ * supersedes. Every reference is then also keyed by the release name, so one operation can move
+ * several families.
  */
-export function planWorkflowRelease(options, workflow = platformWorkflows[options.release]) {
+export function planWorkflowRelease(
+  options,
+  workflow = platformWorkflows[options.release],
+  successor = null,
+) {
   const operation = options.operationReference,
     at = operationInstant(operation),
-    ref = (label) => derivedReference(operation, label);
+    prefix = successor === null ? "" : "upgrade:" + options.release + ":",
+    ref = (label) => derivedReference(operation, prefix + label),
+    reasonCode = successor === null ? "RELEASE_PLATFORM_WORKFLOW" : "UPGRADE_PLATFORM_WORKFLOW";
   const draft = parseWorkflowDefinitionVersion({
     schemaVersion: 1,
-    workflowReference: ref("workflow"),
+    workflowReference: successor?.previous.workflowReference ?? ref("workflow"),
     versionReference: ref("draft-version"),
-    versionNumber: 1,
+    versionNumber: (successor?.previous.versionNumber ?? 0) + 1,
     tenantReference: options.tenantReference,
     brandReference: options.brandReference,
     storeReference: null,
@@ -233,10 +245,10 @@ export function planWorkflowRelease(options, workflow = platformWorkflows[option
     snapshotReference: snapshot.snapshotReference,
     snapshotDigest: snapshot.snapshotDigest,
     scope: snapshot.scope,
-    sequence: 1,
+    sequence: (successor?.head.sequence ?? 0) + 1,
     sourceLifecycleId: lifecycleId,
     kind: "Publish",
-    previousReleaseId: null,
+    previousReleaseId: successor?.head.releaseId ?? null,
     createdAt: at,
   };
   const actionCodes = {
@@ -263,7 +275,7 @@ export function planWorkflowRelease(options, workflow = platformWorkflows[option
       actionCode: actionCodes[operationCode],
       targetType: "PublishingLifecycle",
       targetId: lifecycleId,
-      reasonCode: "RELEASE_PLATFORM_WORKFLOW",
+      reasonCode,
       correlationId: operation,
       occurredAt: at,
       sourceChannel: "PLATFORM_RELEASE",
@@ -284,12 +296,13 @@ export function planWorkflowRelease(options, workflow = platformWorkflows[option
       validationEvidence: validation,
       approvalEvidence: approval,
       release,
+      supersededReleaseId: release.previousReleaseId,
     }),
   ];
   const published = parseWorkflowDefinitionVersion({
     ...draft,
     versionReference: ref("published-version"),
-    versionNumber: 2,
+    versionNumber: draft.versionNumber + 1,
     lifecycle: "Published",
     publicationReference: release.releaseId,
     approvalEvidenceReference: approval.evidenceReference,
@@ -304,7 +317,7 @@ export function planWorkflowRelease(options, workflow = platformWorkflows[option
       actionCode: "WORKFLOW_DEFINITION_" + definition.lifecycle.toUpperCase(),
       targetType: "WorkflowDefinitionVersion",
       targetId: definition.versionReference,
-      reasonCode: "RELEASE_PLATFORM_WORKFLOW",
+      reasonCode,
       correlationId: ref("workflow-" + label),
       occurredAt: definition.createdAt,
       sourceChannel: "PLATFORM_RELEASE",
@@ -451,7 +464,7 @@ export async function applyWorkflowRelease(client, options, now = () => Date.now
  * What an order binding names from a published version: the transitions the compositions evaluate.
  * Refuses a definition missing one of them, or one whose payment step the compositions refuse.
  */
-function orderBinding(published) {
+export function orderBinding(published) {
   const transition = (currentState, action) => {
     const found = published.transitions.filter(
       (t) => t.currentState === currentState && t.action === action,
