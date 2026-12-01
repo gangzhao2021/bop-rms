@@ -44,7 +44,7 @@ G4 与 G5 都已实现（复核后补齐 G4 的报表与订单详情、G5 的标
 
 ## v15 上线
 
-迁移 `2001_001_create_paper_slip_difference`（新发布批次命名空间 `2001-release-002`：`2000` 批次的序号已用到 998，
+迁移 `2001_005_create_paper_slip_difference`（新发布批次命名空间 `2001-release-002`：`2000` 批次的序号已用到 998，
 999 留给目录自检）；api 角色 `rms_payment.paper_slip_difference` SELECT/INSERT（`pilot-acl-additions.json`，
 Owner 2026-10-14 常设批准）。无权限目录变更。重建 API 与商户端 dist 后重启。
 
@@ -62,7 +62,7 @@ Owner 2026-10-14 常设批准）。无权限目录变更。重建 API 与商户�
    - Kitchen：对该轮所有未完成的菜做看板同样的一键"做好"（Finish，幂等键按菜派生），记为该店员；就绪事件照常流到取餐与
      桌台，用料照常扣减。厨房拒绝（已取消、订单已变、过敏原挡住）的就留给人处理。
    - Fulfillment（柜台单）：等到全部就绪后，以该店员在门店取餐工位记交付，身份核对写 `HandedOverOnPaper`（迁移
-     `2001_003` 放开约束，只限从未发过取餐码），不冒充"报名字/叫号"。已标记未取走或发过取餐码的留给人处理。
+     `2001_007` 放开约束，只限从未发过取餐码），不冒充"报名字/叫号"。已标记未取走或发过取餐码的留给人处理。
      交付记录的时间是循环记下它的时刻（不晚于取餐单锁定时刻），不是纸单时间：Fulfillment 的取餐单、就绪与交付都在补录
      之后才产生，按纸单时间记会让交付早于取餐单建立和就绪，时间线自相矛盾；纸单时间与说明人只记在 Ordering 的
      `paper_order_handover` 上（第 70 批终检）。
@@ -72,6 +72,6 @@ Owner 2026-10-14 常设批准）。无权限目录变更。重建 API 与商户�
    以补录店员的陈述为准、由各领域自己记事实，看板、取餐页、桌台不靠"隐藏"，历史完整；记录写明是谁说的、纸单时间。
 4. **故障时**：worker 停了，标记已在，手动收尾照旧可用（厨房点做好、取餐一点、桌台上菜），之后循环看到已完成就跳过。
 
-v15 上线（G5）：迁移 `2001_002_create_paper_order_handover`、`2001_003_alter_pickup_in_person_handed_over_on_paper`
+v15 上线（G5）：迁移 `2001_006_create_paper_order_handover`、`2001_007_alter_pickup_in_person_handed_over_on_paper`
 （新命名空间 `2001-release-002`）；api 角色 `rms_ordering.paper_order_handover` SELECT/INSERT（常设批准）；业务 worker
 多一个循环与健康文件，监控名"finishing paper orders already handed over"；重建 API、worker 依赖的 api dist 与商户前端。

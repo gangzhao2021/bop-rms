@@ -857,12 +857,12 @@ describe("migration catalog", () => {
       "2000_997_alter_dining_staff_call_closure_paid",
       "2000_998_alter_order_price_reduction_comp_quantity",
       "2001_001_create_order_header_dining_session_index",
-      "2001_001_create_paper_slip_difference",
       "2001_002_create_online_payment_start_failure",
-      "2001_002_create_paper_order_handover",
-      "2001_003_alter_pickup_in_person_handed_over_on_paper",
       "2001_003_create_order_item_price_reduction_reversal",
       "2001_004_alter_card_machine_guest_round",
+      "2001_005_create_paper_slip_difference",
+      "2001_006_create_paper_order_handover",
+      "2001_007_alter_pickup_in_person_handed_over_on_paper",
     ]);
     expect(
       first.migrations.every((migration) => /^[0-9a-f]{64}$/u.test(migration.checksumSha256)),
@@ -2559,7 +2559,7 @@ $unsafe$;
     );
     // Release 001 is closed at 2000_998, the last migration applied on the v15 pilot (2026-12-01).
     await writeFile(
-      path.join(root, "migrations/2001-release-002/2001_999_create_permission_catalog_probe.sql"),
+      path.join(root, "migrations/2000-release-001/2000_999_create_permission_catalog_probe.sql"),
       sql,
     );
     expect(
