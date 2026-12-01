@@ -32,3 +32,7 @@ output/playwright/
 # (Owner 2026-10-27 "都按建议做").
 .claude/*
 !.claude/skills/
+
+# Local Playwright runs: per-session configs and their results never go in the repository.
+apps/*/.playwright-*.config.ts
+apps/*/test-results*/
