@@ -112,10 +112,12 @@ export function outageMessages(language, supportPhone) {
         `【BOP 进展，____】系统还没恢复，我们正在处理。请继续用纸单，留好纸单和刷卡机小票。` +
         `下一次消息在 ____ 前。BOP 支持：${phone}`,
       restored:
-        `【BOP 已恢复，____】系统可以用了。先不要恢复网上点单，按“停机流程”第 5 步做：` +
+        `【BOP 已恢复，____】系统可以用了，网上点单也跟着恢复了（系统停的时候没法暂停），顾客现在就能扫码下单。` +
+        `按“停机流程”第 5 步做：` +
         `1. 打开“订单”，先处理“停电/断网期间付款 — 请处理”的单（15 分钟内）；` +
-        `2. 把纸单和刷卡机小票补录进去，勾选“停电/断网后补录（纸质记录）”（3 天内）；` +
-        `3. 都录完再恢复网上点单。补录有问题打 BOP 支持：${phone}`,
+        `2. 补录要花时间、店里忙不过来的话，先暂停网上点单：“营业时间与点单” → “暂停服务” → “所有服务”；` +
+        `3. 把纸单和刷卡机小票补录进去，勾选“停电/断网后补录（纸质记录）”（3 天内）；` +
+        `暂停过的，补录完在“营业时间与点单”里恢复。补录有问题打 BOP 支持：${phone}`,
     });
   return Object.freeze({
     start:
@@ -130,11 +132,14 @@ export function outageMessages(language, supportPhone) {
       `[BOP update ____] Still down; we are working on it. Keep taking orders on paper and keep ` +
       `every slip and card machine receipt. Next update by ____. BOP support ${phone}`,
     restored:
-      `[BOP back ____] The system works again. Do not resume online ordering yet; follow step 5 of ` +
-      `the outage procedure: 1. On Orders, decide "Paid during an outage — decide" first (within 15 ` +
-      `minutes). 2. Enter the paper slips and card machine receipts, ticking "Recorded after an ` +
-      `outage (taken on paper)" (within 3 days). 3. Then resume online ordering. Problems entering ` +
-      `them: BOP support ${phone}`,
+      `[BOP back ____] The system works again, and online ordering is open again with it (it could ` +
+      `not be paused while the system was down): guests can order by scan right now. Follow step 5 ` +
+      `of the outage procedure: 1. On Orders, decide "Paid during an outage — decide" first (within ` +
+      `15 minutes). 2. If the back-entry will take time while the store is busy, pause online ` +
+      `ordering first: "Hours & ordering" → "Pause service" → "All services". 3. Enter the paper ` +
+      `slips and card machine receipts, ticking "Recorded after an outage (taken on paper)" (within ` +
+      `3 days). If you paused, resume in "Hours & ordering" when done. Problems entering them: BOP ` +
+      `support ${phone}`,
   });
 }
 

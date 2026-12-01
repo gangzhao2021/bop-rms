@@ -263,9 +263,19 @@ describe("whole-installation outage contact sheet", () => {
       path.join(here, "../../apps/merchant-web/src/i18n/zh-Hans.ts"),
       "utf8",
     );
+    // While the whole host is down the Store cannot set the pause, so online ordering was never
+    // paused and is live again the moment the host is back: the all-clear must not say "do not
+    // resume yet" but tell staff how to pause first if the back-entry needs time.
+    expect(zh.restored).not.toMatch(/先不要恢复|再恢复网上点单/u);
+    expect(en.restored).not.toMatch(/do not resume|then resume online ordering/iu);
+    expect(zh.restored).toContain("网上点单也跟着恢复了");
+    expect(en.restored).toContain("online ordering is open again");
     for (const [english, chinese] of [
       ["Paid during an outage — decide", "停电/断网期间付款 — 请处理"],
       ["Recorded after an outage (taken on paper)", "停电/断网后补录（纸质记录）"],
+      ["Hours & ordering", "营业时间与点单"],
+      ["Pause service", "暂停服务"],
+      ["All services", "所有服务"],
     ]) {
       expect(zhLabels).toContain(`"${english}": "${chinese}"`);
       expect(zh.restored).toContain(`“${chinese}”`);

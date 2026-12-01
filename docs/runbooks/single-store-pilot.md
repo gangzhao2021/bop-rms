@@ -1554,11 +1554,15 @@ separate story. Never promise a time you do not know; say "next update by …" i
    alerts are real.
 2. Check from a phone on mobile data that the customer page and `/app` load, then that each
    Store's Home loads (`pilot-ops.mjs status` shows each Store's board).
-3. Send message 3 (all clear) to every merchant. It sends them to step 5 of the Store outage
-   procedure, in order: on `Orders` (订单) decide "Paid during an outage — decide"
-   (停电/断网期间付款 — 请处理) first, within 15 minutes; enter every paper slip and card machine
-   receipt, ticking "Recorded after an outage (taken on paper)" (停电/断网后补录（纸质记录）),
-   within 3 days; only then resume online ordering.
+3. Send message 3 (all clear) to every merchant. While the host was down no Store could set the
+   pause (step 3 of the Store procedure), so online ordering is live again the moment the host is
+   back; the message says so. It sends them to step 5 of the Store outage procedure, in order: on
+   `Orders` (订单) decide "Paid during an outage — decide" (停电/断网期间付款 — 请处理) first,
+   within 15 minutes; if the back-entry needs time while the store is busy, pause online ordering
+   first (`Hours & ordering` → `Pause service` → `All services`, 营业时间与点单 → 暂停服务 →
+   所有服务); enter every paper slip and card machine receipt, ticking "Recorded after an outage
+   (taken on paper)" (停电/断网后补录（纸质记录）), within 3 days; a Store that paused resumes in
+   `Hours & ordering` when done.
 4. Next day, call each merchant to confirm the back-entry is done and their `Settlement` card
    machine net matches the machine's batch (section 6 of the Store procedure); note it on the
    sheet. Help any merchant who is stuck before the 3-day limit.
