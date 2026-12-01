@@ -1491,11 +1491,20 @@ the operator's phone. Reprint it whenever a merchant joins or leaves or a contac
    no email, address or notes. Ask the merchant for this when they join and tell them why: so BOP can
    call them when the whole system is down. Remove their entry when they leave.
 
-2. Print the sheet (from the checkout on the host, or in the `ops` container from `/app`):
+2. Print the sheet, from the repository root of the checkout on the host or in the `ops` container
+   from `/app`. The same runtime has a different path in each: compose mounts the host's
+   `.local/pilot-runtime` as the container's `/app/.local`, and `$PILOT_RUNTIME_DIRECTORY` is set
+   only in the container.
 
    ```bash
-   node tooling/environment/pilot-outage-contacts.mjs sheet "$PILOT_RUNTIME_DIRECTORY"
+   # On the host (v15):
+   node tooling/environment/pilot-outage-contacts.mjs sheet .local/pilot-runtime/pilot-v15
+   # In the ops container:
+   docker exec bop-rms-pilot-ops-1 sh -c 'cd /app && node tooling/environment/pilot-outage-contacts.mjs sheet "$PILOT_RUNTIME_DIRECTORY"'
    ```
+
+   Any other path exits 2 with `PILOT_OUTAGE_CONTACTS_ARGUMENT_INVALID runtime` and a line naming
+   both forms.
 
    It lists BOP's support number (`ops.json` `support.phone`; a test number is marked), whether the
    heartbeat and alert channels are set up, every merchant in `stores.json` order with their people,
@@ -1507,7 +1516,7 @@ the operator's phone. Reprint it whenever a merchant joins or leaves or a contac
 3. Before a real merchant goes live, the check must pass (exit 0):
 
    ```bash
-   node tooling/environment/pilot-outage-contacts.mjs check "$PILOT_RUNTIME_DIRECTORY"
+   node tooling/environment/pilot-outage-contacts.mjs check .local/pilot-runtime/pilot-v15   # host; "$PILOT_RUNTIME_DIRECTORY" in the container
    ```
 
    It prints only `ok`, whether the support number and heartbeat are set, the number of alert
@@ -1574,7 +1583,9 @@ separate story. Never promise a time you do not know; say "next update by …" i
    first (on `Orders` press `Pause ordering` and choose how long, 订单 → “暂停点单”; it pauses all
    services, ends on its own when the time is up and warns 5 minutes before); enter every paper slip
    and card machine receipt, ticking "Recorded after an outage (taken on paper)"
-   (停电/断网后补录（纸质记录）), within 3 days; a Store that paused presses `Resume` (恢复) on `Orders`
+   (停电/断网后补录（纸质记录）), within 3 days: pickup slips on `Counter order` (柜台点单), dine-in
+   slips on `Tables` (桌台) by opening the table and taking its order (the tick box is not on
+   `Orders`); a Store that paused presses `Resume` (恢复) on `Orders`
    when done. These are the labels merchant-web renders; the tool's test checks the message names
    only those.
 4. Next day, call each merchant to confirm the back-entry is done and their `Settlement` card

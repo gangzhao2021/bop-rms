@@ -5,6 +5,10 @@
 //   node tooling/environment/pilot-outage-contacts.mjs sheet <runtime>   printable contact sheet
 //   node tooling/environment/pilot-outage-contacts.mjs check <runtime>   launch check, no PII
 //
+// <runtime> is `.local/<name>` in the ops container ("$PILOT_RUNTIME_DIRECTORY") and
+// `.local/pilot-runtime/<name>` in the checkout on the host: compose.pilot.yaml mounts the host's
+// `.local/pilot-runtime` as the container's `/app/.local` (batch 76).
+//
 // Sources, all read-only: `stores.json` (the merchants this installation serves), the BOP-held
 // contact file `<runtime>/merchant-contacts.json` (0600, pilot operator; never in Git) and
 // `ops.json` (BOP support phone, whether a heartbeat and outbound channels are set). It never opens
@@ -13,8 +17,8 @@ import console from "node:console";
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
-import { loadPilotOpsConfig } from "./pilot-ops-config.mjs";
-import { readPrivateJson } from "./pilot-ops-files.mjs";
+import { parsePilotOpsConfig } from "./pilot-ops-config.mjs";
+import { OPS_CONFIG_FILE, readPrivateJson } from "./pilot-ops-files.mjs";
 import { loadServedStoreDirectories } from "./pilot-served-stores.mjs";
 
 export const MERCHANT_CONTACTS_FILE = "merchant-contacts.json";
@@ -23,7 +27,22 @@ export const UPDATE_EVERY_MINUTES = 30;
 const LANGUAGES = ["zh-Hans", "en"];
 const STORE = /^(?:\.|stores\/[a-z0-9][a-z0-9-]{0,62})$/u;
 const PHONE = /^\+[1-9][0-9]{6,14}$/u;
-const RUNTIME = /^\.local\/[a-z0-9][a-z0-9_-]{0,63}$/u;
+const RUNTIME = /^\.local\/(?:pilot-runtime\/)?([a-z0-9][a-z0-9_-]{0,63})$/u;
+const HOST_MOUNT = "pilot-runtime";
+const RUNTIME_HINT =
+  'Give the runtime directory: in the ops container "$PILOT_RUNTIME_DIRECTORY" (.local/<name>), ' +
+  "in the checkout on the host .local/pilot-runtime/<name> (v15: .local/pilot-runtime/pilot-v15).";
+
+/**
+ * The runtime path as given (files are read there) and as the ops container sees it
+ * (`.local/<name>`, which ops.json defaults such as the backup directory are relative to). Null
+ * for anything else, including the host mount `.local/pilot-runtime` itself.
+ */
+export function outageRuntimeArgument(value) {
+  const match = typeof value === "string" ? RUNTIME.exec(value) : null;
+  if (match === null || value === `.local/${HOST_MOUNT}`) return null;
+  return Object.freeze({ directory: value, containerView: `.local/${match[1]}` });
+}
 
 const invalid = (reason) => {
   // The reason names a field, never a value (the file holds people's names and numbers).
@@ -117,7 +136,8 @@ export function outageMessages(language, supportPhone) {
         `1. 打开“订单”，先处理“停电/断网期间付款 — 请处理”的单（15 分钟内）；` +
         `2. 补录要花时间、店里忙不过来的话，先暂停网上点单：在“订单”页点“暂停点单”，选暂停多久` +
         `（所有服务一起停，到时间自动恢复，快到时会提醒）；` +
-        `3. 把纸单和刷卡机小票补录进去，勾选“停电/断网后补录（纸质记录）”（3 天内）；` +
+        `3. 把纸单和刷卡机小票补录进去，勾选“停电/断网后补录（纸质记录）”（3 天内）：` +
+        `自取单在“柜台点单”录，堂食单在“桌台”打开那一桌点单；` +
         `暂停过的，补录完在“订单”页点“恢复”。补录有问题打 BOP 支持：${phone}`,
     });
   return Object.freeze({
@@ -140,14 +160,18 @@ export function outageMessages(language, supportPhone) {
       `online ordering first: on "Orders" press "Pause ordering" and choose how long (it pauses ` +
       `all services and ends on its own when the time is up, with a warning before). 3. Enter the ` +
       `paper slips and card machine receipts, ticking "Recorded after an outage (taken on paper)" ` +
-      `(within 3 days). If you paused, press "Resume" on "Orders" when done. Problems entering ` +
+      `(within 3 days): pickup slips on "Counter order", dine-in slips on "Tables" by opening ` +
+      `the table and taking its order. If you paused, press "Resume" on "Orders" when done. Problems entering ` +
       `them: BOP support ${phone}`,
   });
 }
 
-async function readOps(runtimeDirectory) {
+async function readOps(runtimeDirectory, containerView) {
   try {
-    const ops = await loadPilotOpsConfig(runtimeDirectory);
+    const ops = parsePilotOpsConfig(
+      await readPrivateJson(path.join(runtimeDirectory, OPS_CONFIG_FILE)),
+      containerView,
+    );
     return {
       siteLabel: ops.siteLabel,
       support: ops.support,
@@ -170,12 +194,12 @@ async function readOps(runtimeDirectory) {
  * Everything the sheet and the check need, read once. Throws PILOT_OUTAGE_CONTACTS_INVALID (with a
  * field reason) for a malformed contact file, and the served-stores code for a malformed stores.json.
  */
-export async function readOutageContacts(runtimeDirectory) {
+export async function readOutageContacts(runtimeDirectory, containerView = runtimeDirectory) {
   const served = await loadServedStoreDirectories(runtimeDirectory);
   const merchants = parseMerchantContacts(
     await readPrivateJson(path.join(runtimeDirectory, MERCHANT_CONTACTS_FILE)),
   );
-  const ops = await readOps(runtimeDirectory);
+  const ops = await readOps(runtimeDirectory, containerView);
   const byStore = new Map(merchants.map((m) => [m.store, m]));
   // The installation's own Store (".") is a merchant only when it serves no others, or when BOP
   // listed it; Stores below `stores/` are always merchants.
@@ -319,9 +343,15 @@ export function outageContactsErrorLine(error) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, runtime, ...rest] = process.argv.slice(2);
   try {
-    if (!["sheet", "check"].includes(command) || rest.length > 0 || !RUNTIME.test(runtime ?? ""))
-      throw Error("PILOT_OUTAGE_CONTACTS_ARGUMENT_INVALID");
-    const read = await readOutageContacts(runtime);
+    const argument = outageRuntimeArgument(runtime);
+    if (!["sheet", "check"].includes(command) || rest.length > 0)
+      throw Object.assign(Error("PILOT_OUTAGE_CONTACTS_ARGUMENT_INVALID"), { reason: "command" });
+    if (argument === null)
+      throw Object.assign(Error("PILOT_OUTAGE_CONTACTS_ARGUMENT_INVALID"), {
+        reason: "runtime",
+        hint: RUNTIME_HINT,
+      });
+    const read = await readOutageContacts(argument.directory, argument.containerView);
     if (command === "sheet") process.stdout.write(renderOutageContactSheet(read, new Date()));
     else {
       const result = outageContactsCheck(read);
@@ -330,6 +360,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   } catch (error) {
     console.error(outageContactsErrorLine(error));
+    if (error?.hint === RUNTIME_HINT) console.error(RUNTIME_HINT);
     process.exitCode = 2;
   }
 }

@@ -27,10 +27,10 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
-async function runtime({ stores, contacts, ops } = {}) {
+async function runtime({ stores, contacts, ops, relative = ".local/pilot-x" } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "outage-contacts-"));
   roots.push(root);
-  const directory = path.join(root, ".local", "pilot-x");
+  const directory = path.join(root, relative);
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   await fs.chmod(directory, 0o700);
   const write = (name, value) =>
@@ -285,6 +285,8 @@ describe("whole-installation outage contact sheet", () => {
     expect(new Set(english)).toEqual(
       new Set([
         "Orders",
+        "Counter order",
+        "Tables",
         "Paid during an outage — decide",
         "Pause ordering",
         "Recorded after an outage (taken on paper)",
@@ -305,6 +307,22 @@ describe("whole-installation outage contact sheet", () => {
     expect(orders).toContain("<PauseOrderingControl");
     for (const text of [zh.restored, en.restored])
       expect(text).not.toMatch(/Pause service|暂停服务/u);
+    // The paper tick box is on the order-entry page (Counter order, and a table's own order
+    // opened from Tables), not on Orders: step 3 names those pages, never Orders.
+    const entry = await fs.readFile(path.join(app, "StaffOrderEntryPage.tsx"), "utf8");
+    expect(entry).toContain('t("Recorded after an outage (taken on paper)")');
+    expect(entry).toContain('t("Counter order")');
+    expect(orders).not.toContain("Recorded after an outage (taken on paper)");
+    const enStep3 = /3\. ([^]*?)(?: If you paused|$)/u.exec(en.restored)?.[1] ?? "";
+    const zhStep3 = /3\. ([^]*?)(?:暂停过的|$)/u.exec(zh.restored)?.[1] ?? "";
+    expect(enStep3).toContain('"Recorded after an outage (taken on paper)"');
+    expect(enStep3).toContain('pickup slips on "Counter order"');
+    expect(enStep3).toContain('dine-in slips on "Tables"');
+    expect(enStep3).not.toContain('"Orders"');
+    expect(zhStep3).toContain("“停电/断网后补录（纸质记录）”");
+    expect(zhStep3).toContain("自取单在“柜台点单”");
+    expect(zhStep3).toContain("堂食单在“桌台”");
+    expect(zhStep3).not.toContain("“订单”");
   });
 
   it("runs from the repository root on a runtime path and exits non-zero while anything is missing", async () => {
@@ -325,6 +343,51 @@ describe("whole-installation outage contact sheet", () => {
       (error) => error,
     );
     expect(wrong.code).toBe(2);
-    expect(wrong.stderr.trim()).toBe("PILOT_OUTAGE_CONTACTS_ARGUMENT_INVALID");
+    const [code, hint] = wrong.stderr.trim().split("\n");
+    expect(code).toBe("PILOT_OUTAGE_CONTACTS_ARGUMENT_INVALID runtime");
+    // The operator is told which path works where, never left with a bare code.
+    expect(hint).toContain(".local/pilot-runtime/<name>");
+    expect(hint).toContain('"$PILOT_RUNTIME_DIRECTORY"');
+    expect(wrong.stderr).not.toContain("/etc");
+    for (const bad of [".local/pilot-runtime", ".local/pilot-runtime/../x", ".local/a/b"]) {
+      const refused = await run(process.execPath, [tool, "sheet", bad], { cwd: root }).catch(
+        (error) => error,
+      );
+      expect(refused.code, bad).toBe(2);
+    }
+    const unknown = await run(process.execPath, [tool, "print", ".local/pilot-x"], {
+      cwd: root,
+    }).catch((error) => error);
+    expect(unknown.stderr.split("\n")[0]).toBe("PILOT_OUTAGE_CONTACTS_ARGUMENT_INVALID command");
+  });
+
+  it("runs from the host checkout, where the runtime is .local/pilot-runtime/<name>", async () => {
+    // compose.pilot.yaml mounts the host's .local/pilot-runtime as the container's /app/.local, so
+    // the v15 runtime is .local/pilot-runtime/pilot-v15 on the host and .local/pilot-v15 inside.
+    const { root } = await runtime({
+      relative: ".local/pilot-runtime/pilot-x",
+      stores: ["stores/tea"],
+      contacts: { schemaVersion: 1, merchants: [merchant("stores/tea")] },
+      // No backup.directory: it defaults beside the runtime as the container sees it.
+      ops: {
+        ...opsReady,
+        backup: {
+          role: "bop_backup",
+          passwordFile: "backup-password",
+          timeZone: "America/Toronto",
+          localTime: "03:30",
+        },
+      },
+    });
+    const sheet = await run(process.execPath, [tool, "sheet", ".local/pilot-runtime/pilot-x"], {
+      cwd: root,
+    });
+    expect(sheet.stdout).toContain("1. Golden tea  [stores/tea]");
+    expect(sheet.stdout).toContain("+1 416 555 0100");
+    expect(sheet.stdout).not.toContain(SECRET);
+    const check = await run(process.execPath, [tool, "check", ".local/pilot-runtime/pilot-x"], {
+      cwd: root,
+    });
+    expect(JSON.parse(check.stdout)).toMatchObject({ ok: true, supportPhone: "set" });
   });
 });
