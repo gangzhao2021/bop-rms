@@ -240,6 +240,21 @@ export function filterCurrentOrderItems(
  */
 /** The Orders read answers 50 Orders a page, and at most 50 earlier-day Orders with the first. */
 const ordersPageSize = 50;
+/**
+ * Batch 69 review: whether today's orders run on past this page. Only the server's own page says
+ * so: its last Order is the one the next page continues after. A table still seated from an
+ * earlier day is listed with the first page under its own day, below today's, so the list's last
+ * row is no guide; earlier-day Orders sent with the first page are older than that last Order.
+ */
+export function todayContinuesOnNextPage(
+  view: Pick<CurrentOrderQueue, "items" | "nextAfterOrderReference">,
+  today: string | null,
+): boolean {
+  const next = view.nextAfterOrderReference;
+  if (today === null || next === null) return false;
+  const paged = view.items.filter((order) => order.orderReference >= next);
+  return paged[paged.length - 1]?.listedBusinessDate === today;
+}
 export function statusTabCount(
   view: Pick<
     CurrentOrderQueue,
@@ -5948,11 +5963,7 @@ export function CurrentOrderQueuePage({
               // something — history (all days, an older page), a filtered view, or a busy day whose
               // earlier orders run onto the next page. Today's view that fits says nothing.
               const history = today === null || dayFilter === "All" || after !== null;
-              const last = state.view.items[state.view.items.length - 1];
-              const todaySpills =
-                !history &&
-                state.view.nextAfterOrderReference !== null &&
-                last?.listedBusinessDate === today;
+              const todaySpills = !history && todayContinuesOnNextPage(state.view, today);
               const pager = (history || todaySpills) && state.view.nextAfterOrderReference !== null;
               if (!history && !todaySpills && !hasOrderFilters) return null;
               return (

@@ -88,9 +88,15 @@ for (const language of ["en", "zh-Hans"] as const)
           },
         }),
       );
+      const nextPageAsked: string[] = [];
       for (const pattern of ["**/merchant/orders?*", "**/merchant/orders"])
-        await page.route(pattern, (route) =>
-          route.fulfill({
+        await page.route(pattern, (route) => {
+          const after = new URL(route.request().url()).searchParams.get("after");
+          if (after !== null) {
+            nextPageAsked.push(after);
+            return route.fulfill({ headers, json: { items: [], nextAfterOrderReference: null } });
+          }
+          return route.fulfill({
             headers,
             json: {
               earlierDayItems: [seated],
@@ -98,8 +104,8 @@ for (const language of ["en", "zh-Hans"] as const)
               nextAfterOrderReference: todays.at(-1)?.orderReference,
               todayOrderCount: 74,
             },
-          }),
-        );
+          });
+        });
       await page.goto("/operations/orders");
       const still = row(page, /11\/29\s·\s24/u);
       await expect(still).toBeVisible();
@@ -122,6 +128,14 @@ for (const language of ["en", "zh-Hans"] as const)
       expect(sequence.at(-2)).toMatch(zh ? /^day:.*11月29日/u : /^day:.*Nov 29/u);
       expect(sequence.filter((entry) => entry.startsWith("day:"))).toHaveLength(2);
       expect(sequence.filter((entry) => !entry.startsWith("day:"))).toHaveLength(51);
+      // Review of batch 69: the seated table is the last row listed, yet today's orders 1-24 are
+      // on the next page, so the pager still says so and takes staff there.
+      const paging = page.locator(".order-paging");
+      await expect(paging.locator(".order-queue-filter-count")).toHaveText(
+        zh ? "今天更早的订单在下一页。" : "Today's earlier orders are on the next page.",
+      );
+      const nextPage = paging.getByRole("button", { name: zh ? "下一页" : "Next page" });
+      await expect(nextPage).toBeVisible();
       // Its row fits at every width: nothing cut off or past the screen.
       await still.scrollIntoViewIfNeeded();
       const fit = await still.evaluate((node) => {
@@ -142,5 +156,7 @@ for (const language of ["en", "zh-Hans"] as const)
         path: `test-results/b69-still-seated-${language}-${width}.png`,
         fullPage: true,
       });
+      await nextPage.click();
+      await expect.poll(() => nextPageAsked).toEqual([todays.at(-1)?.orderReference]);
     });
   }

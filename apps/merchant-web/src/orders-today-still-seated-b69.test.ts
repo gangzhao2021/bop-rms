@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { filterCurrentOrderItems, ordersSummary } from "./CurrentOrderQueuePage.js";
+import {
+  filterCurrentOrderItems,
+  ordersSummary,
+  todayContinuesOnNextPage,
+} from "./CurrentOrderQueuePage.js";
 import { placeEarlierDayOrders } from "./current-order-queue-client.js";
 import { setLanguageForTest } from "./i18n/i18n.js";
 
@@ -90,5 +94,33 @@ describe("b69: a table still seated from an earlier day", () => {
     expect(
       ordersSummary({ ...(view as object), items: [order(10), closed] } as never, "2026-11-30", 0),
     ).toBe("74 orders today");
+  });
+
+  it("leaves today's next page reachable when the seated table is the last row listed", () => {
+    // Server page: today's orders 74..25 (newest first); the next page continues after 25.
+    const page = Array.from({ length: 50 }, (_, i) => order(74 - i));
+    const items = placeEarlierDayOrders([seated(3)], page);
+    expect(items.map((item) => (item as { orderNumber: string }).orderNumber).at(-1)).toBe("3");
+    const view = { items, nextAfterOrderReference: id(25) } as never;
+    expect(todayContinuesOnNextPage(view, "2026-11-30")).toBe(true);
+    // The server's page ends on yesterday: today's orders are all here.
+    const ended = [
+      ...page.slice(0, 49),
+      order(25, { businessDate: "2026-11-29", listedBusinessDate: "2026-11-29" }),
+    ];
+    expect(
+      todayContinuesOnNextPage(
+        {
+          items: placeEarlierDayOrders([seated(3)], ended),
+          nextAfterOrderReference: id(25),
+        } as never,
+        "2026-11-30",
+      ),
+    ).toBe(false);
+    // No next page, or no business day known: nothing more to reach.
+    expect(
+      todayContinuesOnNextPage({ items, nextAfterOrderReference: null } as never, "2026-11-30"),
+    ).toBe(false);
+    expect(todayContinuesOnNextPage(view, null)).toBe(false);
   });
 });
