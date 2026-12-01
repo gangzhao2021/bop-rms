@@ -10895,4 +10895,14 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "顾客刚扫桌上的二维码为 {table} 号桌开了台，已重新读取。",
   "Another staff member just opened table {table}. It has been read again.":
     "另一位员工刚为 {table} 号桌开了台，已重新读取。",
+  "{dish} was comped: taking it off undoes its comp too. Both are recorded.":
+    "{dish}已免单：删掉它会一起撤销免单，两者都会被记录。",
+  "{count} of these dishes were comped: taking them off undoes their comps too. Both are recorded.":
+    "其中 {count} 道菜已免单：删掉它们会一起撤销免单，两者都会被记录。",
+  "The bill stays the same: this dish is charged nothing now. Take it off the bill and have the kitchen stop it?":
+    "账单金额不变：这道菜现在不收费。要把它从账单删掉，并让厨房停做吗？",
+  "The bill stays the same: these dishes are charged nothing now. Take them off the bill and have the kitchen stop them?":
+    "账单金额不变：这些菜现在不收费。要把它们从账单删掉，并让厨房停做吗？",
+  "Yes, take it off": "确定删掉",
+  "Yes, take them off": "确定删掉",
 });

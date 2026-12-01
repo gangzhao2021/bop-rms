@@ -168,7 +168,8 @@ export function payLaterRemoveButtonText(input: {
   if (input.chosen === 0)
     return t("Choose dishes to take off round {sequence}", { sequence: input.sequence });
   const whole = input.wholeRound;
-  if (input.previewMinor === null)
+  // Batch 76 (b70 live): dishes comped in full take nothing off the bill: never "Take off $0.00".
+  if (input.previewMinor === null || input.previewMinor === "0")
     return whole ? t("Take the whole round off") : t("Take these dishes off");
   const amount = orderMoney({ amountMinor: input.previewMinor, currencyCode: input.currencyCode });
   return whole
@@ -290,6 +291,24 @@ export function payLaterChosenWholeRound(input: {
   );
 }
 
+/**
+ * Batch 76 (b70 live, comp-reversal): a comped dish taken off has its comp undone with it (both
+ * recorded); the panel says so, by name, before staff confirm. Null when no ticked dish is comped.
+ */
+export function payLaterRemoveCompNote(compedNames: readonly string[]): string | null {
+  if (compedNames.length === 0) return null;
+  return compedNames.length === 1
+    ? t("{dish} was comped: taking it off undoes its comp too. Both are recorded.", {
+        dish: compedNames[0] as string,
+      })
+    : t(
+        "{count} of these dishes were comped: taking them off undoes their comps too. Both are recorded.",
+        {
+          count: String(compedNames.length),
+        },
+      );
+}
+
 /** The preview's amount, or null when the answer is not one (an older server, a refusal). */
 export function payLaterRemovePreviewMinor(payload: unknown): string | null {
   const total = (payload as { totalMinor?: unknown } | null)?.totalMinor;
@@ -344,6 +363,17 @@ export function PayLaterItemRemoveAction({
   const [reason, setReason] = useState<StaffCancellationReason | "">("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
+  // Batch 76 (b70 live): taking off dishes that take nothing off the bill (comped in full) asks
+  // once more, so it never reads as a step that does nothing.
+  const [confirming, setConfirming] = useState(false);
+  const confirmYes = useRef<HTMLButtonElement | null>(null);
+  const takeOffButton = useRef<HTMLButtonElement | null>(null);
+  const backFromConfirm = useRef(false);
+  useEffect(() => {
+    if (confirming) confirmYes.current?.focus();
+    else if (backFromConfirm.current) takeOffButton.current?.focus();
+    backFromConfirm.current = false;
+  }, [confirming]);
   const attempt = useRef<{ key: string; reference: string } | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
   const arrived = useRef(openOnArrival);
@@ -493,6 +523,7 @@ export function PayLaterItemRemoveAction({
         attempt.current = null;
         settledFocus.settled(panel.current);
         focusTo.current = "opener";
+        setConfirming(false);
         setOpen(false);
         setSelected(new Set());
         setReason("");
@@ -539,6 +570,15 @@ export function PayLaterItemRemoveAction({
     lines,
     chosen: chosen.map((line) => line.orderItemReference),
   });
+  // Batch 76 (b70 live): the ticked dishes take nothing off the bill (comped in full).
+  const nothingOff = previewMinor === "0";
+  const compNote = payLaterRemoveCompNote(
+    chosen
+      .filter((line) =>
+        batch.compedItems.some((comp) => comp.orderItemReference === line.orderItemReference),
+      )
+      .map((line) => line.name),
+  );
   const together = payLaterRemoveTogetherNote({
     previewMinor,
     dishMinors: chosen.map((line) => previews.get(keyFor([line.orderItemReference]) as string)),
@@ -584,6 +624,7 @@ export function PayLaterItemRemoveAction({
                   if (event.currentTarget.checked) next.add(line.orderItemReference);
                   else next.delete(line.orderItemReference);
                   setSelected(next);
+                  setConfirming(false);
                 }}
               />{" "}
               {/* b22: what the bill goes down by for this dish alone (the button's figure). */}
@@ -613,13 +654,55 @@ export function PayLaterItemRemoveAction({
         </select>
       </label>
       {together === null ? null : <p className="pay-later-remove__note">{together}</p>}
-      <div className="pay-later-remove__actions">
+      {compNote === null ? null : <p className="pay-later-remove__note">{compNote}</p>}
+      {confirming && nothingOff ? (
+        <div className="pay-later-remove__actions" role="group" aria-label={title}>
+          <p className="pay-later-remove__note">
+            {chosen.length === 1
+              ? t(
+                  "The bill stays the same: this dish is charged nothing now. Take it off the bill and have the kitchen stop it?",
+                )
+              : t(
+                  "The bill stays the same: these dishes are charged nothing now. Take them off the bill and have the kitchen stop them?",
+                )}
+          </p>
+          <button
+            ref={confirmYes}
+            type="button"
+            className="table-checkout__primary"
+            data-confirm=""
+            disabled={busy}
+            onClick={() => void send()}
+          >
+            {busy
+              ? t("Recording…")
+              : chosen.length === 1
+                ? t("Yes, take it off")
+                : t("Yes, take them off")}
+          </button>{" "}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              backFromConfirm.current = true;
+              setConfirming(false);
+            }}
+          >
+            {t("Back")}
+          </button>
+        </div>
+      ) : null}
+      <div className="pay-later-remove__actions" hidden={confirming && nothingOff}>
         <button
+          ref={takeOffButton}
           type="button"
           className="table-checkout__primary"
           data-confirm=""
           disabled={busy || chosen.length === 0 || reason === ""}
-          onClick={() => void send()}
+          onClick={() => {
+            if (nothingOff) setConfirming(true);
+            else void send();
+          }}
         >
           {payLaterRemoveButtonText({
             busy,

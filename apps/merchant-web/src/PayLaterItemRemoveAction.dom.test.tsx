@@ -429,3 +429,106 @@ it("b26: a take-off whose answer was lost gives the focus back to the confirm", 
   );
   expect(document.activeElement).toBe(buttonNamed(container, "Take off $7.06"));
 });
+
+// Batch 76 (b70 live, comp-reversal): a dish comped in full read "bill goes down $0.00 with tax"
+// and "Take off $0.00", was taken off at once, and nothing said its comp is undone with it.
+it("b76: a comped dish taken off names its comp undo, never 'Take off $0.00', and asks once more", async () => {
+  const comped = {
+    ...batch,
+    compedItems: [{ orderItemReference: id(202), kind: "Comp", percent: null, amountMinor: "707" }],
+  } as unknown as typeof batch;
+  const posted: unknown[] = [];
+  const zero = (async (url: string, init?: RequestInit) => {
+    if (!url.endsWith("/preview")) {
+      posted.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ status: "Removed" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    const items = (JSON.parse(String(init?.body)) as { orderItemReferences: string[] })
+      .orderItemReferences;
+    return new Response(
+      JSON.stringify({ status: "Preview", totalMinor: items.includes(id(201)) ? "367" : "0" }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+  let settled = 0;
+  const { container } = await mount(
+    <PayLaterItemRemoveAction
+      order={order}
+      batch={comped}
+      lines={lines.items}
+      csrf={"a".repeat(43)}
+      fetcher={zero}
+      onSettled={() => (settled += 1)}
+      onRefused={() => undefined}
+    />,
+  );
+  await click(buttonNamed(container, "Take dishes off round 2"));
+  await settle(10);
+  await tick(container, "Smashed cucumber");
+  expect(container.textContent).toContain(
+    "Smashed cucumber was comped: taking it off undoes its comp too. Both are recorded.",
+  );
+  expect(buttonNamed(container, /\$0\.00/u)).toBeUndefined();
+  const select = container.querySelector("select");
+  if (!(select instanceof HTMLSelectElement)) throw new Error("no reason");
+  await act(async () => {
+    select.value = select.options[1]?.value ?? "";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  // Nothing comes off the bill: one more step says so before anything is recorded.
+  await click(buttonNamed(container, "Take these dishes off"));
+  expect(posted).toEqual([]);
+  expect(container.textContent).toContain(
+    "The bill stays the same: this dish is charged nothing now. Take it off the bill and have the kitchen stop it?",
+  );
+  expect(document.activeElement).toBe(buttonNamed(container, "Yes, take it off"));
+  // Back: nothing recorded, the take-off button has the focus again.
+  await click(buttonNamed(container, "Back"));
+  expect(posted).toEqual([]);
+  expect(document.activeElement).toBe(buttonNamed(container, "Take these dishes off"));
+  await click(buttonNamed(container, "Take these dishes off"));
+  await click(buttonNamed(container, "Yes, take it off"));
+  await settle(10);
+  expect(posted).toHaveLength(1);
+  expect(settled).toBe(1);
+  // A dish that does take money off the bill is taken off as before, in one press.
+  await click(buttonNamed(container, "Take dishes off round 2"));
+  await settle(10);
+  await tick(container, "Soy milk");
+  expect(container.textContent).not.toContain("was comped");
+  expect(buttonNamed(container, "Take off $3.67")).toBeDefined();
+});
+
+it("b76: in Chinese the comp undo and the extra step read the same", async () => {
+  setLanguageForTest("zh-Hans");
+  const comped = {
+    ...batch,
+    compedItems: [{ orderItemReference: id(202), kind: "Comp", percent: null, amountMinor: "707" }],
+  } as unknown as typeof batch;
+  const zero = (async () =>
+    new Response(JSON.stringify({ status: "Preview", totalMinor: "0" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })) as unknown as typeof fetch;
+  const { container } = await mount(
+    <PayLaterItemRemoveAction
+      order={order}
+      batch={comped}
+      lines={lines.items}
+      csrf={"a".repeat(43)}
+      fetcher={zero}
+      onSettled={() => undefined}
+      onRefused={() => undefined}
+    />,
+  );
+  await click(buttonNamed(container, "从第 2 轮删菜"));
+  await settle(10);
+  await tick(container, "Smashed cucumber");
+  expect(container.textContent).toContain(
+    "Smashed cucumber 已免单：删掉它会一起撤销免单，两者都会被记录。",
+  );
+  expect(buttonNamed(container, "删掉这些菜")).toBeDefined();
+});
