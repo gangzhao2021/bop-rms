@@ -878,9 +878,19 @@ test("@production one dish edited on the one-page menu: names, price, choices, a
   const again = page.getByRole("form", { name: "Siu mai (TEST) 烧卖" });
   await expect(again.getByLabel("English name")).toHaveValue("Siu mai (TEST)");
   const savedDishes = dishCommands.length;
-  const sectionChanges = sectionCommands.length;
-  await again.getByRole("combobox", { name: "Kitchen section" }).selectOption({ label: "炒锅" });
-  await expect.poll(() => sectionCommands.length).toBe(sectionChanges + 1);
+  // b76 (polish 72): only section changes are counted. Opening the form reads the dish's section
+  // (a "Read" command); on a slow runner that read could arrive after the count was taken and was
+  // counted as a second save. The select is enabled once that read has answered.
+  const sectionSaves = () => sectionCommands.filter((command) => command.action === "ChangeDish");
+  const againSection = again.getByRole("combobox", { name: "Kitchen section" });
+  await expect(againSection).toBeEnabled();
+  const sectionChanges = sectionSaves().length;
+  await againSection.selectOption({ label: "炒锅" });
+  await expect.poll(() => sectionSaves().length).toBe(sectionChanges + 1);
+  expect(sectionSaves().at(-1)).toMatchObject({
+    productReference: id(131),
+    sectionReference: id(140),
+  });
   await again.getByRole("button", { name: "Save dish" }).click();
   await expect(
     page.getByText("Nothing in Siu mai (TEST) changed; there is nothing new to list."),
