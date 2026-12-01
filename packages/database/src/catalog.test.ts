@@ -852,7 +852,6 @@ describe("migration catalog", () => {
       "2000_780_create_capacity_asap_refusal",
       "2000_800_alter_order_tax_rounding_rule_carrier",
       "2000_950_create_staff_dining_round_table_turn",
-      "2000_962_alter_card_machine_guest_round",
       "2000_980_create_order_change_mark_index",
       "2000_996_alter_order_price_reduction_bill_tax_share",
       "2000_997_alter_dining_staff_call_closure_paid",
@@ -860,6 +859,7 @@ describe("migration catalog", () => {
       "2001_001_create_order_header_dining_session_index",
       "2001_002_create_online_payment_start_failure",
       "2001_003_create_order_item_price_reduction_reversal",
+      "2001_004_alter_card_machine_guest_round",
     ]);
     expect(
       first.migrations.every((migration) => /^[0-9a-f]{64}$/u.test(migration.checksumSha256)),

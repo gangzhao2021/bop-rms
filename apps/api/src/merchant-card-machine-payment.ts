@@ -190,7 +190,7 @@ export function parseCardMachinePaymentCommand(value: unknown) {
 
 /**
  * WP-2423 batch 70: the database refused a card-machine record because the round's phone payment
- * may still take money (2000_962 names the constraint `card_machine_payment_online_exclusive`),
+ * may still take money (2001_004 names the constraint `card_machine_payment_online_exclusive`),
  * through however many wrappers carry the database's answer (its diagnostic keeps only the state
  * and constraint).
  */
@@ -693,7 +693,7 @@ export function createMerchantCardMachinePayment(options: {
       const code = (error as { code?: unknown } | null)?.code;
       if (code === "STORE_SERVICE_PERMISSION_DENIED") return fail("CARD_MACHINE_PERMISSION_DENIED");
       if (code === "23505") return fail("CARD_MACHINE_ALREADY_PAID");
-      // Batch 70: a phone payment of the round started after the read above (2000_962).
+      // Batch 70: a phone payment of the round started after the read above (2001_004).
       if (isOnlinePaymentRefusal(error)) return fail("CARD_MACHINE_PHONE_PAYMENT_OPEN");
       try {
         options.onUnexpected?.(error);

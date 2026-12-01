@@ -550,7 +550,7 @@ export function createPostgresPaymentIntentCreationStore(
 /**
  * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): the database refused a phone payment step
  * (a new intent, a card retry or a card form hand-off) because staff already recorded the round as
- * paid on the card machine or in cash (2000_962 names the constraint
+ * paid on the card machine or in cash (2001_004 names the constraint
  * `card_machine_payment_recorded`), through however many wrappers carry the database's answer.
  */
 export function isPaidAtStoreRefusal(error: unknown): boolean {

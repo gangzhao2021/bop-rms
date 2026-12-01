@@ -263,7 +263,7 @@ export function createPostgresCardMachinePaymentStore(options: {
       ]),
     /**
      * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): the batch's online (phone) payment, as the
-     * card-machine record's database check sees it (2000_962). `None`: never started. `Closed`:
+     * card-machine record's database check sees it (2001_004). `None`: never started. `Closed`:
      * every online intent's latest attempt ended Failed (declined, or cancelled with the card
      * provider) or never reached the guest (the card provider never created it for us: its create
      * failed, timed out or is still running, so no card form was handed over), so the phone can't

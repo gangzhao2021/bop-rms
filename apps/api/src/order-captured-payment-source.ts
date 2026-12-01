@@ -59,7 +59,7 @@ export function createOrderCapturedPaymentSource(options: {
         );
         // WP-2423 Q7: a payment staff recorded from the Store's card machine. Read first (batch
         // 70): a guest's round taken on the machine may also have an online intent whose every
-        // attempt failed (2000_962); the machine's record is the round's payment.
+        // attempt failed (2001_004); the machine's record is the round's payment.
         const card = await createPostgresCardMachinePaymentStore({
           scope: { brandReference: scope.brandReference, storeReference: scope.storeReference },
           authorize: async () => true,

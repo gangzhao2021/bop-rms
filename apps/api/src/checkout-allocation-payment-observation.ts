@@ -58,7 +58,7 @@ export function createCheckoutAllocationPaymentObservation(options: {
         // WP-2423 Q7: a payment staff recorded from the Store's card machine (a counter order, a
         // staff-entered dine-in round or, batch 70, a guest's round whose phone payment ended
         // unpaid) is this checkout's terminal, successful payment. It is read first: such a round
-        // may also have an online intent, but only one whose every attempt failed (2000_962).
+        // may also have an online intent, but only one whose every attempt failed (2001_004).
         const card = await createPostgresCardMachinePaymentStore({
           scope: { brandReference: scope.brandReference, storeReference: scope.storeReference },
           authorize: async (tx) => tx === transaction && (await options.authorize(transaction)),
