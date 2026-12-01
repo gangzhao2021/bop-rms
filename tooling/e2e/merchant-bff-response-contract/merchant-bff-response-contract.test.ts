@@ -540,7 +540,9 @@ const earlierCounterPickup = {
   startedByGuest: true as const,
   sourceChannel: "Pos",
   businessDate: "2026-10-15",
-  listedBusinessDate: "2026-10-15",
+  // The server lists an earlier-day Order carried onto today under today; only a table still
+  // seated from an earlier day keeps its own day (batch 69).
+  listedBusinessDate: "2026-10-16",
   earlierDay: true,
   earlierOpenPickup: false,
   submittedAt: at(0),
