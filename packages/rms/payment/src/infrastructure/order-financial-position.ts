@@ -424,6 +424,13 @@ export function createPostgresOrderFinancialPosition(options: {
       const tablePendingRefundMinor = tableOnlineRefunds
         .filter((refund) => refund.outcome === null)
         .reduce((sum, refund) => sum + refund.amountMinor, 0n);
+      const tablePendingBySettlement = new Map<string, bigint>();
+      for (const refund of tableOnlineRefunds)
+        if (refund.outcome === null)
+          tablePendingBySettlement.set(
+            refund.settlementReference,
+            (tablePendingBySettlement.get(refund.settlementReference) ?? 0n) + refund.amountMinor,
+          );
       for (const settlement of tableSettlements) {
         const refunded = tableConfirmedRefunds
           .filter((refund) => refund.settlementReference === settlement.settlementReference)
@@ -435,14 +442,27 @@ export function createPostgresOrderFinancialPosition(options: {
         // A merged bill's refund (WP-2423 item 8 ⑨): the rounds' share is given back line by line
         // in the payment's order, so each Order's share is what falls on its lines; the tip and
         // what is left belong with the last line's Order.
-        let left = toOrder,
-          mine = 0n;
-        for (const line of settlement.lines) {
-          const share = left < line.roundMinor ? left : line.roundMinor;
-          left -= share;
-          if (line.orderReference === query.orderReference) mine += share;
-        }
         const last = settlement.lines.at(-1)?.orderReference === query.orderReference;
+        const shareOf = (amountMinor: bigint) => {
+          const rounds =
+            amountMinor < settlement.roundsMinor ? amountMinor : settlement.roundsMinor;
+          let left = rounds,
+            own = 0n;
+          for (const line of settlement.lines) {
+            const share = left < line.roundMinor ? left : line.roundMinor;
+            left -= share;
+            if (line.orderReference === query.orderReference) own += share;
+          }
+          return { rounds: own, all: own + (last ? amountMinor - rounds : 0n) };
+        };
+        const mine = shareOf(refunded).rounds;
+        // b76 (b74 review): a phone payment's refund still on its way falls on the lines after
+        // what was already given back, as it will once confirmed: this Order's part of it, never
+        // the whole bill's (a merged table's Order never reads more pending than it took).
+        if (settlement.method === "Online")
+          online.refundPendingMinor +=
+            shareOf(refunded + (tablePendingBySettlement.get(settlement.settlementReference) ?? 0n))
+              .all - shareOf(refunded).all;
         tableRefundedMinor += mine + (last ? rest : 0n);
         // Batch 74: what this Order's lines took of the payment (the tip and the cash rounding on
         // the last line) and what of it went back, under the way the table paid.
@@ -469,7 +489,6 @@ export function createPostgresOrderFinancialPosition(options: {
         )
       )
         return fail();
-      online.refundPendingMinor += tablePendingRefundMinor;
       const tableCapturedMinor = tableOrderMinor + tableTipMinor;
       if (capturedMinor + machineCapturedMinor + tableCapturedMinor > 9223372036854775807n)
         return fail();
