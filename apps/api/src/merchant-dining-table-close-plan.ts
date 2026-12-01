@@ -14,6 +14,8 @@ import {
   parseOrderingReference,
 } from "@rms/ordering";
 import {
+  cardMachinePaymentTakenMinor,
+  cardMachineRefundGivenBackMinor,
   createPostgresCardMachinePaymentStore,
   createPostgresDiningTableSettlementStore,
   diningTableSplitPaidInFull,
@@ -56,7 +58,15 @@ import type { MerchantBffService } from "./merchant-bff.js";
  * - PaidWithTable: a round paid with the table's one payment while dishes are still to come: serve
  *   them; dishes of a paid table are not cancelled here (a manager gives cash back on the table).
  * - RefundOnCardMachine: already cancelled; refund `refund` on the card machine and record it.
+ * - GiveBackCash: already cancelled; the round was paid in cash at the table: give `refund` back
+ *   from the drawer and record it (batch 73, v15 b72 live: it read "refund on the card machine").
  * - Refunding: already cancelled; the online refund is still being made.
+ *
+ * Batch 73 (v15 b72 live, DEMO Store 2 order 5): a round staff took at the table goes back the way
+ * it came — `refund.method` is "CardMachine" for the card machine and "Cash" for the drawer, and
+ * its amount is what the payment took (the cash total after rounding, $7.75 for a $7.77 round)
+ * less what already went back, in whole nickels for cash, the figure the refund record then
+ * records (cardMachineRefundGivenBackMinor).
  */
 export type TableCloseRoundState =
   | "NotPaid"
@@ -70,7 +80,11 @@ export type TableCloseRoundState =
   | "OnTableBill"
   | "PaidWithTable"
   | "RefundOnCardMachine"
+  | "GiveBackCash"
   | "Refunding";
+
+/** How a round's money goes back: online to the guest, on the card machine, or cash from the drawer. */
+export type TableCloseRefundMethod = "Online" | "CardMachine" | "Cash";
 
 export interface TableCloseRound {
   readonly orderBatchReference: string;
@@ -86,9 +100,15 @@ export interface TableCloseRound {
   readonly cancellableItemReferences: readonly string[];
   /** What the round's cancellation refunds (whole remaining payment, tip included), or owes. */
   readonly refund: null | {
-    readonly method: "Online" | "CardMachine";
+    readonly method: TableCloseRefundMethod;
     readonly amountMinor: string;
   };
+  /**
+   * Batch 73: a round staff took at the table, how (card machine or cash); null when it was paid
+   * online, with the table, or not at all. A BeingMade round says why its dishes are not cancelled
+   * one by one in these words.
+   */
+  readonly paidAtTable: "CardMachine" | "Cash" | null;
   /** NotPaid: when the System cancels it (never for a round waiting for staff). */
   readonly cancelsAt: string | null;
   /** When this round reached the kitchen; null: it has not. */
@@ -103,7 +123,12 @@ export interface TableClosePlan {
   readonly observedAt: string;
   readonly rounds: readonly TableCloseRound[];
   /** Sum of the round refunds the confirmation sends (CancelRound rounds only). */
-  readonly totals: { readonly onlineMinor: string; readonly cardMachineMinor: string };
+  readonly totals: {
+    readonly onlineMinor: string;
+    readonly cardMachineMinor: string;
+    /** Batch 73: the cash to give back from the drawer (whole nickels). */
+    readonly cashMinor: string;
+  };
   /**
    * WP-2423 (B759): what still stops the Order from closing, as reason codes from the same
    * evaluation the close command applies (settlement and closure eligibility). Empty: the Order
@@ -242,6 +267,14 @@ export function createMerchantDiningTableClosePlan(options: {
               (entry) => [String(entry.payment.orderBatchReference), entry],
             ),
           );
+          const paidAtTable = (batch: string): "CardMachine" | "Cash" | null => {
+            const paid = cardPayments.get(batch);
+            return paid === undefined
+              ? null
+              : paid.payment.cash === undefined
+                ? "CardMachine"
+                : "Cash";
+          };
           const deadlines = new Map(
             (await listStoreDiningBatchPaymentDeadlines(tx, owner, [orderReference])).map(
               (entry) => [entry.orderBatchReference, entry.paymentDeadline],
@@ -303,15 +336,25 @@ export function createMerchantDiningTableClosePlan(options: {
           let configuration: Awaited<ReturnType<typeof options.resolveRefundConfiguration>> | null =
             null;
           /** What a whole-round cancellation refunds now (all that is left, tip included). */
-          const remaining = async (batch: string) => {
+          const remaining = async (
+            batch: string,
+          ): Promise<{ method: TableCloseRefundMethod; amountMinor: bigint } | null> => {
             const paidOnMachine = cardPayments.get(batch);
-            if (paidOnMachine !== undefined)
+            if (paidOnMachine !== undefined) {
+              // Batch 73: what the payment took (cash after its rounding) less what went back,
+              // as the refund record gives it back (cash in whole nickels).
+              const { payment } = paidOnMachine;
+              const refunded = paidOnMachine.refunds.reduce(
+                (sum, refund) => sum + refund.amountMinor,
+                0n,
+              );
+              const left = cardMachinePaymentTakenMinor(payment) - refunded;
               return {
-                method: "CardMachine" as const,
+                method: payment.cash === undefined ? "CardMachine" : "Cash",
                 amountMinor:
-                  paidOnMachine.payment.preparation.total.amountMinor -
-                  paidOnMachine.refunds.reduce((sum, refund) => sum + refund.amountMinor, 0n),
+                  left < 0n ? left : cardMachineRefundGivenBackMinor(payment, left, refunded),
               };
+            }
             const online = payments.get(batch);
             if (online === undefined) return null;
             configuration ??= await options.resolveRefundConfiguration(tx, scope);
@@ -324,7 +367,7 @@ export function createMerchantDiningTableClosePlan(options: {
               observedAt,
               authorize: async (t) => t === tx && (await stillAllowed()),
             });
-            return { method: "Online" as const, amountMinor: position.remainingMinor };
+            return { method: "Online", amountMinor: position.remainingMinor };
           };
           // DEC-KITCHEN-ONE-TAP: a round with no Start fact may already be in the pan; closing out
           // says how long the kitchen has had it.
@@ -358,6 +401,7 @@ export function createMerchantDiningTableClosePlan(options: {
               readyItemCount,
               cancellableItemReferences: Object.freeze([] as string[]),
               refund: null,
+              paidAtTable: paidAtTable(reference),
               cancelsAt: null,
               kitchenReceivedAt: kitchenReceived.get(reference) ?? null,
             };
@@ -373,11 +417,19 @@ export function createMerchantDiningTableClosePlan(options: {
               );
               if (onMachine !== null) {
                 if (onMachine.status === "Pending" && onMachine.amountMinor !== "0")
-                  rounds.push({
-                    ...base,
-                    state: "RefundOnCardMachine",
-                    refund: { method: "CardMachine", amountMinor: onMachine.amountMinor },
-                  });
+                  rounds.push(
+                    onMachine.inCash
+                      ? {
+                          ...base,
+                          state: "GiveBackCash",
+                          refund: { method: "Cash", amountMinor: onMachine.amountMinor },
+                        }
+                      : {
+                          ...base,
+                          state: "RefundOnCardMachine",
+                          refund: { method: "CardMachine", amountMinor: onMachine.amountMinor },
+                        },
+                  );
               } else if (
                 (await readStaffCancellationRefundStatus(tx, owner, cancelled, stillAllowed)) ===
                 "Pending"
@@ -444,7 +496,7 @@ export function createMerchantDiningTableClosePlan(options: {
             }
             rounds.push({ ...base, state: "BeingMade" });
           }
-          const sum = (method: "Online" | "CardMachine") =>
+          const sum = (method: TableCloseRefundMethod) =>
             rounds
               .filter(
                 (round) =>
@@ -470,6 +522,7 @@ export function createMerchantDiningTableClosePlan(options: {
             totals: Object.freeze({
               onlineMinor: sum("Online"),
               cardMachineMinor: sum("CardMachine"),
+              cashMinor: sum("Cash"),
             }),
             closeBlockers,
           });

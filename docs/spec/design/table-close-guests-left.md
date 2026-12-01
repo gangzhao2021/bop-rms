@@ -23,8 +23,17 @@ v15 实测：DEMO-02 桌 10-11 起的轮次中，第 4–8 轮客人已在线付
    - 已接单、厨房未开始（`NotStarted`）：沿用既有整轮员工取消与退款。
    - 部分已开始（`PartlyStarted`，仅在线付款）：未开始的菜品用既有按菜品取消（退款金额来自其预览），已在做的须上桌或
      在订单页标记已上。刷卡机付款的轮次不能按菜品取消，归入 `BeingMade`，提示上桌/标记已上。
-   - 已取消待退款：刷卡机待退（`RefundOnCardMachine`）或在线退款进行中（`Refunding`），桌子在退款完成前不能关。
-     确认前显示合计："refunds CAD x to the guest online and CAD y to refund on the card machine"。
+   - 已取消待退款：刷卡机待退（`RefundOnCardMachine`）、现金待退还（`GiveBackCash`，第 73 批）或在线退款进行中
+     （`Refunding`），桌子在退款完成前不能关。
+     确认前显示合计："refunds CAD x to the guest online, CAD y to refund on the card machine and CAD z to give back
+     in cash from the drawer"（只列有金额的方式）。
+   - **原路退回（第 73 批，v15 第 72 批实测 major）**：店员在桌边收的轮次按收款方式退——刷卡机收的在刷卡机上退，
+     现金收的从钱箱退现金；每轮 `refund.method` 为 `Online` / `CardMachine` / `Cash`，另有 `paidAtTable`
+     （`CardMachine` / `Cash` / null）；金额是这笔付款实际收到的钱（现金为 5 分取整后，$7.77 的一轮收 $7.75）减去
+     已退的，现金按整 5 分，和退款记录命令（`cardMachineRefundGivenBackMinor`）记下的一样；合计新增 `cashMinor`。
+     之前计划把每张桌边收款记录都当刷卡机、按取整前金额，让员工"在刷卡机上退 $7.77"。执行仍是同一取消命令
+     （原因 `GUEST_LEFT`），之后在订单页"记录已退还现金"（不填刷卡机凭条，服务端拒收凭条），记录为现金退还
+     （审计 `CASH_GIVEN_BACK`）。
 3. **执行**：勾选"The guests at table T have left"后逐轮调用既有命令（`/merchant/orders/cancel`、
    `/merchant/orders/cancel-items`），原因一律 `GUEST_LEFT`（员工文字"Guests left"，顾客文字"The table was closed
    after your party left, before this was made."）；每轮一个操作号，结果未知时以同一操作号重试，绝不重复取消或退款；

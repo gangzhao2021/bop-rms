@@ -93,6 +93,8 @@ export async function readCardMachineCancellationRefund(
   readonly status: StaffOrderRefundStatus;
   readonly amountMinor: string;
   readonly cardMachinePaymentReference: string;
+  /** Batch 73: paid in cash (at the counter or the table): it goes back from the drawer. */
+  readonly inCash: boolean;
 } | null> {
   const store = createPostgresCardMachinePaymentStore({
     scope,
@@ -118,6 +120,7 @@ export async function readCardMachineCancellationRefund(
       status: "Refunded" as const,
       amountMinor: refunded.toString(),
       cardMachinePaymentReference: payment.cardMachinePaymentReference,
+      inCash: payment.cash !== undefined,
     });
   // Nothing left on the machine payment (refunded in full item by item before an older record
   // without AlreadyRefunded): there is no 0.00 refund to make or record.
@@ -128,11 +131,13 @@ export async function readCardMachineCancellationRefund(
       status: "Refunded" as const,
       amountMinor: refunded.toString(),
       cardMachinePaymentReference: payment.cardMachinePaymentReference,
+      inCash: payment.cash !== undefined,
     });
   return Object.freeze({
     status: own === undefined ? ("Pending" as const) : ("Refunded" as const),
     amountMinor: (own?.amountMinor ?? taken - refunded).toString(),
     cardMachinePaymentReference: payment.cardMachinePaymentReference,
+    inCash: payment.cash !== undefined,
   });
 }
 

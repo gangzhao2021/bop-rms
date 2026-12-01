@@ -11,6 +11,7 @@ const roundKeys = [
   "kitchenReceivedAt",
   "openItemCount",
   "orderBatchReference",
+  "paidAtTable",
   "readyItemCount",
   "refund",
   "sequence",
@@ -26,6 +27,7 @@ const received: TableCloseRound = {
   readyItemCount: 0,
   cancellableItemReferences: [],
   refund: null,
+  paidAtTable: null,
   cancelsAt: null,
   kitchenReceivedAt: "2026-11-05T19:00:00.000Z",
 };
@@ -37,10 +39,20 @@ const notReceived: TableCloseRound = {
   refund: { method: "Online", amountMinor: "1250" },
   kitchenReceivedAt: null,
 };
+/** Batch 73: a round paid in cash at the table goes back from the drawer, after its rounding. */
+const cashRound: TableCloseRound = {
+  ...received,
+  orderBatchReference: "018f7f9a-ad3e-7a11-8d01-000000000013",
+  sequence: 3,
+  state: "GiveBackCash",
+  refund: { method: "Cash", amountMinor: "775" },
+  paidAtTable: "Cash",
+  kitchenReceivedAt: null,
+};
 
 describe("table close plan reply", () => {
   it("carries every round field, kitchenReceivedAt included", () => {
-    for (const round of [received, notReceived]) {
+    for (const round of [received, notReceived, cashRound]) {
       const wire = tableCloseRoundResponse(round);
       expect(Object.keys(wire).sort()).toEqual(roundKeys);
       expect(wire).toEqual(round);
@@ -54,7 +66,7 @@ describe("table close plan reply", () => {
       orderVersion: 4,
       observedAt: "2026-11-05T19:05:00.000Z",
       rounds: [{ ...received, auditReference: "private-audit" } as TableCloseRound, notReceived],
-      totals: { onlineMinor: "1250", cardMachineMinor: "0" },
+      totals: { onlineMinor: "1250", cardMachineMinor: "0", cashMinor: "775" },
       closeBlockers: ["ITEMS_NOT_SERVED"],
       brandReference: "private-brand",
     };
@@ -69,5 +81,6 @@ describe("table close plan reply", () => {
       "totals",
     ]);
     expect(wire.rounds).toEqual([received, notReceived]);
+    expect(wire.totals).toEqual({ onlineMinor: "1250", cardMachineMinor: "0", cashMinor: "775" });
   });
 });

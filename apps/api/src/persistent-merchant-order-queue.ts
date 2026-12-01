@@ -652,6 +652,11 @@ export function createPersistentMerchantOrderQueue(options: {
             {
               method: "CardMachine" | "Cash";
               amountMinor: string;
+              /**
+               * Batch 73 (v15 b72 live: Total $22.04, $22.02 taken): what rounding the cash to the
+               * nickel moved the round by ("0" on the card machine), so the order's Total says it.
+               */
+              roundingMinor: string;
               takenAt: string;
               refundedMinor: string;
             }
@@ -1137,6 +1142,7 @@ export function createPersistentMerchantOrderQueue(options: {
                 tableRoundPayments.set(batch, {
                   method: payment.cash === undefined ? "CardMachine" : "Cash",
                   amountMinor: cardMachinePaymentTakenMinor(payment).toString(),
+                  roundingMinor: (payment.cash?.roundingMinor ?? 0n).toString(),
                   takenAt: String(payment.takenAt),
                   refundedMinor: refundedMinor.toString(),
                 });

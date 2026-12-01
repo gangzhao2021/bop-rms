@@ -2214,6 +2214,7 @@ it("staff cancel a paid order or batch before the kitchen starts it, atomically,
       assert.deepEqual(planBefore.totals, {
         onlineMinor: String(left.batches[0].totalMinor + left.batches[1].totalMinor),
         cardMachineMinor: "0",
+        cashMinor: "0",
       });
       // The card round already refunded on the machine: closing it refunds nothing more.
       assert.deepEqual(
@@ -2437,7 +2438,11 @@ it("staff cancel a paid order or batch before the kitchen starts it, atomically,
           [2, "Refunding"],
         ],
       );
-      assert.deepEqual(planAfter.totals, { onlineMinor: "0", cardMachineMinor: "0" });
+      assert.deepEqual(planAfter.totals, {
+        onlineMinor: "0",
+        cardMachineMinor: "0",
+        cashMinor: "0",
+      });
       // v15 DEMO-02 round 16: an accepted round already refunded in full on the card machine shows
       // nothing left to refund; closing it out cancels it with nothing owed (no 0.00 machine refund
       // to record, which the database refuses) and it no longer keeps the table open.

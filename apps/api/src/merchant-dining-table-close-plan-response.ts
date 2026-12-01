@@ -19,6 +19,7 @@ export function tableCloseRoundResponse(round: TableCloseRound): Wire<TableClose
     readyItemCount: round.readyItemCount,
     cancellableItemReferences: round.cancellableItemReferences,
     refund: round.refund,
+    paidAtTable: round.paidAtTable,
     cancelsAt: round.cancelsAt,
     kitchenReceivedAt: round.kitchenReceivedAt,
   };
@@ -34,6 +35,7 @@ export function tableClosePlanResponse(plan: TableClosePlan): Wire<TableClosePla
     totals: {
       onlineMinor: plan.totals.onlineMinor,
       cardMachineMinor: plan.totals.cardMachineMinor,
+      cashMinor: plan.totals.cashMinor,
     },
     closeBlockers: plan.closeBlockers,
   };

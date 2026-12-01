@@ -3401,7 +3401,11 @@ async function exerciseGuestsLeftOrderClose({
     [1, "NotStarted", { method: "Online", amountMinor: String(roundTotal) }],
     [2, "NotStarted", { method: "CardMachine", amountMinor: "0" }],
   ]);
-  assert.deepEqual(open.totals, { onlineMinor: String(roundTotal), cardMachineMinor: "0" });
+  assert.deepEqual(open.totals, {
+    onlineMinor: String(roundTotal),
+    cardMachineMinor: "0",
+    cashMinor: "0",
+  });
   const openReasons = ["EVIDENCE_INCOMPLETE", "EXECUTION_NOT_FINAL", "FULFILLMENT_NOT_FINAL"];
   assert.deepEqual([...open.closeBlockers], openReasons);
   // The close is refused with what is outstanding, never as a permission refusal; nothing written.

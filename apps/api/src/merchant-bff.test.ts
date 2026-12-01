@@ -2533,6 +2533,7 @@ it("protects the table close plan and returns every round field the panel reads"
     readyItemCount: 0,
     cancellableItemReferences: [],
     refund: null,
+    paidAtTable: null,
     cancelsAt: null,
     kitchenReceivedAt: "2026-07-29T11:55:00.000Z",
   };
@@ -2551,7 +2552,7 @@ it("protects the table close plan and returns every round field the panel reads"
     orderVersion: 3,
     observedAt: serverTime,
     rounds: [{ ...onTable, auditReference: "private-audit" }, notStarted],
-    totals: { onlineMinor: "1250", cardMachineMinor: "0" },
+    totals: { onlineMinor: "1250", cardMachineMinor: "0", cashMinor: "0" },
     closeBlockers: ["ITEMS_NOT_SERVED"],
     brandReference: "private-brand",
   };
@@ -2606,7 +2607,7 @@ it("protects the table close plan and returns every round field the panel reads"
     orderVersion: 3,
     observedAt: serverTime,
     rounds: [onTable, notStarted],
-    totals: { onlineMinor: "1250", cardMachineMinor: "0" },
+    totals: { onlineMinor: "1250", cardMachineMinor: "0", cashMinor: "0" },
     closeBlockers: ["ITEMS_NOT_SERVED"],
   });
   expect(read).toHaveBeenCalledWith({ sessionCookie, csrf, query: body });

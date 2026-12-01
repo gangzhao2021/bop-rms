@@ -356,6 +356,7 @@ it("the Orders row of a pay-first table counts rounds taken on the card machine,
         assert.deepEqual(taken(first.batch), {
           method: "CardMachine",
           amountMinor: "890",
+          roundingMinor: "0",
           takenAt: "string",
           refundedMinor: "0",
         });
@@ -363,6 +364,8 @@ it("the Orders row of a pay-first table counts rounds taken on the card machine,
         assert.deepEqual(taken(second.batch), {
           method: "Cash",
           amountMinor: "775",
+          // Batch 73: the rounding, so Orders and Tables say it in the Total ($22.04 → $22.02).
+          roundingMinor: "-2",
           takenAt: "string",
           refundedMinor: "0",
         });
