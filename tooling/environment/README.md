@@ -501,6 +501,10 @@ managed secret files through `pilot-secrets.mjs` (folder named by
 `pilot-front.mjs` is the `front` compose service (published HTTPS port, update
 page while the entry is down) and `pilot-offsite-s3.mjs` the S3 off-site backup
 target (DEC-PILOT-MAINTENANCE-PAGE, DEC-PILOT-OFFSITE-S3).
+`pilot-outage-contacts.mjs` prints BOP's whole-installation outage contact sheet
+(`sheet`) and checks it is complete before a merchant goes live (`check`), from
+`stores.json`, the private `merchant-contacts.json` and `ops.json`, without
+reading any secret file (DEC-OUTAGE-NOTIFY-ALL-MERCHANTS).
 
 `pilot-worker-entry.mjs` supplies business and Kitchen worker startup. Private
 executables pass their configuration factories and health directory. Existing
