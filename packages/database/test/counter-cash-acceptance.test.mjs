@@ -374,6 +374,9 @@ it("WP-2423 M52: the counter takes cash by the table's rules; replay, concurrenc
         tipMinor: 0n,
         refundCount: 0,
         refundedMinor: 0n,
+        // WP-2423 batch 70: no paper slip took another amount than its order.
+        slipDifferenceCount: 0,
+        slipDifferenceMinor: 0n,
         cash: {
           paymentCount: 2,
           backEnteredCount: 0,
@@ -382,6 +385,8 @@ it("WP-2423 M52: the counter takes cash by the table's rules; replay, concurrenc
           roundingMinor: 2n,
           refundCount: 2,
           refundedMinor: 2245n,
+          slipDifferenceCount: 0,
+          slipDifferenceMinor: 0n,
         },
       });
 

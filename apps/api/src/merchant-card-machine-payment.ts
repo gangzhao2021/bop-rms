@@ -634,10 +634,13 @@ export function createMerchantCardMachinePayment(options: {
                 prior.orderBatchReference !== command.orderBatchReference
               )
                 return fail("CARD_MACHINE_IDEMPOTENCY_CONFLICT");
+              // The digest names the slip's amount: only a payment sent with one can carry one.
               return reply(
                 "AlreadyRecorded",
                 prior,
-                await payments.slipDifference(tx, prior.cardMachinePaymentReference),
+                command.slip === null
+                  ? null
+                  : await payments.slipDifference(tx, prior.cardMachinePaymentReference),
               );
             }
             const recordedAt = parsePaymentInstant(now());
@@ -787,7 +790,7 @@ export function createMerchantCardMachinePayment(options: {
             return reply(
               saved.status === "Created" ? "Recorded" : "AlreadyRecorded",
               saved.record,
-              saved.status === "Created"
+              saved.status === "Created" || command.slip === null
                 ? slipDifference
                 : await payments.slipDifference(tx, saved.record.cardMachinePaymentReference),
             );

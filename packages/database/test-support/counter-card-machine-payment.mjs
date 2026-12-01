@@ -84,7 +84,7 @@ export async function exerciseCounterCardMachinePayment({
   );
   // The pilot grants these to the API role (pilot-acl-additions, WP-2423 Q7).
   await admin.query(
-    "GRANT SELECT,INSERT ON rms_payment.card_machine_payment,rms_payment.card_machine_refund,rms_ordering.counter_order_entry TO " +
+    "GRANT SELECT,INSERT ON rms_payment.card_machine_payment,rms_payment.card_machine_refund,rms_payment.paper_slip_difference,rms_ordering.counter_order_entry TO " +
       role,
   );
   // WP-2423 Q7 slice 2: the staff record of a dine-in round (pilot-acl-additions, api SELECT).
@@ -523,6 +523,7 @@ export async function exerciseCounterCardMachinePayment({
       to: new Date(Date.now() + 60_000).toISOString(),
     }),
   );
+  // WP-2423 batch 70: the paper slip took the order's amount, so no slip difference.
   const none = {
     paymentCount: 0,
     backEnteredCount: 0,
@@ -530,6 +531,8 @@ export async function exerciseCounterCardMachinePayment({
     tipMinor: 0n,
     refundCount: 0,
     refundedMinor: 0n,
+    slipDifferenceCount: 0,
+    slipDifferenceMinor: 0n,
   };
   const taken = {
     paymentCount: 1,
@@ -538,6 +541,8 @@ export async function exerciseCounterCardMachinePayment({
     tipMinor: amounts.tip.amountMinor,
     refundCount: 0,
     refundedMinor: 0n,
+    slipDifferenceCount: 0,
+    slipDifferenceMinor: 0n,
   };
   // A paper cash sale counts in the day's cash at its cash total (its rounding apart), never on
   // the machine; a paper card sale on the machine.

@@ -724,6 +724,8 @@ it("reports a business day's sales, items, hours and tips, matches the settlemen
         refunded: { count: 2, amountMinor: "791", currencyCode: "CAD" },
         // WP-2423 M163: nothing charged back on the machine after a refund made by mistake.
         takenBack: { count: 0, amountMinor: "0", currencyCode: "CAD" },
+        // WP-2423 batch 70: no paper slip took another amount than its order.
+        paperSlipDifference: { count: 0, amountMinor: "0", currencyCode: "CAD" },
       });
       assert.equal(
         BigInt(day.captured.amountMinor) + BigInt(day.cardMachine.taken.amountMinor),
