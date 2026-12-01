@@ -167,6 +167,11 @@ vi.mock("../../apps/api/dist/merchant-card-machine-payment.js", () => ({
     seen.commands.paperPaidAt = options;
     return "paper paid-at check";
   },
+  // WP-2423 batch 70: what staff charge for an unpaid table round.
+  createMerchantRoundPaymentPreview: (options) => {
+    seen.commands.roundPaymentPreview = options;
+    return "round payment preview";
+  },
 }));
 vi.mock("../../apps/api/dist/merchant-card-machine-refund.js", () => ({
   createMerchantCardMachineCancellationRefund: (options) => {
