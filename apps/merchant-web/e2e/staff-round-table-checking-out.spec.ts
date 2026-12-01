@@ -550,4 +550,74 @@ for (const language of ["en", "zh-Hans"] as const) {
     await expect(page.getByRole("list", { name: said.ticket })).toContainText("Beef noodles");
     expect(sends).toBe(1);
   });
+
+  // Batch 76 (b69 live, merged table C): after 确认已收 the paid line showed at once, but the
+  // panel kept "No new rounds while checking out. To add dishes, cancel checkout first." (取消结账)
+  // for about 0.5 s, until the floor's next read said the table had paid. A payment this panel
+  // just recorded is said by the panel at once, whatever the floor read is still on its way.
+  test(`@production b76: a table paid here says so at once, never "cancel checkout first" meanwhile (${language})`, async ({
+    page,
+  }) => {
+    const state: State = { phase: "Closing", version: 7, paid: false };
+    await signIn(page, state, language);
+    await page.route("**/merchant/dining/table-settle", (route) => {
+      state.paid = true;
+      return route.fulfill({
+        headers,
+        json: {
+          status: "Recorded",
+          bill: {
+            ...bill(state),
+            settlement: {
+              method: "CardMachine",
+              roundsMinor: "2825",
+              tipMinor: "0",
+              roundingMinor: "0",
+              totalMinor: "2825",
+              tenderedMinor: null,
+              changeMinor: null,
+              recordedAt: "2026-11-22T20:01:00.000Z",
+              recordedAfterOutage: false,
+            },
+            onlinePayment: null,
+          },
+        },
+      });
+    });
+    const panel = await openTable(page, language);
+    await expect(panel.getByRole("note").filter({ hasText: said.panelCheckingOut })).toBeVisible();
+    // From the payment on, the floor's reads are slow to answer (held until released).
+    const held: (() => Promise<void>)[] = [];
+    let holding = false;
+    await page.route("**/merchant/dining/tables", (route) => {
+      if (!holding) return route.fallback();
+      held.push(() => route.fallback());
+      return undefined;
+    });
+    const checkout = panel.getByRole("region", { name: language === "en" ? "Checkout" : "结账" });
+    await checkout.getByRole("radio", { name: language === "en" ? "No tip" : "不加小费" }).check();
+    await checkout
+      .getByRole("radio", { name: language === "en" ? "Card machine" : "刷卡机" })
+      .check();
+    await checkout
+      .getByRole("button", {
+        name: language === "en" ? "Paid on card machine · $28.25" : "已用刷卡机付款 · $28.25",
+      })
+      .click();
+    holding = true;
+    await checkout
+      .getByRole("button", {
+        name: language === "en" ? "Confirm $28.25 paid" : "确认已收 $28.25",
+      })
+      .click();
+    await expect(checkout).toContainText(said.paidInFull);
+    // The floor has not answered yet; the panel already says the bill is paid.
+    await expect.poll(() => held.length).toBeGreaterThan(0);
+    await expect(panel.getByRole("note").filter({ hasText: said.panelPaid })).toBeVisible();
+    await expect(panel).not.toContainText(language === "en" ? /cancel checkout/iu : "取消结账");
+    for (const release of held.splice(0)) await release();
+    holding = false;
+    await expect(panel.getByRole("note").filter({ hasText: said.panelPaid })).toBeVisible();
+    await expect(panel).not.toContainText(language === "en" ? /cancel checkout/iu : "取消结账");
+  });
 }

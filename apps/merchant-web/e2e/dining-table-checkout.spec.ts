@@ -3671,3 +3671,126 @@ for (const language of ["en", "zh-Hans"] as const)
     await shots("recorded");
     await expectNoInternalText(page, ["Temporarily unavailable"]);
   });
+
+// Batch 76 (b72 live table-paper-slip-amount, shots/b-confirm-zh-390.png): after a refused slip
+// amount (422 slip_amount_invalid) the message sat below Cancel checkout, off screen at 390 while
+// staff fixed the slip, and stayed on the confirm step after the slip was corrected. It is said
+// under the slip field, in view with it at each width, and is gone once the slip is corrected.
+for (const language of ["en", "zh-Hans"] as const)
+  test(`@production batch 76: a refused slip amount is said under the slip, in view, and goes once corrected (${language})`, async ({
+    page,
+  }) => {
+    const zh = language === "zh-Hans";
+    if (zh)
+      await page.addInitScript(() => {
+        try {
+          window.localStorage.setItem("bop.merchant.language", "zh-Hans");
+        } catch {
+          /* the page falls back to English */
+        }
+      });
+    await floor(page, { phase: "Closing", version: 7 }, { timeZone: "America/Toronto" });
+    await page.route("**/merchant/dining/table-close-plan", (route) =>
+      route.fulfill({
+        headers,
+        json: {
+          orderReference: id(3),
+          diningSessionReference: id(2),
+          orderVersion: 4,
+          observedAt: "2026-10-15T19:00:00.000Z",
+          rounds: [],
+          closeBlockers: ["ORDER_BALANCE_UNPAID"],
+          totals: { onlineMinor: "0", cardMachineMinor: "0" },
+        },
+      }),
+    );
+    await page.clock.install({ time: new Date("2026-10-15T19:00:00.000Z") });
+    await page.route("**/merchant/dining/table-bill", (route) =>
+      route.fulfill({ headers, json: unpaidBill("Closing", 7) }),
+    );
+    const sent: Record<string, unknown>[] = [];
+    await page.route("**/merchant/dining/table-settle", (route) => {
+      sent.push(route.request().postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ headers, status: 422, json: { error: "slip_amount_invalid" } });
+    });
+    await page.goto("/operations/dining");
+    await page.getByRole("button", { name: zh ? "选择 T2" : "Select T2", exact: true }).click();
+    const checkout = page.getByRole("region", { name: zh ? "结账" : "Checkout" });
+    await checkout.getByRole("radio", { name: zh ? "不加小费" : "No tip" }).check();
+    await checkout.getByRole("radio", { name: zh ? "刷卡机" : "Card machine" }).check();
+    await checkout
+      .getByRole("checkbox", {
+        name: zh
+          ? "断网时已收款（现在按纸单补录）"
+          : "Paid while the system was down (enter it from paper now)",
+      })
+      .check();
+    await checkout
+      .getByLabel(zh ? "付款时间（门店时间）" : "Paid at (store time)")
+      .fill("2026-10-15T14:30");
+    const slip = checkout.getByLabel(
+      zh ? "刷卡机签购单上的金额（$）" : "Amount on the card machine slip ($)",
+    );
+    // A typo: $500.00 for $33.93, and a reason chosen.
+    await slip.fill("500.00");
+    await checkout
+      .getByRole("radio", { name: zh ? "刷错了金额" : "Charged the wrong amount" })
+      .check();
+    const pay = checkout.getByRole("button", {
+      name: zh ? "已用刷卡机付款 · $33.93" : "Paid on card machine · $33.93",
+    });
+    await pay.click();
+    await checkout
+      .getByRole("alertdialog", { name: zh ? "确认收款" : "Confirm the payment" })
+      .getByRole("button", { name: zh ? "确认已收 $33.93" : "Confirm $33.93 paid" })
+      .click();
+    expect(sent).toHaveLength(1);
+    const refusal = checkout.locator(".table-checkout__slip-amount [role='alert']");
+    await expect(refusal).toHaveText(
+      zh
+        ? "请核对从纸单抄的金额：不能超过账单的两倍，现金要以 5 分为单位。这次没有记下任何内容。"
+        : "Check the amount copied from the slip: it can't be more than twice the bill, and cash is in 5 cents. Nothing was recorded.",
+    );
+    // Said once: not again at the end of the panel.
+    await expect(checkout.getByRole("alert")).toHaveCount(1);
+    await expect(slip).toHaveAttribute("aria-invalid", "true");
+    const cancel = checkout.getByRole("button", { name: zh ? "取消结账" : "Cancel checkout" });
+    for (const [width, height] of [
+      [1440, 900],
+      [1024, 768],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      // Staff look at the slip field to fix it: the refusal is on screen with it.
+      await slip.scrollIntoViewIfNeeded();
+      await expect(refusal, `${language} ${width}`).toBeInViewport();
+      const field = await slip.boundingBox();
+      const said = await refusal.boundingBox();
+      const below = await cancel.boundingBox();
+      expect(field && said && below, `${language} ${width}`).toBeTruthy();
+      if (field === null || said === null || below === null) return;
+      // Under the slip (its hint and reasons between), above Cancel checkout, inside the screen.
+      expect(said.y, `${language} ${width}`).toBeGreaterThan(field.y + field.height);
+      expect(said.y + said.height, `${language} ${width}`).toBeLessThan(below.y);
+      expect(said.x + said.width, `${language} ${width}`).toBeLessThanOrEqual(width);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
+      await page.screenshot({
+        path: test.info().outputPath(`b76-slip-refused-${language}-${width}.png`),
+        fullPage: true,
+      });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Corrected: the refusal is gone, on the form and on the confirm step.
+    await slip.fill("33.93");
+    await expect(checkout.getByRole("alert")).toHaveCount(0);
+    await pay.click();
+    await expect(
+      checkout.getByRole("alertdialog", { name: zh ? "确认收款" : "Confirm the payment" }),
+    ).toBeVisible();
+    await expect(checkout).not.toContainText(
+      zh ? "请核对从纸单抄的金额" : "Check the amount copied",
+    );
+    await expectNoInternalText(page, ["Temporarily unavailable"]);
+  });

@@ -11,6 +11,7 @@ import {
 import { listFactsOf } from "./DiningSessionWorkspace.js";
 import { CURRENT_ORDER_REFS, currentOrderQueueFixture } from "./current-order-queue.fixtures.js";
 import { tableNeed } from "./table-needs.js";
+import { serveReadySummary } from "./dining-serve-ready.js";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -294,4 +295,71 @@ it("batch 69: Serve all on a merged table serves every Order's ready dishes, and
   });
   expect(sent.map((entry) => entry.orderReference)).toEqual([id(62), id(63), id(63)]);
   expect(sent[2]?.operationReference).toBe(sent[1]?.operationReference);
+});
+
+// Batch 76 (b67 build): one-tap Serve all on a merged table said "All 3 items marked served." while
+// the merged table's second round was still in the kitchen: the line counted only what was served.
+// It now counts every Order's dishes, as the table's own panel does since batch 67.
+it("b76: Serve all on a merged table says how many of all its Orders' dishes are served", async () => {
+  const fetcher = vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as {
+      orderReference: string;
+      operationReference: string;
+      lines: { orderItemReference: string }[];
+    };
+    if (String(path) === "/merchant/dining/order-progress")
+      return json(
+        progress(
+          body.orderReference,
+          // The table's own Order: one dish ready. The merged table's: two ready, one still made.
+          body.orderReference === id(62) ? ["Ready"] : ["Ready", "Ready", "InProgress"],
+        ),
+      );
+    return json({
+      operationReference: body.operationReference,
+      served: body.lines.length,
+      alreadyServed: 0,
+      changed: 0,
+      failed: 0,
+      lines: body.lines.map((line) => ({
+        orderItemReference: line.orderItemReference,
+        outcome: "Served",
+      })),
+    });
+  });
+  const outcome = await prepareServeAllReadyForSession([id(62), id(63)], csrf, fetcher).execute();
+  expect(outcome).toMatchObject({
+    done: { served: 3 },
+    problem: null,
+    table: { served: 3, ordered: 4 },
+  });
+  expect(serveReadySummary(outcome.done as NonNullable<typeof outcome.done>, outcome.table)).toBe(
+    "3 of 4 items served.",
+  );
+  // Everything ready and nothing else to make: said as all served, as before.
+  const all = vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as {
+      orderReference: string;
+      operationReference: string;
+      lines: { orderItemReference: string }[];
+    };
+    if (String(path) === "/merchant/dining/order-progress")
+      return json(progress(body.orderReference, ["Ready", "Fulfilled"]));
+    return json({
+      operationReference: body.operationReference,
+      served: body.lines.length,
+      alreadyServed: 0,
+      changed: 0,
+      failed: 0,
+      lines: body.lines.map((line) => ({
+        orderItemReference: line.orderItemReference,
+        outcome: "Served",
+      })),
+    });
+  });
+  const whole = await prepareServeAllReadyForSession([id(62), id(63)], csrf, all).execute();
+  expect(whole.table).toEqual({ served: 4, ordered: 4 });
+  expect(serveReadySummary(whole.done as NonNullable<typeof whole.done>, whole.table)).toBe(
+    "All 2 items marked served.",
+  );
 });

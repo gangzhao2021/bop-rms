@@ -638,6 +638,19 @@ const tableCheckingOutText = () =>
   t(
     "This table is paying the bill, so it can't be moved or merged, no one new can join and no new join code can be made.",
   );
+/**
+ * Batch 76 (b69 live, two-starts-changed): a free table this device tried to open was opened first
+ * by another staff member's device, or by a guest scanning its QR code (the table read again says
+ * which), instead of only "This table changed".
+ */
+export function tableOpenedElsewhereText(
+  table: Pick<StaffDiningTable, "stableLabel" | "guestStart">,
+): string {
+  const said = { table: saidTable(table.stableLabel) };
+  return table.guestStart != null
+    ? t("A guest just opened table {table} by scanning its QR code. It has been read again.", said)
+    : t("Another staff member just opened table {table}. It has been read again.", said);
+}
 /** Batch 49 (v15 b48 live): the same, once the bill is paid (or nothing was owed). */
 const tableSettledText = () =>
   t(
@@ -1291,6 +1304,9 @@ function DiningSessionWorkspaceBody({
     setCode(null);
     setResult(null);
     let readAgain = false;
+    // Batch 76 (b69 live, two-starts-changed): opening a free table that another device (or a
+    // guest's scan) opened first; once read again, the panel says who opened it.
+    let openedElsewhere = false;
     try {
       const client = createDiningSessionClient();
       if (!operation.current) {
@@ -1364,11 +1380,29 @@ function DiningSessionWorkspaceBody({
             : {}),
         });
         readAgain = !unknown;
+        openedElsewhere =
+          table.currentDiningSessionReference === null &&
+          error instanceof DiningSessionClientError &&
+          error.code === "Changed";
       }
     } finally {
       if (pending.current === controller) pending.current = null;
       // After `pending` is clear, or the read would not run; a stale screen is corrected first.
-      if (readAgain) reread();
+      if (openedElsewhere)
+        void loadRef.current(true).then((items) => {
+          const now = items?.find((entry) => entry.tableReference === table.tableReference);
+          if (now === undefined || now.currentDiningSessionReference === null) return;
+          const text = tableOpenedElsewhereText(now);
+          // Only the refusal this press left, never a later step's line.
+          setResult((current) =>
+            current !== null &&
+            current.table === table.tableReference &&
+            current.text === tableChangedText
+              ? { ...current, text }
+              : current,
+          );
+        });
+      else if (readAgain) reread();
     }
   };
   /** Mark a table unavailable or available again; cleaning is undone the same way. */
@@ -1469,7 +1503,7 @@ function DiningSessionWorkspaceBody({
     setResult(null);
     const said = { table: saidTable(table.stableLabel) };
     try {
-      const { done, problem } = await prepared.execute();
+      const { done, problem, table: counts } = await prepared.execute();
       // A lost answer is pressed again as the same requests; otherwise the next press reads afresh.
       if (problem !== "OutcomeUnknown") serveOperations.current.delete(key);
       const lostText = t(
@@ -1488,7 +1522,12 @@ function DiningSessionWorkspaceBody({
               : problem === "Failed"
                 ? failedText
                 : t("Table {table}: nothing is ready to serve any more.", said)
-            : t("Table {table}: {summary}", { ...said, summary: serveReadySummary(done) }) +
+            : // Batch 76 (b67 build): every Order's dishes (a merged table's too), so a table
+              // with dishes still to serve is never said as all served.
+              t("Table {table}: {summary}", {
+                ...said,
+                summary: serveReadySummary(done, counts),
+              }) +
               (problem === "OutcomeUnknown"
                 ? wordGap() +
                   t(
@@ -2337,7 +2376,18 @@ function TablePanel({
   const noCode = table.qrCodeValidUntil === null;
   const checkingOut = table.session?.phase === "Closing";
   const hasOrder = Boolean(table.session?.orderReference);
-  const roundOffer = staffRoundOffer(table, settled);
+  // Batch 76 (b69 live, merged table C): a payment this panel just recorded is said by the panel at
+  // once — no "cancel checkout first" or "paying the bill" line for the ~0.5 s until the floor's
+  // next read says it too. Payments are never undone (a refund is its own record), so it holds.
+  const [paidHere, setPaidHere] = useState<{
+    readonly session: string;
+    readonly inFull: boolean;
+  } | null>(null);
+  const paidNow =
+    paidHere !== null && paidHere.session === table.currentDiningSessionReference ? paidHere : null;
+  const settledNow = settled || paidNow?.inFull === true;
+  const paymentStarted = table.session?.paymentStarted === true || paidNow !== null;
+  const roundOffer = staffRoundOffer(table, settledNow);
   // Batch 66 (v15 b65 live): while a guest's call about unsent dishes is open, the dishes the
   // table didn't send.
   const callDishes = useCallUnsentDishes({
@@ -2355,7 +2405,7 @@ function TablePanel({
   const checkoutNote =
     !seated || !checkingOut || checkoutSaid
       ? null
-      : settled
+      : settledNow
         ? tableSettledText()
         : tableCheckingOutText();
   // WP-2423 item 8 ⑤ decision 4: which phone sent each round, from the table's phone list.
@@ -2416,7 +2466,7 @@ function TablePanel({
           tableLabel={table.stableLabel}
           roundOffer={roundOffer}
           canTakeOrders={canTakeOrders}
-          paymentStarted={table.session?.paymentStarted === true}
+          paymentStarted={paymentStarted}
           fullyRefunded={fullyRefunded}
         />
       )}
@@ -2580,7 +2630,11 @@ function TablePanel({
           timeZone={timeZone}
           locked={locked}
           onChanged={onChanged}
-          onSettled={onSettled}
+          onSettled={(message, paidInFull) => {
+            if (table.currentDiningSessionReference !== null)
+              setPaidHere({ session: table.currentDiningSessionReference, inFull: paidInFull });
+            onSettled(message);
+          }}
           refreshKey={refreshKey + ":" + String(checkoutRevision)}
         />
       ) : null}
@@ -2670,11 +2724,7 @@ function TablePanel({
         // Batch 55 (v15 b54 live): a table checking out takes no round (the send refuses it);
         // staff read why and what to do instead of a link that fails on Send.
         <p role="note" className="dining-close-who">
-          {staffRoundRefusedShortText(
-            roundOffer,
-            table.session?.paymentStarted === true,
-            fullyRefunded,
-          )}
+          {staffRoundRefusedShortText(roundOffer, paymentStarted, fullyRefunded)}
         </p>
       ) : null}
       {/* Owner 2026-11-03 walkthrough: dishes, payment and closing come first; the rest is here. */}

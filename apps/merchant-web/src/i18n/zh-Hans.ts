@@ -10887,4 +10887,12 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Round {sequence} cash not given back yet": "第 {sequence} 轮现金尚未退还",
   "Taking payment at the table · cancelled automatically at {at} unless paid":
     "在桌边收款 · 若未付款将于 {at} 自动取消",
+  // Batch 76 (polish, tables panel and checkout).
+  "Check the amount and the time against the paper slip first. Once recorded, only a manager can refund it.":
+    "请先对照纸单核对金额和时间。记下以后不能修改，只能由店长退款。",
+  "Choose why the slip differs to take payment": "先选纸单金额不同的原因再收款",
+  "A guest just opened table {table} by scanning its QR code. It has been read again.":
+    "顾客刚扫桌上的二维码为 {table} 号桌开了台，已重新读取。",
+  "Another staff member just opened table {table}. It has been read again.":
+    "另一位员工刚为 {table} 号桌开了台，已重新读取。",
 });

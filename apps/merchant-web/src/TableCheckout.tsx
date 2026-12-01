@@ -344,8 +344,12 @@ export function TableCheckout({
   /** Whether this person may start checkout (stop the table's ordering). */
   readonly canStart: boolean;
   readonly onChanged: () => void;
-  /** What was just taken, said in words on the page. */
-  readonly onSettled?: (message: string) => void;
+  /**
+   * What was just taken, said in words on the page. Batch 76 (b69 live): `paidInFull` once the
+   * table's whole bill is paid by it, so the panel around stops offering checkout's steps at once
+   * rather than at the floor's next read.
+   */
+  readonly onSettled?: (message: string, paidInFull: boolean) => void;
   readonly fetcher?: typeof fetch | undefined;
 }) {
   const client = useMemo(() => createTableCheckoutClient(fetcher), [fetcher]);
@@ -414,7 +418,15 @@ export function TableCheckout({
   const [slipReason, setSlipReason] = useState<PaperSlipDifferenceReason | null>(null);
   // WP-2423 (v15 fabf0261): the server refused the paid-at itself; staff correct it in its field.
   const [paidAtRefused, setPaidAtRefused] = useState(false);
+  // Batch 76 (b72 live): the server refused the slip's amount; said under the slip field, where
+  // staff correct it, and gone once they change the amount or the reason.
+  const [slipRefused, setSlipRefused] = useState(false);
   const [focusPaidAt, setFocusPaidAt] = useState(0);
+  const clearSlipRefusal = () => {
+    if (!slipRefused) return;
+    setSlipRefused(false);
+    setProblem(null);
+  };
   const paidAtInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (focusPaidAt === 0) return;
@@ -636,6 +648,9 @@ export function TableCheckout({
           return recorded === null ? null : BigInt(slipMinor) - recorded;
         })();
   const slipDiffers = slipDifference !== null && slipDifference !== 0n;
+  // Batch 76 (b72 live): a slip that differs from the bill is recorded with why; the reason is
+  // asked for before the confirm step, not only refused by the server after it.
+  const slipReasonMissing = slipDiffers && slipReason === null;
   const canPay =
     bill !== null &&
     bill.settlement === null &&
@@ -654,7 +669,8 @@ export function TableCheckout({
       : paperCash
         ? cashDue !== null
         : change !== null && change >= 0n) &&
-    (!paper || (paperInstant !== null && (!slipEntered || slipMinor !== null)));
+    (!paper || (paperInstant !== null && (!slipEntered || slipMinor !== null))) &&
+    !slipReasonMissing;
 
   // A phone joining changes the table's version without changing the bill, so a refusal for that
   // alone is not staff's to deal with: read the table and try once more with its new version. The
@@ -832,6 +848,7 @@ export function TableCheckout({
       });
       operation.current = null;
       setPaidAtRefused(false);
+      setSlipRefused(false);
       setPart(null);
       setTip(null);
       setReceived("");
@@ -864,6 +881,7 @@ export function TableCheckout({
                   table: saidTable(table.stableLabel),
                   amount: cad(due ?? 0n),
                 }),
+        result.bill.settlement !== null || result.bill.split?.paidInFull === true,
       );
       onChanged();
     } catch (error) {
@@ -874,6 +892,12 @@ export function TableCheckout({
         (error.code === "TakenBeforeRecords" || error.code === "TakenBeforeOrdered");
       setPaidAtRefused(timeRefused);
       if (timeRefused) setFocusPaidAt((value) => value + 1);
+      setSlipRefused(
+        error instanceof TableCheckoutError &&
+          (error.code === "SlipAmountInvalid" ||
+            error.code === "SlipAmountDiffers" ||
+            error.code === "SlipDifferenceNeedsManager"),
+      );
       if (
         error instanceof TableCheckoutError &&
         (error.code === "BillChanged" ||
@@ -1432,13 +1456,22 @@ export function TableCheckout({
                           reason={slipReason}
                           inCash={method === "Cash"}
                           disabled={busy || locked}
+                          // Batch 76 (b72 live): the refusal sits right under the slip it is about,
+                          // not below Cancel checkout (off screen at 390 while staff fix it).
+                          refusal={
+                            slipRefused && problem
+                              ? { id: "table-checkout-slip-refused", text: problem }
+                              : null
+                          }
                           onAmount={(value) => {
                             setSlipAmount(value);
                             setReviewing(false);
+                            clearSlipRefusal();
                           }}
                           onReason={(value) => {
                             setSlipReason(value);
                             setReviewing(false);
+                            clearSlipRefusal();
                           }}
                         />
                       </div>
@@ -1534,11 +1567,19 @@ export function TableCheckout({
                           ))
                         : null}
                       <p>
-                        {method === "Cash"
-                          ? t("Count the cash first. Once recorded, only a manager can refund it.")
-                          : t(
-                              "Check the card machine shows Approved first. Once recorded, only a manager can refund it.",
-                            )}
+                        {/* Batch 76 (b72 live): paid on paper, the money was taken then; staff
+                            check the slip now, never count cash or look at the machine. */}
+                        {paper
+                          ? t(
+                              "Check the amount and the time against the paper slip first. Once recorded, only a manager can refund it.",
+                            )
+                          : method === "Cash"
+                            ? t(
+                                "Count the cash first. Once recorded, only a manager can refund it.",
+                              )
+                            : t(
+                                "Check the card machine shows Approved first. Once recorded, only a manager can refund it.",
+                              )}
                       </p>
                       <div className="table-checkout__confirm-actions">
                         <button type="button" onClick={() => setReviewing(false)}>
@@ -1561,7 +1602,14 @@ export function TableCheckout({
                       type="button"
                       className="table-checkout__primary"
                       disabled={!canPay}
-                      onClick={() => setReviewing(true)}
+                      onClick={() => {
+                        // Batch 76 (b72 live): a new try; what the last one was refused for is
+                        // no longer what is on screen.
+                        setProblem(null);
+                        setPaidAtRefused(false);
+                        setSlipRefused(false);
+                        setReviewing(true);
+                      }}
                     >
                       {busy
                         ? t("Recording…")
@@ -1571,9 +1619,11 @@ export function TableCheckout({
                             ? t("Choose a tip to take payment")
                             : due === null
                               ? t("Record payment")
-                              : method === "Cash"
-                                ? t("Cash received · {amount}", { amount: cad(cashDue ?? due) })
-                                : t("Paid on card machine · {amount}", { amount: cad(due) })}
+                              : slipReasonMissing
+                                ? t("Choose why the slip differs to take payment")
+                                : method === "Cash"
+                                  ? t("Cash received · {amount}", { amount: cad(cashDue ?? due) })
+                                  : t("Paid on card machine · {amount}", { amount: cad(due) })}
                     </button>
                   )}
                   <SlowWaitNotice busy={busy} />
@@ -1675,7 +1725,7 @@ export function TableCheckout({
           <small>{t("The table can order again; checkout is started again later.")}</small>
         </p>
       ) : null}
-      {problem && !(paper && paidAtRefused) ? <p role="alert">{problem}</p> : null}
+      {problem && !(paper && (paidAtRefused || slipRefused)) ? <p role="alert">{problem}</p> : null}
     </section>
   );
 }

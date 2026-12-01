@@ -16,6 +16,13 @@ import {
 } from "./dining-serve-ready-client.js";
 import { serviceOperationReference } from "./service-control-client.js";
 import type { TableBill } from "./table-checkout-client.js";
+import { servedNow, tableServedCount } from "./DiningRounds.js";
+
+/** Batch 76: an Order's dishes served and ordered (cancelled and rejected ones left out). */
+export interface ServedCount {
+  readonly served: number;
+  readonly ordered: number;
+}
 
 /**
  * WP-2423 item 8 ① (the Tables page is the server's main screen): what the list needs to know of
@@ -346,14 +353,29 @@ export function prepareServeAllReady(
   orderReference: string,
   csrf: string,
   fetcher?: typeof fetch,
-): { execute(signal?: AbortSignal): Promise<DiningServeReadyResult | null> } {
+): {
+  execute(signal?: AbortSignal): Promise<DiningServeReadyResult | null>;
+  /**
+   * Batch 76 (b67 build): the Order's dishes served and ordered once it answered — what it read,
+   * with what this serve served — so a merged table's line counts every Order's dishes. Null
+   * while it has not answered.
+   */
+  counted?: () => ServedCount | null;
+} {
   let prepared: { execute: (csrf: string, signal?: AbortSignal) => Promise<unknown> } | null = null;
+  let read: DiningProgress | null = null;
+  let counted: ServedCount | null = null;
   return {
+    counted: () => counted,
     async execute(signal) {
       if (prepared === null) {
         const view = await createDiningProgressClient(fetcher).load(orderReference, csrf, signal);
+        read = view;
         const lines = readyToServe(view).slice(0, DINING_SERVE_READY_MAX_LINES);
-        if (lines.length === 0) return null;
+        if (lines.length === 0) {
+          counted = tableServedCount(view.items) ?? { served: 0, ordered: 0 };
+          return null;
+        }
         prepared = createDiningServeReadyClient(fetcher).prepare({
           operationReference: serviceOperationReference(),
           orderReference: view.orderReference,
@@ -367,7 +389,27 @@ export function prepareServeAllReady(
           })),
         });
       }
-      return (await prepared.execute(csrf, signal)) as DiningServeReadyResult;
+      const result = (await prepared.execute(csrf, signal)) as DiningServeReadyResult;
+      if (read !== null) {
+        const view = read;
+        const served = new Set(
+          result.lines
+            .filter((line) => line.outcome === "Served")
+            .map((line) => line.orderItemReference),
+        );
+        counted = tableServedCount(
+          servedNow(
+            view,
+            view.items
+              .filter((item) => served.has(item.orderItemReference))
+              .map((item) => ({
+                orderItemReference: item.orderItemReference,
+                quantity: servableQuantity(item),
+              })),
+          ).items,
+        ) ?? { served: 0, ordered: 0 };
+      }
+      return result;
     },
   };
 }
@@ -425,6 +467,11 @@ export interface SessionServeAllOutcome {
    * twice); "Failed": an Order's dishes were not served; null: every Order answered.
    */
   readonly problem: "OutcomeUnknown" | "Failed" | null;
+  /**
+   * Batch 76 (b67 build): the whole table's dishes served and ordered after this serve, across
+   * every Order; null when an Order's are not known (it did not answer).
+   */
+  readonly table: ServedCount | null;
 }
 
 /**
@@ -473,7 +520,17 @@ export function prepareServeAllReadyForSession(
               failed: results.reduce((sum, result) => sum + result.failed, 0),
               lines: results.flatMap((result) => result.lines),
             };
-      return { done, problem };
+      const counts = orders.map((entry) => entry.prepared.counted?.() ?? null);
+      const table = counts.every((count) => count !== null)
+        ? counts.reduce(
+            (sum, count) => ({
+              served: sum.served + count.served,
+              ordered: sum.ordered + count.ordered,
+            }),
+            { served: 0, ordered: 0 },
+          )
+        : null;
+      return { done, problem, table };
     },
   };
 }

@@ -201,6 +201,76 @@ test("@production two servers open one table: the second is told, and the table 
   expect(starts).toHaveLength(1);
 });
 
+// Batch 76 (b69 live, two-starts-changed): two devices opened the same free table within a second.
+// The one that lost read only "This table changed. It has been read again." Once the table is read
+// again and is seated, it says who opened it: another staff member, or a guest scanning its code.
+for (const [language, opener] of [
+  ["en", "staff"],
+  ["en", "guest"],
+  ["zh-Hans", "staff"],
+  ["zh-Hans", "guest"],
+] as const)
+  test(`@production b76: a table opened first elsewhere says who opened it (${language}, ${opener})`, async ({
+    page,
+  }) => {
+    const zh = language === "zh-Hans";
+    if (zh)
+      await page.addInitScript(() =>
+        window.localStorage.setItem("bop.merchant.language", "zh-Hans"),
+      );
+    await session(page, tablesNavigation);
+    let seated = false;
+    const seatedTable = {
+      ...freeTable,
+      blockReasonCode: null,
+      aggregateVersion: 3,
+      currentDiningSessionReference: id(2),
+      elapsedMinutes: 0,
+      paymentTiming: "PayLater",
+      staffCall: null,
+      session: {
+        phase: "Active",
+        version: 1,
+        orderReference: null,
+        paymentStarted: false,
+        mergedTables: [],
+      },
+      staffRoundsAwaitingPayment: [],
+      guestRoundsAwaitingPayment: [],
+      roundsAwaitingAcceptance: [],
+      ...(opener === "guest"
+        ? { guestStart: { closesByItselfAt: new Date(Date.now() + 3_600_000).toISOString() } }
+        : {}),
+    };
+    await page.route("**/merchant/dining/tables", (route) =>
+      route.fulfill({
+        headers,
+        json: { ...tablesAnswer, items: [seated ? seatedTable : freeTable] },
+      }),
+    );
+    await page.route("**/merchant/dining/sessions/start", (route) => {
+      // The other device's open committed first.
+      seated = true;
+      return route.fulfill({ status: 409, headers, json: { error: "changed_while_loading" } });
+    });
+    await page.goto("/operations/dining");
+    await page.getByRole("button", { name: zh ? "开台" : "Open table", exact: true }).click();
+    const said =
+      opener === "guest"
+        ? zh
+          ? "顾客刚扫桌上的二维码为 T1 号桌开了台，已重新读取。"
+          : "A guest just opened table T1 by scanning its QR code. It has been read again."
+        : zh
+          ? "另一位员工刚为 T1 号桌开了台，已重新读取。"
+          : "Another staff member just opened table T1. It has been read again.";
+    await expect(page.getByText(said)).toBeVisible();
+    await expect(
+      page.getByText(
+        zh ? "这张桌子有变动，已重新读取。" : "This table changed. It has been read again.",
+      ),
+    ).toHaveCount(0);
+  });
+
 test("@production a table action the server failed goes again as the same request", async ({
   page,
 }) => {

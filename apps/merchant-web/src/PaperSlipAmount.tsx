@@ -18,6 +18,7 @@ export function PaperSlipAmount({
   inCash,
   disabled = false,
   subject = "order",
+  refusal,
 }: {
   readonly idPrefix: string;
   readonly amount: string;
@@ -28,6 +29,11 @@ export function PaperSlipAmount({
   readonly disabled?: boolean;
   /** WP-2423 batch 72: a pay-at-end table's paper payment is against its bill, not one order. */
   readonly subject?: "order" | "bill";
+  /**
+   * Batch 76 (b72 live): the server's refusal of this amount, said right under the field (not at
+   * the end of the panel, off screen at 390); the field reads as needing a change and names it.
+   */
+  readonly refusal?: { readonly id: string; readonly text: string } | null | undefined;
 }) {
   const entered = amount.trim() !== "";
   return (
@@ -39,11 +45,18 @@ export function PaperSlipAmount({
           autoComplete="off"
           value={amount}
           disabled={disabled}
-          aria-invalid={entered && slipAmountMinor(amount) === null}
-          aria-describedby={idPrefix + "-slip-amount-hint"}
+          aria-invalid={(entered && slipAmountMinor(amount) === null) || refusal != null}
+          aria-describedby={
+            (refusal == null ? "" : refusal.id + " ") + idPrefix + "-slip-amount-hint"
+          }
           onChange={(event) => onAmount(event.currentTarget.value)}
         />
       </label>
+      {refusal == null ? null : (
+        <p id={refusal.id} role="alert">
+          {refusal.text}
+        </p>
+      )}
       <p id={idPrefix + "-slip-amount-hint"} className="field-hint">
         {subject === "bill"
           ? t(
