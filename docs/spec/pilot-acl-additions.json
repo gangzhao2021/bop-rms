@@ -4745,6 +4745,24 @@
     },
     {
       "type": "table",
+      "schema": "rms_ordering",
+      "object": "order_item_price_reduction_reversal",
+      "column": null,
+      "privilege": "SELECT",
+      "principal": "api",
+      "approval": "Owner standing approval 2026-10-14 for pilot DB grants (\"我都批准，之后不需要问我\"); WP-2423 batch 70 (runbook gap G15, DEC-COMP-REVERSAL): a manager undoes a comp made by mistake, or takes a comped dish the guests refused off an unpaid bill, as its own append-only reversal record (who, why, which comp, the money back on the bill); read by the bill, the order list, reports and the day-end settlement, which leave reversed comps out"
+    },
+    {
+      "type": "table",
+      "schema": "rms_ordering",
+      "object": "order_item_price_reduction_reversal",
+      "column": null,
+      "privilege": "INSERT",
+      "principal": "api",
+      "approval": "Owner standing approval 2026-10-14 for pilot DB grants (\"我都批准，之后不需要问我\"); WP-2423 batch 70 (runbook gap G15, DEC-COMP-REVERSAL): a manager undoes a comp made by mistake, or takes a comped dish the guests refused off an unpaid bill, as its own append-only reversal record (who, why, which comp, the money back on the bill); read by the bill, the order list, reports and the day-end settlement, which leave reversed comps out"
+    },
+    {
+      "type": "table",
       "schema": "rms_dining",
       "object": "dining_qr_join_issue",
       "column": null,

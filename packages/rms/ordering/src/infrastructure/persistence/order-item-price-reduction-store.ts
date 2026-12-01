@@ -29,6 +29,34 @@ export type OrderPriceReductionReasonCode = (typeof orderPriceReductionReasonCod
 export const orderPointsRedemptionReason = "POINTS_REDEMPTION" as const;
 export const orderPointsRedemptionPermission = "loyalty.points.redeem" as const;
 export type OrderPriceReductionKind = "Comp" | "Percent" | "Amount";
+/**
+ * Batch 70 (DEC-COMP-REVERSAL, runbook G15): why a manager undid a comp or discount. The first two
+ * are chosen by the manager; DISH_REMOVED is recorded when a comped dish the guests refused comes
+ * off the bill (the removal's own reason is on its cancellation).
+ */
+export const orderPriceReductionReversalReasonCodes = [
+  "ENTERED_IN_ERROR",
+  "WRONG_DISH_CHOSEN",
+  "DISH_REMOVED",
+] as const;
+export type OrderPriceReductionReversalReasonCode =
+  (typeof orderPriceReductionReversalReasonCodes)[number];
+/** Batch 70: a comp or discount undone, on its own append-only record (never edited away). */
+export interface OrderPriceReductionReversalRecord {
+  readonly reversalReference: string;
+  readonly operationReference: string;
+  readonly reductionReference: string;
+  readonly orderReference: string;
+  readonly orderBatchReference: string;
+  readonly orderItemReference: string;
+  /** The money the comp took off, back on the bill. */
+  readonly totalMinor: bigint;
+  readonly reasonCode: OrderPriceReductionReversalReasonCode;
+  readonly actorReference: string;
+  readonly reversedAt: string;
+  /** The comp it undid, as recorded. */
+  readonly reduction: OrderPriceReductionRecord;
+}
 export type OrderPriceReductionChoice =
   | { readonly kind: "Comp" }
   | { readonly kind: "Percent"; readonly percent: number }
@@ -200,6 +228,17 @@ export function orderItemCompAmounts(
     readonly lineQuantity: number;
     readonly priorQuantity: number;
     readonly quantity: number;
+    /**
+     * Batch 70 (DEC-COMP-REVERSAL): what the line's standing comps already take off (net, the
+     * dish's own tax share and fee). Absent: round(amount × priorQuantity / lineQuantity), what
+     * they take while none was reversed. A comp reversed out of order leaves a cent or two
+     * elsewhere, so the next comp takes what is left of round(amount × covered / lineQuantity).
+     */
+    readonly priorMinor?: {
+      readonly netMinor: bigint;
+      readonly taxMinor: bigint;
+      readonly feeMinor: bigint;
+    };
   },
 ): {
   netMinor: bigint;
@@ -223,12 +262,12 @@ export function orderItemCompAmounts(
     return null;
   const q = BigInt(lineQuantity);
   const upTo = (amount: bigint, covered: number) => (amount * BigInt(covered) * 2n + q) / (2n * q);
-  const part = (amount: bigint) =>
-    upTo(amount, priorQuantity + quantity) - upTo(amount, priorQuantity);
-  const net = part(price.netMinor);
+  const part = (amount: bigint, prior: bigint | undefined) =>
+    upTo(amount, priorQuantity + quantity) - (prior ?? upTo(amount, priorQuantity));
+  const net = part(price.netMinor, line.priorMinor?.netMinor);
   if (net < 1n) return null;
-  const tax = part(price.taxMinor),
-    fee = part(price.feeMinor);
+  const tax = part(price.taxMinor, line.priorMinor?.taxMinor),
+    fee = part(price.feeMinor, line.priorMinor?.feeMinor);
   return {
     netMinor: net,
     taxMinor: tax,
@@ -348,12 +387,36 @@ export function withBillTaxRoundingShares(
     totalMinor: lines.reduce((sum, line) => sum + line.totalMinor, 0n),
   });
 }
+/**
+ * Batch 70 (DEC-COMP-REVERSAL): a comp still standing — no reversal of it recorded (by `asOf` when
+ * given as a parameter placeholder, e.g. "$4").
+ */
+const standingReduction = (alias: string, asOf?: string) =>
+  "NOT EXISTS (SELECT 1 FROM rms_ordering.order_item_price_reduction_reversal v WHERE v.brand_id=" +
+  alias +
+  ".brand_id AND v.store_id=" +
+  alias +
+  ".store_id AND v.reduction_id=" +
+  alias +
+  ".reduction_id" +
+  (asOf === undefined ? "" : " AND v.reversed_at<=" + asOf) +
+  ")";
 const recordSelect = `SELECT reduction_id::text AS reduction,operation_id::text AS operation,order_id::text AS "order",
  order_batch_id::text AS batch,order_item_id::text AS item,kind,percent,net_minor::text AS net,tax_minor::text AS tax,
  fee_minor::text AS fee,total_minor::text AS total,tax_rounding_minor::text AS tax_rounding,reason_code,actor_id::text AS actor,decided_at,
  comped_quantity,(SELECT i.quantity FROM rms_ordering.order_item i WHERE i.brand_id=r.brand_id AND i.store_id=r.store_id
   AND i.order_id=r.order_id AND i.order_item_id=r.order_item_id) AS line_quantity
  FROM rms_ordering.order_item_price_reduction r WHERE brand_id=$1 AND store_id=$2`;
+/** Batch 70: [net, tax share, fee] the line's standing comps take, as the query reads them. */
+const compedMinorOf = (value: unknown) => {
+  if (!Array.isArray(value) || value.length !== 3) return unavailable();
+  const [net, tax, fee] = (value as unknown[]).map((entry) => {
+    const text = String(entry);
+    if (!/^-?(0|[1-9][0-9]{0,18})$/u.test(text) || text === "-0") return unavailable();
+    return BigInt(text);
+  }) as [bigint, bigint, bigint];
+  return { netMinor: net, taxMinor: tax, feeMinor: fee };
+};
 const dishCount = (value: unknown) => {
   const count = Number(value);
   if (!Number.isSafeInteger(count) || count < 1 || count > 999) return unavailable();
@@ -400,7 +463,9 @@ function recordFrom(row: Record<string, unknown>): OrderPriceReductionRecord {
 
 /**
  * The reductions of these Orders, in the caller's authorized transaction (the bill, the priced
- * total, the order list and the sales reports read them this way). At most 200 Orders.
+ * total, the order list and the sales reports read them this way). At most 200 Orders. Batch 70
+ * (DEC-COMP-REVERSAL): only comps still standing — a reversed comp gives its money back to the
+ * bill, so every reader is net; `decidedBy` reads them as they stood then.
  */
 export async function listOrderPriceReductions(
   tx: ConsumerTransaction,
@@ -421,7 +486,7 @@ export async function listOrderPriceReductions(
   ]);
   const rows = (
     await tx.query(
-      `${recordSelect} AND order_id=ANY($3::uuid[])${decidedBy === undefined ? "" : " AND decided_at<=$4"} ORDER BY decided_at,reduction_id LIMIT 10001`,
+      `${recordSelect} AND order_id=ANY($3::uuid[])${decidedBy === undefined ? " AND " + standingReduction("r") : " AND decided_at<=$4 AND " + standingReduction("r", "$4")} ORDER BY decided_at,reduction_id LIMIT 10001`,
       decidedBy === undefined
         ? [brand, store, orders]
         : [brand, store, orders, String(parseOrderingInstant(decidedBy))],
@@ -431,7 +496,10 @@ export async function listOrderPriceReductions(
   return Object.freeze(rows.map(recordFrom));
 }
 
-/** Reductions decided in [startsAt, endsAt) at the Store (the day-end settlement's line). */
+/**
+ * Reductions decided in [startsAt, endsAt) at the Store (the day-end settlement's line). Batch 70:
+ * still standing (a comp reversed later is left out, as the bill and the reports leave it out).
+ */
 export async function listStorePriceReductionsDecided(
   tx: ConsumerTransaction,
   scope: { readonly brandReference: string; readonly storeReference: string },
@@ -445,7 +513,7 @@ export async function listStorePriceReductionsDecided(
   ]);
   const rows = (
     await tx.query(
-      `${recordSelect} AND decided_at>=$3 AND decided_at<$4 ORDER BY decided_at,reduction_id LIMIT 10001`,
+      `${recordSelect} AND decided_at>=$3 AND decided_at<$4 AND ${standingReduction("r")} ORDER BY decided_at,reduction_id LIMIT 10001`,
       [
         brand,
         store,
@@ -457,6 +525,76 @@ export async function listStorePriceReductionsDecided(
   if (rows.length > 10000) return unavailable();
   return Object.freeze(rows.map(recordFrom));
 }
+
+const reversalSelect = `SELECT v.reversal_id::text AS reversal,v.operation_id::text AS reversal_operation,
+ v.total_minor::text AS reversal_total,v.reason_code AS reversal_reason,v.actor_id::text AS reversal_actor,
+ v.reversed_at,r.reduction_id::text AS reduction,r.operation_id::text AS operation,r.order_id::text AS "order",
+ r.order_batch_id::text AS batch,r.order_item_id::text AS item,r.kind,r.percent,r.net_minor::text AS net,
+ r.tax_minor::text AS tax,r.fee_minor::text AS fee,r.total_minor::text AS total,r.tax_rounding_minor::text AS tax_rounding,
+ r.reason_code,r.actor_id::text AS actor,r.decided_at,r.comped_quantity,(SELECT i.quantity FROM rms_ordering.order_item i
+  WHERE i.brand_id=r.brand_id AND i.store_id=r.store_id AND i.order_id=r.order_id AND i.order_item_id=r.order_item_id) AS line_quantity
+ FROM rms_ordering.order_item_price_reduction_reversal v JOIN rms_ordering.order_item_price_reduction r
+  ON r.brand_id=v.brand_id AND r.store_id=v.store_id AND r.reduction_id=v.reduction_id
+ WHERE v.brand_id=$1 AND v.store_id=$2`;
+function reversalFrom(row: Record<string, unknown>): OrderPriceReductionReversalRecord {
+  const reduction = recordFrom(row);
+  const reason = row.reversal_reason;
+  if (!(orderPriceReductionReversalReasonCodes as readonly unknown[]).includes(reason))
+    return unavailable();
+  const totalMinor = minor(row.reversal_total);
+  if (totalMinor !== reduction.totalMinor) return unavailable();
+  return Object.freeze({
+    reversalReference: String(parseOrderingReference(row.reversal)),
+    operationReference: String(parseOrderingReference(row.reversal_operation)),
+    reductionReference: reduction.reductionReference,
+    orderReference: reduction.orderReference,
+    orderBatchReference: reduction.orderBatchReference,
+    orderItemReference: reduction.orderItemReference,
+    totalMinor,
+    reasonCode: reason as OrderPriceReductionReversalReasonCode,
+    actorReference: String(parseOrderingReference(row.reversal_actor)),
+    reversedAt: instant(row.reversed_at),
+    reduction,
+  });
+}
+
+/**
+ * Batch 70 (DEC-COMP-REVERSAL): the comps of these Orders that were undone, each with the comp it
+ * undid (Orders lists both; the bill and the reports already leave the comp out).
+ */
+export async function listOrderPriceReductionReversals(
+  tx: ConsumerTransaction,
+  scope: { readonly brandReference: string; readonly storeReference: string },
+  orderReferences: readonly string[],
+): Promise<readonly OrderPriceReductionReversalRecord[]> {
+  if (orderReferences.length === 0) return Object.freeze([]);
+  if (orderReferences.length > 2000) return unavailable();
+  const brand = String(parseOrderingReference(scope.brandReference)),
+    store = String(parseOrderingReference(scope.storeReference));
+  const orders = [
+    ...new Set(orderReferences.map((value) => String(parseOrderingReference(value)))),
+  ];
+  await tx.query("SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)", [
+    brand,
+    store,
+  ]);
+  const rows = (
+    await tx.query(
+      `${reversalSelect} AND v.order_id=ANY($3::uuid[]) ORDER BY v.reversed_at,v.reversal_id LIMIT 10001`,
+      [brand, store, orders],
+    )
+  ).rows as Record<string, unknown>[];
+  if (rows.length > 10000) return unavailable();
+  return Object.freeze(rows.map(reversalFrom));
+}
+
+/**
+ * Batch 70: why a comp can't be undone now (null: it can). "NotFound": not a comp of this Order.
+ * "Points": a guest's points are Loyalty's, never undone here. "AlreadyReversed": undone before.
+ * "Closed": the Order closed, or the dish or its round was cancelled.
+ */
+export type OrderPriceReductionReversalNotEligibleReason =
+  "NotFound" | "Points" | "AlreadyReversed" | "Closed";
 
 export function createPostgresOrderPriceReductionStore(options: {
   brandReference: string;
@@ -513,9 +651,19 @@ export function createPostgresOrderPriceReductionStore(options: {
           "OR EXISTS (SELECT 1 FROM rms_ordering.order_staff_cancellation c WHERE c.brand_id=i.brand_id AND c.store_id=i.store_id AND c.order_id=i.order_id AND c.order_batch_id=i.order_batch_id) " +
           "OR EXISTS (SELECT 1 FROM rms_ordering.order_batch_checkout_cancellation c WHERE c.brand_id=i.brand_id AND c.store_id=i.store_id AND c.order_id=i.order_id AND c.order_batch_id=i.order_batch_id) AS cancelled," +
           "i.quantity AS line_quantity," +
-          "(SELECT count(*) FROM rms_ordering.order_item_price_reduction r WHERE r.brand_id=i.brand_id AND r.store_id=i.store_id AND r.order_item_id=i.order_item_id)::int AS reduced," +
-          "(SELECT bool_or(r.comped_quantity IS NULL) FROM rms_ordering.order_item_price_reduction r WHERE r.brand_id=i.brand_id AND r.store_id=i.store_id AND r.order_item_id=i.order_item_id) AS reduced_whole," +
-          "(SELECT COALESCE(sum(r.comped_quantity),0) FROM rms_ordering.order_item_price_reduction r WHERE r.brand_id=i.brand_id AND r.store_id=i.store_id AND r.order_item_id=i.order_item_id)::int AS comped " +
+          // Batch 70 (DEC-COMP-REVERSAL): only comps still standing cover the line.
+          "(SELECT count(*) FROM rms_ordering.order_item_price_reduction r WHERE r.brand_id=i.brand_id AND r.store_id=i.store_id AND r.order_item_id=i.order_item_id AND " +
+          standingReduction("r") +
+          ")::int AS reduced," +
+          "(SELECT bool_or(r.comped_quantity IS NULL) FROM rms_ordering.order_item_price_reduction r WHERE r.brand_id=i.brand_id AND r.store_id=i.store_id AND r.order_item_id=i.order_item_id AND " +
+          standingReduction("r") +
+          ") AS reduced_whole," +
+          "(SELECT COALESCE(sum(r.comped_quantity),0) FROM rms_ordering.order_item_price_reduction r WHERE r.brand_id=i.brand_id AND r.store_id=i.store_id AND r.order_item_id=i.order_item_id AND " +
+          standingReduction("r") +
+          ")::int AS comped," +
+          "(SELECT json_build_array(COALESCE(sum(r.net_minor),0)::text,COALESCE(sum(r.tax_minor-r.tax_rounding_minor),0)::text,COALESCE(sum(r.fee_minor),0)::text) FROM rms_ordering.order_item_price_reduction r WHERE r.brand_id=i.brand_id AND r.store_id=i.store_id AND r.order_item_id=i.order_item_id AND r.comped_quantity IS NOT NULL AND " +
+          standingReduction("r") +
+          ") AS comped_minor " +
           "FROM rms_ordering.order_item i WHERE i.brand_id=$1 AND i.store_id=$2 AND i.order_id=$3 AND i.order_item_id=ANY($4::uuid[]) ORDER BY i.order_item_id",
         [brand, store, order, selected],
       )
@@ -561,7 +709,12 @@ export function createPostgresOrderPriceReductionStore(options: {
       const amounts =
         asked === null
           ? orderPriceReductionAmounts(price, choice)
-          : orderItemCompAmounts(price, { lineQuantity, priorQuantity: comped, quantity: asked });
+          : orderItemCompAmounts(price, {
+              lineQuantity,
+              priorQuantity: comped,
+              quantity: asked,
+              priorMinor: compedMinorOf(row.comped_minor),
+            });
       if (amounts === null) return notEligible("InvalidAmount");
       lines.push(
         Object.freeze({
@@ -666,7 +819,9 @@ export function createPostgresOrderPriceReductionStore(options: {
         const rows = (
           await tx.query(
             "SELECT i.order_item_id::text AS item FROM rms_ordering.order_item i WHERE i.brand_id=$1 AND i.store_id=$2 AND i.order_id=$3 " +
-              "AND NOT EXISTS (SELECT 1 FROM rms_ordering.order_item_price_reduction r WHERE r.brand_id=i.brand_id AND r.store_id=i.store_id AND r.order_item_id=i.order_item_id) " +
+              "AND NOT EXISTS (SELECT 1 FROM rms_ordering.order_item_price_reduction r WHERE r.brand_id=i.brand_id AND r.store_id=i.store_id AND r.order_item_id=i.order_item_id AND " +
+              standingReduction("r") +
+              ") " +
               "ORDER BY i.order_item_id LIMIT 500",
             [brand, store, order],
           )
@@ -859,6 +1014,174 @@ export function createPostgresOrderPriceReductionStore(options: {
       return Object.freeze(records);
     },
 
+    /** Batch 70: the reversals one operation recorded (a lost answer asked again). */
+    async loadReversalsByOperation(tx: ConsumerTransaction, operationReference: string) {
+      await tx.query(
+        "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
+        [brand, store],
+      );
+      const rows = (
+        await tx.query(`${reversalSelect} AND v.operation_id=$3 ORDER BY v.reduction_id LIMIT 51`, [
+          brand,
+          store,
+          String(parseOrderingReference(operationReference)),
+        ])
+      ).rows as Record<string, unknown>[];
+      if (rows.length > 50) return unavailable();
+      const records = rows.map(reversalFrom);
+      if (records[0] !== undefined) await allowed(tx, records[0].orderReference);
+      return Object.freeze(records);
+    },
+
+    /**
+     * Batch 70 (DEC-COMP-REVERSAL, runbook G15): undo comps or discounts of one Order, each on its
+     * own append-only reversal record with its audit (the comp itself stays as recorded). Under
+     * the Order's fence (held to commit); the caller checks the table has not paid (Payment)
+     * before. Exactly the money each comp took off comes back to the bill.
+     */
+    async reverse(
+      tx: ConsumerTransaction,
+      input: {
+        orderReference: string;
+        reductionReferences: readonly string[];
+        operationReference: string;
+        actorReference: string;
+        reasonCode: OrderPriceReductionReversalReasonCode;
+        reversedAt: string;
+        nextReference(): string;
+      },
+    ): Promise<
+      | { status: "Recorded"; reversals: readonly OrderPriceReductionReversalRecord[] }
+      | { status: "NotEligible"; reason: OrderPriceReductionReversalNotEligibleReason }
+    > {
+      const order = String(parseOrderingReference(input.orderReference)),
+        operation = String(parseOrderingReference(input.operationReference)),
+        actor = String(parseOrderingReference(input.actorReference)),
+        reversedAt = String(parseOrderingInstant(input.reversedAt));
+      if (!(orderPriceReductionReversalReasonCodes as readonly string[]).includes(input.reasonCode))
+        return unavailable();
+      if (
+        !Array.isArray(input.reductionReferences) ||
+        input.reductionReferences.length < 1 ||
+        input.reductionReferences.length > 50
+      )
+        return unavailable();
+      const wanted = [
+        ...new Set(input.reductionReferences.map((value) => String(parseOrderingReference(value)))),
+      ].sort();
+      if (wanted.length !== input.reductionReferences.length) return unavailable();
+      await allowed(tx, order);
+      await tx.query(
+        "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
+        [brand, store],
+      );
+      await fence(tx, order);
+      const notEligible = (reason: OrderPriceReductionReversalNotEligibleReason) =>
+        ({ status: "NotEligible", reason }) as const;
+      const header = (
+        await tx.query(
+          "SELECT COALESCE((SELECT status FROM rms_ordering.order_closure_version c WHERE c.brand_id=h.brand_id AND c.store_id=h.store_id AND c.order_id=h.order_id ORDER BY closure_version DESC LIMIT 1),'Open') AS closure," +
+            "EXISTS (SELECT 1 FROM rms_ordering.order_termination_record t WHERE t.brand_id=h.brand_id AND t.store_id=h.store_id AND t.order_id=h.order_id) AS terminated " +
+            "FROM rms_ordering.order_header h WHERE brand_id=$1 AND store_id=$2 AND order_id=$3 FOR UPDATE",
+          [brand, store, order],
+        )
+      ).rows[0] as Record<string, unknown> | undefined;
+      if (!header) return notEligible("NotFound");
+      if (header.closure !== "Open" || header.terminated === true) return notEligible("Closed");
+      const rows = (
+        await tx.query(
+          `${recordSelect} AND order_id=$3 AND reduction_id=ANY($4::uuid[]) ORDER BY reduction_id`,
+          [brand, store, order, wanted],
+        )
+      ).rows as Record<string, unknown>[];
+      if (rows.length !== wanted.length) return notEligible("NotFound");
+      const comps = rows.map(recordFrom);
+      if (comps.some((comp) => comp.reasonCode === orderPointsRedemptionReason))
+        return notEligible("Points");
+      const done = (
+        await tx.query(
+          "SELECT count(*)::int AS n FROM rms_ordering.order_item_price_reduction_reversal WHERE brand_id=$1 AND store_id=$2 AND reduction_id=ANY($3::uuid[])",
+          [brand, store, wanted],
+        )
+      ).rows[0] as Record<string, unknown> | undefined;
+      if (Number(done?.n) !== 0) return notEligible("AlreadyReversed");
+      const cancelled = (
+        await tx.query(
+          "SELECT count(*)::int AS n FROM rms_ordering.order_item i WHERE i.brand_id=$1 AND i.store_id=$2 AND i.order_id=$3 AND i.order_item_id=ANY($4::uuid[]) AND (" +
+            "EXISTS (SELECT 1 FROM rms_ordering.order_item_staff_cancellation c WHERE c.brand_id=i.brand_id AND c.store_id=i.store_id AND c.order_id=i.order_id AND i.order_item_id::uuid=ANY(c.order_item_ids)) " +
+            "OR EXISTS (SELECT 1 FROM rms_ordering.order_staff_cancellation c WHERE c.brand_id=i.brand_id AND c.store_id=i.store_id AND c.order_id=i.order_id AND c.order_batch_id=i.order_batch_id) " +
+            "OR EXISTS (SELECT 1 FROM rms_ordering.order_batch_checkout_cancellation c WHERE c.brand_id=i.brand_id AND c.store_id=i.store_id AND c.order_id=i.order_id AND c.order_batch_id=i.order_batch_id))",
+          [brand, store, order, [...new Set(comps.map((comp) => comp.orderItemReference))]],
+        )
+      ).rows[0] as Record<string, unknown> | undefined;
+      if (Number(cancelled?.n) !== 0) return notEligible("Closed");
+      await tx.query("SAVEPOINT ordering_price_reduction_reversal", []);
+      try {
+        for (const comp of comps) {
+          const reversal = String(parseOrderingReference(input.nextReference()));
+          const audit = String(parseOrderingReference(input.nextReference()));
+          const inserted = await tx.query(
+            "INSERT INTO rms_ordering.order_item_price_reduction_reversal (reversal_id,operation_id,brand_id,store_id,order_id,order_batch_id,order_item_id," +
+              "reduction_id,net_minor,tax_minor,fee_minor,total_minor,tax_rounding_minor,currency_code,reason_code,actor_id,permission_code,audit_id,reversed_at) " +
+              "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'CAD',$14,$15,$16,$17,$18)",
+            [
+              reversal,
+              operation,
+              brand,
+              store,
+              order,
+              comp.orderBatchReference,
+              comp.orderItemReference,
+              comp.reductionReference,
+              comp.netMinor.toString(),
+              comp.taxMinor.toString(),
+              comp.feeMinor.toString(),
+              comp.totalMinor.toString(),
+              comp.taxRoundingMinor.toString(),
+              input.reasonCode,
+              actor,
+              orderPriceReductionPermission,
+              audit,
+              reversedAt,
+            ],
+          );
+          if (inserted.rowCount !== 1) return conflict();
+          await appendAuditRecordInTransaction(
+            tx,
+            validateAuditRecord({
+              auditId: audit,
+              brandId: brand,
+              storeId: store,
+              actor: { type: "User", reference: actor },
+              actionCode: "ORDER_ITEM_COMP_REVERSED",
+              targetType: "OrderItem",
+              targetId: comp.orderItemReference,
+              correlationId: operation,
+              reasonCode: input.reasonCode,
+              occurredAt: reversedAt,
+              sourceChannel: "MERCHANT_WEB",
+              beforeSummary: {
+                reductionReference: comp.reductionReference,
+                kind: comp.kind,
+                reductionMinor: comp.totalMinor.toString(),
+              },
+              afterSummary: { restoredMinor: comp.totalMinor.toString() },
+              dataClassification: "Restricted",
+              retentionPolicyCode: "FINANCIAL_COMPLIANCE",
+              retentionPolicyVersion: 1,
+            }),
+          );
+        }
+        await tx.query("RELEASE SAVEPOINT ordering_price_reduction_reversal", []);
+      } catch (error) {
+        await tx.query("ROLLBACK TO SAVEPOINT ordering_price_reduction_reversal", []);
+        await tx.query("RELEASE SAVEPOINT ordering_price_reduction_reversal", []);
+        if (error instanceof OrderPriceReductionError) throw error;
+        return conflict();
+      }
+      return { status: "Recorded", reversals: await this.loadReversalsByOperation(tx, operation) };
+    },
+
     /** Under the Order's fence (held to commit): the table's pay check runs after this. */
     async prepare(
       tx: ConsumerTransaction,
@@ -1040,7 +1363,9 @@ export async function listOrderRoundDishes(
     await tx.query(
       "SELECT i.order_batch_id::text AS batch,sum(((i.transaction_snapshot_json->'pricing'->'subtotal'->>'amountMinor')::bigint)-" +
         "((i.transaction_snapshot_json->'pricing'->'discount'->>'amountMinor')::bigint)-" +
-        "COALESCE((SELECT sum(r.net_minor) FROM rms_ordering.order_item_price_reduction r WHERE r.brand_id=i.brand_id AND r.store_id=i.store_id AND r.order_item_id=i.order_item_id),0))::text AS net " +
+        "COALESCE((SELECT sum(r.net_minor) FROM rms_ordering.order_item_price_reduction r WHERE r.brand_id=i.brand_id AND r.store_id=i.store_id AND r.order_item_id=i.order_item_id AND " +
+        standingReduction("r") +
+        "),0))::text AS net " +
         "FROM rms_ordering.order_item i WHERE i.brand_id=$1 AND i.store_id=$2 AND i.order_id=$3 GROUP BY i.order_batch_id",
       [brand, store, order],
     )

@@ -237,3 +237,40 @@ describe("batch 61 (v15 b60 live, order 54): why a line can't take a comp now", 
     ).toBe("AlreadyReduced");
   });
 });
+
+describe("batch 70 (DEC-COMP-REVERSAL): a comp after another on the line was undone", () => {
+  // 3 × $1.00 at 13 %: the three comps take $0.33/$0.04, $0.34/$0.05, $0.33/$0.04.
+  const odd = { netMinor: 100n, taxMinor: 13n, feeMinor: 0n };
+  it("takes what is left of the dishes covered, so the line still adds up after the middle comp is undone", () => {
+    // The first and the last stand ($0.33 + $0.33 net); the middle one ($0.34) was undone. The
+    // next comp of one dish takes the line's price less what stands: $0.34, never $0.33.
+    const next = orderItemCompAmounts(odd, {
+      lineQuantity: 3,
+      priorQuantity: 2,
+      quantity: 1,
+      priorMinor: { netMinor: 66n, taxMinor: 8n, feeMinor: 0n },
+    });
+    expect(next).toEqual({
+      netMinor: 34n,
+      taxMinor: 5n,
+      feeMinor: 0n,
+      totalMinor: 39n,
+      taxRoundingMinor: 0n,
+    });
+  });
+  it("is the batch 60 rule while nothing was undone", () => {
+    for (const prior of [0, 1, 2])
+      expect(
+        orderItemCompAmounts(odd, {
+          lineQuantity: 3,
+          priorQuantity: prior,
+          quantity: 1,
+          priorMinor: {
+            netMinor: (100n * BigInt(prior) * 2n + 3n) / 6n,
+            taxMinor: (13n * BigInt(prior) * 2n + 3n) / 6n,
+            feeMinor: 0n,
+          },
+        }),
+      ).toEqual(orderItemCompAmounts(odd, { lineQuantity: 3, priorQuantity: prior, quantity: 1 }));
+  });
+});

@@ -78,6 +78,8 @@ const moduleManifestInput =
         "order_item_refund_withdrawal",
         // WP-2423 item 8 ① segment 2: manager comps and discounts before the table pays.
         "order_item_price_reduction",
+        // WP-2423 batch 70 (DEC-COMP-REVERSAL): a comp undone, on its own record.
+        "order_item_price_reduction_reversal",
         "order_fulfillment_completion_record",
         "digital_receipt_record",
         "order_payment_failure_record",

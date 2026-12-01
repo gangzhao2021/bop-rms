@@ -2388,6 +2388,7 @@ async function scanUnsupported(root, module, diagnostics) {
               "order_batch",
               "order_item",
               "order_item_price_reduction",
+              "order_item_price_reduction_reversal",
               "order_item_staff_cancellation",
               "order_staff_cancellation",
               "order_batch_checkout_cancellation",

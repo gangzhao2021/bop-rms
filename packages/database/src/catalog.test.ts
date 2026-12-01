@@ -856,6 +856,7 @@ describe("migration catalog", () => {
       "2000_996_alter_order_price_reduction_bill_tax_share",
       "2000_997_alter_dining_staff_call_closure_paid",
       "2000_998_alter_order_price_reduction_comp_quantity",
+      "2000_999_create_order_item_price_reduction_reversal",
       "2001_001_create_order_header_dining_session_index",
       "2001_002_create_online_payment_start_failure",
     ]);
@@ -2553,6 +2554,14 @@ $unsafe$;
       ),
     );
     // Release 001 is closed at 2000_998, the last migration applied on the v15 pilot (2026-12-01).
+    // Batch 70: 2000_999 is the release namespace's last sequence and is taken; the probe takes
+    // its place in the fixture, so it is still the latest migration the catalog admits.
+    await rm(
+      path.join(
+        root,
+        "migrations/2000-release-001/2000_999_create_order_item_price_reduction_reversal.sql",
+      ),
+    );
     await writeFile(
       path.join(root, "migrations/2000-release-001/2000_999_create_permission_catalog_probe.sql"),
       sql,
