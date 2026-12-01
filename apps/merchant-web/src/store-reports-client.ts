@@ -81,6 +81,13 @@ export interface StoreReportSummary {
    */
   readonly moneyTakenBackCount: number;
   readonly moneyTakenBackMinor: string;
+  /**
+   * WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): paper slips that took another amount than
+   * their orders (signed): not a sale and not in Net taken (those are the orders'), but in the card
+   * machine's batch and the drawer, as Settlement counts it. 0 from older servers.
+   */
+  readonly paperSlipDifferenceCount: number;
+  readonly paperSlipDifferenceMinor: string;
 }
 export interface StoreReportItemRow {
   readonly name: string;
@@ -185,10 +192,18 @@ const summaryKeys = [
   "cancelledInFullMinor",
 ] as const;
 /** The summary keys, with WP-2423 M163's money taken back when the server reports it. */
-const summaryKeysOf = (value: unknown) =>
-  value !== null && typeof value === "object" && Object.hasOwn(value, "moneyTakenBackMinor")
-    ? [...summaryKeys, "moneyTakenBackCount", "moneyTakenBackMinor"]
-    : summaryKeys;
+const summaryKeysOf = (value: unknown) => [
+  ...summaryKeys,
+  ...(value !== null && typeof value === "object" && Object.hasOwn(value, "moneyTakenBackMinor")
+    ? ["moneyTakenBackCount", "moneyTakenBackMinor"]
+    : []),
+  // WP-2423 batch 70 review: paper slip differences, when the server reports them.
+  ...(value !== null &&
+  typeof value === "object" &&
+  Object.hasOwn(value, "paperSlipDifferenceMinor")
+    ? ["paperSlipDifferenceCount", "paperSlipDifferenceMinor"]
+    : []),
+];
 function summary(value: Record<string, unknown>): StoreReportSummary {
   const refunds = exact(value.refunds, [
     "salesMinor",
@@ -241,6 +256,10 @@ function summary(value: Record<string, unknown>): StoreReportSummary {
       value.moneyTakenBackCount === undefined ? 0 : count(value.moneyTakenBackCount),
     moneyTakenBackMinor:
       value.moneyTakenBackMinor === undefined ? "0" : minor(value.moneyTakenBackMinor),
+    paperSlipDifferenceCount:
+      value.paperSlipDifferenceCount === undefined ? 0 : count(value.paperSlipDifferenceCount),
+    paperSlipDifferenceMinor:
+      value.paperSlipDifferenceMinor === undefined ? "0" : signed(value.paperSlipDifferenceMinor),
   });
 }
 const channels: readonly StoreReportChannel[] = ["Online", "CardMachine", "Cash"];

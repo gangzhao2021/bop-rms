@@ -305,7 +305,9 @@ export * from "./infrastructure/persistence/unmatched-capture-refund-store.js";
 export * from "./application/card-machine-payment.js";
 export {
   createPostgresCardMachinePaymentStore,
+  listPaperSlipDifferences,
   readStorePaymentTakenBefore,
+  type RecordedPaperSlipDifference,
 } from "./infrastructure/persistence/card-machine-payment-store.js";
 
 // WP-2423 Q14: the payments and refunds behind the Store sales reports, as day-end settlement counts them.

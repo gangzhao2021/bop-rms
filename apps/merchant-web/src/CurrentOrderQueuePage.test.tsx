@@ -15,6 +15,7 @@ import {
   CurrentOrderQueueRows,
   onlinePaymentText,
   MoneyTakenBackNote,
+  PaperSlipDifferenceNote,
   OnlineRefundNote,
   storeTime,
   filterCurrentOrderItems,
@@ -1609,6 +1610,79 @@ it("WP-2423: lines of a round cancelled for a failed payment are marked and not 
       unpaidId(1),
     ),
   ).toThrow();
+  // WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): a paper slip that took another amount is
+  // read with the detail and named with why and who; the order stays its own amount.
+  expect(detail.paperSlipDifferences).toBeNull();
+  const slip = {
+    method: "CardMachine",
+    slipTakenMinor: "2400",
+    orderTakenMinor: "2260",
+    differenceMinor: "140",
+    reason: "PriceChanged",
+    byManager: false,
+    recordedBy: "Mei",
+    recordedAt: "2026-09-14T01:00:00.000Z",
+  };
+  const slipped = parseCurrentOrderDetail(
+    { ...detailInput, paperSlipDifferences: [slip] },
+    unpaidId(1),
+  );
+  const slipNote = renderToStaticMarkup(
+    <PaperSlipDifferenceNote entries={slipped.paperSlipDifferences} />,
+  );
+  expect(slipNote).toContain(
+    "The paper slip took $24.00 (+$1.40 against the order&#x27;s $22.60) · Card machine · A price changed since the slip was written. Recorded by Mei. The order and its payment stay $22.60.",
+  );
+  const managed = renderToStaticMarkup(
+    <PaperSlipDifferenceNote
+      entries={
+        parseCurrentOrderDetail(
+          {
+            ...detailInput,
+            paperSlipDifferences: [
+              {
+                ...slip,
+                method: "Cash",
+                slipTakenMinor: "1500",
+                differenceMinor: "-760",
+                reason: "ChargedWrongAmount",
+                byManager: true,
+              },
+            ],
+          },
+          unpaidId(1),
+        ).paperSlipDifferences
+      }
+    />,
+  );
+  expect(managed).toContain("(−$7.60 against");
+  expect(managed).toContain(
+    "Cash · Took the wrong amount. Recorded by Mei (a manager, above $5.00).",
+  );
+  setLanguageForTest("zh-Hans");
+  try {
+    expect(
+      renderToStaticMarkup(<PaperSlipDifferenceNote entries={slipped.paperSlipDifferences} />),
+    ).toContain("录入人：Mei");
+  } finally {
+    setLanguageForTest("en");
+  }
+  expect(
+    renderToStaticMarkup(<PaperSlipDifferenceNote entries={detail.paperSlipDifferences} />),
+  ).toBe("");
+  for (const corrupt of [
+    { differenceMinor: "150" },
+    { differenceMinor: "0", slipTakenMinor: "2260" },
+    { reason: "Tip" },
+    { recordedBy: "" },
+    { actorReference: unpaidId(5) },
+  ])
+    expect(() =>
+      parseCurrentOrderDetail(
+        { ...detailInput, paperSlipDifferences: [{ ...slip, ...corrupt }] },
+        unpaidId(1),
+      ),
+    ).toThrow();
   const unpaid = unpaidCancelledBatches(detail.view);
   expect([...unpaid]).toEqual([unpaidId(91)]);
   expect(storeCancelledBatches(detail.view).size).toBe(0);

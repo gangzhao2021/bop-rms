@@ -632,10 +632,11 @@ describe("store sales report (WP-2423 Q14)", () => {
     expect(summary.startsWith("﻿")).toBe(true);
     const lines = summary.slice(1).trimEnd().split("\r\n");
     expect(lines[0]).toBe(
-      "business_date,day_status,payments,orders,gross_sales,discounts,comps_and_discounts_by_manager,comps_and_discounts_count,net_sales,service_charges,tax_synthetic_tax,tax_total,tips,total_collected,refunds,net_collected,online_collected,card_machine_collected,cash_collected,online_refunds,card_machine_refunds,cash_refunds,cash_rounding,unpaid_write_offs,unpaid_write_off_amount,cancelled_refunded_in_full_orders,cancelled_refunded_in_full_amount,currency,points_used,points_count,comps_and_discounts_with_tax,refunded_sales,refunded_tax,refunded_tips,net_sales_after_refunds,tax_after_refunds,money_taken_back,cash_taken_back,card_machine_taken_back",
+      "business_date,day_status,payments,orders,gross_sales,discounts,comps_and_discounts_by_manager,comps_and_discounts_count,net_sales,service_charges,tax_synthetic_tax,tax_total,tips,total_collected,refunds,net_collected,online_collected,card_machine_collected,cash_collected,online_refunds,card_machine_refunds,cash_refunds,cash_rounding,unpaid_write_offs,unpaid_write_off_amount,cancelled_refunded_in_full_orders,cancelled_refunded_in_full_amount,currency,points_used,points_count,comps_and_discounts_with_tax,refunded_sales,refunded_tax,refunded_tips,net_sales_after_refunds,tax_after_refunds,money_taken_back,cash_taken_back,card_machine_taken_back," +
+        "paper_slip_difference,cash_paper_slip_difference,card_machine_paper_slip_difference",
     );
     expect(lines[1]).toBe(
-      "2026-10-14,open (so far),5,4,33.00,1.00,0.00,0,32.00,0.00,4.17,4.17,3.50,39.67,19.22,20.45,30.69,8.98,0.00,15.26,3.96,0.00,0.00,0,0.00,0,0.00,CAD,0.00,0,0.00,17.00,2.22,0.00,15.00,1.95,0.00,0.00,0.00",
+      "2026-10-14,open (so far),5,4,33.00,1.00,0.00,0,32.00,0.00,4.17,4.17,3.50,39.67,19.22,20.45,30.69,8.98,0.00,15.26,3.96,0.00,0.00,0,0.00,0,0.00,CAD,0.00,0,0.00,17.00,2.22,0.00,15.00,1.95,0.00,0.00,0.00,0.00,0.00,0.00",
     );
     const items = storeSalesReportCsv(view, "items").slice(1).trimEnd().split("\r\n");
     expect(items[0]).toBe(
@@ -783,7 +784,8 @@ describe("store sales report (WP-2423 Q14)", () => {
     expect(view.reconciliation.matchesSettlement).toBe(plain.reconciliation.matchesSettlement);
     const csv = storeSalesReportCsv(view, "summary").slice(1).trimEnd().split("\r\n");
     // Appended after every earlier column, so accounting imports keep their columns.
-    expect(csv[1]?.endsWith(",6.25,5.00,1.25")).toBe(true);
+    // (Batch 70's paper slip difference columns come after them: none here.)
+    expect(csv[1]?.endsWith(",6.25,5.00,1.25,0.00,0.00,0.00")).toBe(true);
     // Outside the period's days it is refused (never silently dropped).
     expect(() =>
       computeStoreSalesReport({
@@ -798,6 +800,57 @@ describe("store sales report (WP-2423 Q14)", () => {
         ],
       }),
     ).toThrow();
+  });
+  it("WP-2423 batch 70 review: a paper slip that took another amount is its own signed line by method, on the day taken", () => {
+    const plain = computeStoreSalesReport(today);
+    const view = computeStoreSalesReport({
+      ...today,
+      paperSlipDifferences: [
+        {
+          orderReference: ref(400),
+          method: "CardMachine",
+          amountMinor: 150n,
+          takenAt: "2026-10-14T20:00:00.000Z",
+        },
+        {
+          orderReference: ref(400),
+          method: "Cash",
+          amountMinor: -550n,
+          takenAt: "2026-10-14T20:30:00.000Z",
+        },
+      ],
+    });
+    expect(view.summary.paperSlipDifferenceCount).toBe(2);
+    expect(view.summary.paperSlipDifferenceMinor).toBe("-400");
+    const byChannel = (c: string) => view.byChannel.find((entry) => entry.channel === c);
+    expect(byChannel("CardMachine")?.paperSlipDifferenceMinor).toBe("150");
+    expect(byChannel("Cash")?.paperSlipDifferenceMinor).toBe("-550");
+    expect(byChannel("Online")?.paperSlipDifferenceMinor).toBe("0");
+    expect(view.days[0]?.summary.paperSlipDifferenceMinor).toBe("-400");
+    // The orders' sales, takings, refunds and net are unchanged (the payment is the order's).
+    expect(view.summary.collectedMinor).toBe(plain.summary.collectedMinor);
+    expect(view.summary.netSalesMinor).toBe(plain.summary.netSalesMinor);
+    expect(view.summary.netCollectedMinor).toBe(plain.summary.netCollectedMinor);
+    expect(view.reconciliation.matchesSettlement).toBe(plain.reconciliation.matchesSettlement);
+    const csv = storeSalesReportCsv(view, "summary").slice(1).trimEnd().split("\r\n");
+    expect(
+      csv[0]?.endsWith(
+        ",paper_slip_difference,cash_paper_slip_difference,card_machine_paper_slip_difference",
+      ),
+    ).toBe(true);
+    // Appended after every earlier column, so accounting imports keep their columns.
+    expect(csv[1]?.endsWith(",0.00,0.00,0.00,-4.00,-5.50,1.50")).toBe(true);
+    // Outside the period's days, or a zero difference, it is refused (never silently dropped).
+    for (const difference of [
+      { amountMinor: 1n, takenAt: "2020-01-01T00:00:00.000Z" },
+      { amountMinor: 0n, takenAt: "2026-10-14T20:00:00.000Z" },
+    ])
+      expect(() =>
+        computeStoreSalesReport({
+          ...today,
+          paperSlipDifferences: [{ orderReference: ref(400), method: "Cash", ...difference }],
+        }),
+      ).toThrow();
   });
   it("DEC-DINE-IN-PAY-LATER: a table paid in cash is one payment over its rounds, rounding apart", () => {
     const tableOrder = order(900, "DineIn", "Qr", [p0Items, c1Items]);

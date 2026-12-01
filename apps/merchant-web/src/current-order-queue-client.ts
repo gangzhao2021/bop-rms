@@ -2079,6 +2079,66 @@ function parseMoneyTakenBack(value: unknown) {
     }),
   );
 }
+/**
+ * WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): a paper slip that took another amount than the
+ * order, as recorded: what it took, the order's amount, the signed difference, why, whether a
+ * manager recorded it and who (a name or role, never an identifier).
+ */
+export interface PaperSlipDifferenceEntry {
+  readonly method: "Cash" | "CardMachine";
+  readonly slipTakenMinor: string;
+  readonly orderTakenMinor: string;
+  readonly differenceMinor: string;
+  readonly reason: "PriceChanged" | "ChargedWrongAmount";
+  readonly byManager: boolean;
+  readonly recordedBy: string;
+  readonly recordedAt: string;
+}
+function parsePaperSlipDifferences(value: unknown): readonly PaperSlipDifferenceEntry[] {
+  if (!Array.isArray(value) || value.length > 20) return fail();
+  return Object.freeze(
+    value.map((entry) => {
+      const raw = exact(entry, [
+        "method",
+        "slipTakenMinor",
+        "orderTakenMinor",
+        "differenceMinor",
+        "reason",
+        "byManager",
+        "recordedBy",
+        "recordedAt",
+      ]);
+      const amount = (v: unknown, sign: boolean) =>
+        typeof v === "string" && (sign ? /^-?[1-9][0-9]{0,10}$/u : /^[1-9][0-9]{0,10}$/u).test(v);
+      if (
+        (raw.method !== "Cash" && raw.method !== "CardMachine") ||
+        !amount(raw.slipTakenMinor, false) ||
+        !amount(raw.orderTakenMinor, false) ||
+        !amount(raw.differenceMinor, true) ||
+        BigInt(raw.differenceMinor as string) !==
+          BigInt(raw.slipTakenMinor as string) - BigInt(raw.orderTakenMinor as string) ||
+        (raw.reason !== "PriceChanged" && raw.reason !== "ChargedWrongAmount") ||
+        typeof raw.byManager !== "boolean" ||
+        typeof raw.recordedBy !== "string" ||
+        raw.recordedBy.trim() === "" ||
+        raw.recordedBy.length > 120 ||
+        typeof raw.recordedAt !== "string" ||
+        !Number.isFinite(Date.parse(raw.recordedAt))
+      )
+        return fail();
+      return Object.freeze({
+        method: raw.method,
+        slipTakenMinor: raw.slipTakenMinor as string,
+        orderTakenMinor: raw.orderTakenMinor as string,
+        differenceMinor: raw.differenceMinor as string,
+        reason: raw.reason,
+        byManager: raw.byManager,
+        recordedBy: raw.recordedBy,
+        recordedAt: raw.recordedAt,
+      });
+    }),
+  );
+}
 export function parseCurrentOrderDetail(value: unknown, orderReference: string) {
   // WP-2423: refunds of the online payment (absent from an older server).
   const withPosition =
@@ -2088,6 +2148,9 @@ export function parseCurrentOrderDetail(value: unknown, orderReference: string) 
   // WP-2423 M163: money taken back on the order (absent: not read, or an older server).
   const withTakenBack =
     value !== null && typeof value === "object" && Object.hasOwn(value, "moneyTakenBack");
+  // WP-2423 batch 70 review: paper slip differences (absent: not read, or an older server).
+  const withSlips =
+    value !== null && typeof value === "object" && Object.hasOwn(value, "paperSlipDifferences");
   const raw = exact(value, [
     "screenId",
     "order",
@@ -2096,6 +2159,7 @@ export function parseCurrentOrderDetail(value: unknown, orderReference: string) 
     ...(withPosition ? ["paymentPosition"] : []),
     ...(withRecord ? ["record"] : []),
     ...(withTakenBack ? ["moneyTakenBack"] : []),
+    ...(withSlips ? ["paperSlipDifferences"] : []),
   ]);
   if (raw.screenId !== "OPS-ORDER-DETAIL") return fail();
   const queue = parseCurrentOrderQueue({ items: [raw.order], nextAfterOrderReference: null });
@@ -2238,6 +2302,8 @@ export function parseCurrentOrderDetail(value: unknown, orderReference: string) 
     paymentPosition,
     /** WP-2423 M163: money taken back after a refund made by mistake (null: not read). */
     moneyTakenBack: withTakenBack ? parseMoneyTakenBack(raw.moneyTakenBack) : null,
+    /** WP-2423 batch 70 review: paper slips that took another amount (null: not read). */
+    paperSlipDifferences: withSlips ? parsePaperSlipDifferences(raw.paperSlipDifferences) : null,
     pickupContact: parsePickupContact(raw.pickupContact, order.orderType),
     /** WP-2423 M61: who did what (null when not read or from an older server). */
     record: withRecord ? parseOrderRecordPeople(raw.record) : null,

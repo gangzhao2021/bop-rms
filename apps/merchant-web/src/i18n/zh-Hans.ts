@@ -10788,4 +10788,12 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "1 张纸单收的金额和订单不一样。已记下是谁录入、为什么。",
   "{count} paper orders' slips took another amount than the order. Recorded with who and why.":
     "{count} 张纸单收的金额和订单不一样。已记下是谁录入、为什么。",
+  // WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): Reports, tonight and order detail.
+  "Paper slips that took another amount · {orders}": "收款和订单不一样的纸单 · {orders}",
+  "(on the card machine batch and in the drawer, not in Net taken)":
+    "（在刷卡机批次和钱箱里，不算在净实收里）",
+  "Paper slips that took another amount": "收款和订单不一样的纸单",
+  "The paper slip took {slip} ({difference} against the order's {order}) · {method} · {reason}. Recorded by {name}{manager}. The order and its payment stay {order}.":
+    "纸单收了 {slip}（比订单的 {order} {difference}）· {method} · {reason}。录入人：{name}{manager}。订单和付款仍是 {order}。",
+  " (a manager, above $5.00)": "（经理录入，超过 $5.00）",
 });

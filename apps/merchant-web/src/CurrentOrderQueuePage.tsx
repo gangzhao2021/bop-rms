@@ -2094,6 +2094,49 @@ export function MoneyTakenBackNote({
   );
 }
 /**
+ * WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): a paper slip that took another amount than the
+ * order: what it took, the difference, why and who recorded it. The order and its payment stay
+ * the order's amount; the difference is on the card machine batch or in the drawer.
+ */
+export function PaperSlipDifferenceNote({
+  entries,
+}: {
+  readonly entries: CurrentOrderDetail["paperSlipDifferences"];
+}) {
+  if (entries === null || entries.length === 0) return null;
+  const cad = (amountMinor: string) => orderMoney({ amountMinor, currencyCode: "CAD" });
+  return (
+    <>
+      {entries.map((entry, index) => {
+        const difference = BigInt(entry.differenceMinor);
+        return (
+          <p className="order-counter-note" role="note" key={index}>
+            {t(
+              "The paper slip took {slip} ({difference} against the order's {order}) · {method} · {reason}. Recorded by {name}{manager}. The order and its payment stay {order}.",
+              {
+                slip: cad(entry.slipTakenMinor),
+                difference:
+                  (difference < 0n ? "−" : "+") +
+                  cad((difference < 0n ? -difference : difference).toString()),
+                order: cad(entry.orderTakenMinor),
+                method: entry.method === "Cash" ? t("Cash") : t("Card machine"),
+                reason:
+                  entry.reason === "PriceChanged"
+                    ? t("A price changed since the slip was written")
+                    : entry.method === "Cash"
+                      ? t("Took the wrong amount")
+                      : t("Charged the wrong amount"),
+                name: entry.recordedBy,
+                manager: entry.byManager ? t(" (a manager, above $5.00)") : "",
+              },
+            )}
+          </p>
+        );
+      })}
+    </>
+  );
+}
+/**
  * WP-2423 M16: the refund note with this order's approval state read from Payment's approval queue
  * when some of its refund is not sent; a failed or refused read leaves the note neutral.
  */
@@ -2774,6 +2817,7 @@ function QueuedOrderLines({
     <>
       <PickupContactPanel contact={state.detail.pickupContact} />
       <MoneyTakenBackNote entries={state.detail.moneyTakenBack} />
+      <PaperSlipDifferenceNote entries={state.detail.paperSlipDifferences} />
       <LiveOnlineRefundNote
         order={state.detail.order}
         position={state.detail.paymentPosition}

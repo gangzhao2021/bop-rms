@@ -5,6 +5,7 @@ import {
 } from "@rms/ordering";
 import {
   createPostgresStoreSalesPaymentLedger,
+  listPaperSlipDifferences,
   listRefundRecoveriesRecordedBetween,
 } from "@rms/payment";
 import {
@@ -229,7 +230,7 @@ export function createPersistentMerchantStoreReports(options: {
           const locale = /^[a-z]{2}-[A-Z]{2}$/u.test(String(value.store.locale))
             ? String(value.store.locale)
             : "en-CA";
-          const { ledger, orders, priceReductions, moneyTakenBack } =
+          const { ledger, orders, priceReductions, moneyTakenBack, paperSlipDifferences } =
             await loadStoreSalesReportSources(tx, {
               scope,
               configuration,
@@ -254,6 +255,7 @@ export function createPersistentMerchantStoreReports(options: {
             orders,
             priceReductions,
             moneyTakenBack,
+            paperSlipDifferences,
             mayExport,
             generatedAt: persistence.now(),
             requestedFrom: from,
@@ -399,6 +401,22 @@ export async function loadStoreSalesReportSources(
       recordedAt: recovery.recordedAt,
     }),
   );
+  // WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): paper slips that took another amount than
+  // their orders, on the day the payment was taken (as Settlement counts them).
+  if ((await input.authorize(tx)) !== true) return denied();
+  const paperSlipDifferences = (
+    await listPaperSlipDifferences(tx, input.scope, {
+      takenFrom: input.window.startsAt,
+      takenTo: input.window.endsAt,
+    })
+  ).map((difference) =>
+    Object.freeze({
+      orderReference: difference.orderReference,
+      method: difference.tender,
+      amountMinor: difference.differenceMinor,
+      takenAt: difference.takenAt,
+    }),
+  );
   if ((await input.authorize(tx)) !== true) return denied();
   const orders = await createPostgresStoreSalesOrderSource({
     brandReference: input.scope.brandReference,
@@ -410,11 +428,13 @@ export async function loadStoreSalesReportSources(
     ...ledger.refunds.map((refund) => refund.orderReference),
     ...priceReductions.map((reduction) => reduction.orderReference),
     ...moneyTakenBack.map((recovery) => recovery.orderReference),
+    ...paperSlipDifferences.map((difference) => difference.orderReference),
   ]);
   return Object.freeze({
     ledger,
     orders,
     priceReductions: Object.freeze(priceReductions),
     moneyTakenBack: Object.freeze(moneyTakenBack),
+    paperSlipDifferences: Object.freeze(paperSlipDifferences),
   });
 }

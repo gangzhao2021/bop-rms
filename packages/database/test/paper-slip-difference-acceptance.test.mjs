@@ -5,6 +5,7 @@ import pg from "pg";
 import { it } from "vitest";
 import {
   createPostgresCardMachinePaymentStore,
+  listPaperSlipDifferences,
   parseCardMachinePaymentRecord,
   planPaperSlipDifference,
   reviveCardMachinePreparation,
@@ -196,6 +197,51 @@ it("records a paper slip's different amount beside its payment, counted in the d
       assert.equal(day.slipDifferenceCount, 2);
       assert.equal(day.slipDifferenceMinor, -550n);
       assert.equal(day.cash.slipDifferenceCount, 0);
+
+      // WP-2423 batch 70 review: Reports (by the day the payment was taken) and order detail (by
+      // order) read the same records, with who recorded each and whether a manager did.
+      const window = {
+        takenFrom: new Date(Date.parse(now) - 24 * 60 * 60_000).toISOString(),
+        takenTo: new Date(Date.parse(now) + 60_000).toISOString(),
+      };
+      const listed = await run((tx) => listPaperSlipDifferences(tx, scope, window));
+      assert.deepEqual(
+        listed.map((entry) => [
+          entry.orderReference,
+          entry.tender,
+          entry.differenceMinor,
+          entry.reason,
+          entry.approval,
+          entry.actorReference,
+          entry.takenAt,
+        ]),
+        [
+          [id(101), "CardMachine", 150n, "PriceChanged", "WithinStaffLimit", id(10), takenAt],
+          [id(201), "CardMachine", -700n, "ChargedWrongAmount", "Manager", id(10), takenAt],
+        ].sort((a, b) => a[0].localeCompare(b[0])),
+      );
+      assert.deepEqual(
+        (
+          await run((tx) => listPaperSlipDifferences(tx, scope, { orderReferences: [id(201)] }))
+        ).map((entry) => [entry.slipTakenMinor, entry.systemTakenMinor, entry.differenceMinor]),
+        [[1300n, 2000n, -700n]],
+      );
+      // A window before the payments were taken has none; another Store none at all.
+      assert.deepEqual(
+        await run((tx) =>
+          listPaperSlipDifferences(tx, scope, {
+            takenFrom: new Date(Date.parse(takenAt) - 60 * 60_000).toISOString(),
+            takenTo: takenAt,
+          }),
+        ),
+        [],
+      );
+      assert.deepEqual(
+        await run((tx) =>
+          listPaperSlipDifferences(tx, { ...scope, storeReference: id(9) }, window),
+        ),
+        [],
+      );
 
       // A difference is never recorded for a payment taken at the counter (not paper), nor above
       // $5.00 as within the staff limit: the database refuses it even outside the product.

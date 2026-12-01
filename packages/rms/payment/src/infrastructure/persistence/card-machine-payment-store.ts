@@ -99,6 +99,83 @@ function samePayment(left: CardMachinePaymentRecord, right: CardMachinePaymentRe
   );
 }
 
+/** WP-2423 batch 70 review: a recorded paper slip difference, with its order, recorder and times. */
+export interface RecordedPaperSlipDifference extends PaperSlipDifference {
+  readonly orderReference: string;
+  readonly tender: "CardMachine" | "Cash";
+  readonly actorReference: string;
+  /** When the payment was taken (the paper slip's time): the business day it counts on. */
+  readonly takenAt: string;
+  readonly recordedAt: string;
+}
+
+/**
+ * WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): the paper slip differences of a Store, either of
+ * some Orders (order detail) or of the payments taken in a window (Reports, by the day the money
+ * moved, as Settlement counts them). Read in the caller's authorized transaction, under its Store
+ * scope; at most 5000 rows, more is refused rather than cut short.
+ */
+export async function listPaperSlipDifferences(
+  tx: { query(sql: string, values: readonly unknown[]): Promise<unknown> },
+  scope: { readonly brandReference: string; readonly storeReference: string },
+  query:
+    | { readonly orderReferences: readonly string[] }
+    | { readonly takenFrom: string; readonly takenTo: string },
+): Promise<readonly RecordedPaperSlipDifference[]> {
+  const brand = String(parsePaymentReference(scope.brandReference));
+  const store = String(parsePaymentReference(scope.storeReference));
+  const byOrders = "orderReferences" in query;
+  if (byOrders && query.orderReferences.length === 0) return Object.freeze([]);
+  if (byOrders && query.orderReferences.length > 500) return fail("CARD_MACHINE_INPUT_INVALID");
+  const filter = byOrders
+    ? [query.orderReferences.map((value) => String(parsePaymentReference(value)))]
+    : [String(parsePaymentInstant(query.takenFrom)), String(parsePaymentInstant(query.takenTo))];
+  if (!byOrders && String(filter[0]) >= String(filter[1]))
+    return fail("CARD_MACHINE_INPUT_INVALID");
+  await tx.query("SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)", [
+    brand,
+    store,
+  ]);
+  const found = rows(
+    await tx.query(
+      `SELECT d.order_id::text AS order_id,d.tender,d.slip_taken_minor::text AS slip,
+ d.system_taken_minor::text AS system,d.difference_minor::text AS difference,d.reason_code,d.approval,
+ d.actor_id::text AS actor_id,${instant("p.taken_at")} AS taken_at,${instant("d.recorded_at")} AS recorded_at
+ FROM rms_payment.paper_slip_difference d JOIN rms_payment.card_machine_payment p
+ ON p.brand_id=d.brand_id AND p.store_id=d.store_id AND p.card_machine_payment_id=d.card_machine_payment_id
+ WHERE d.brand_id=$1 AND d.store_id=$2 AND ${
+   byOrders
+     ? "d.order_id=ANY($3::uuid[])"
+     : "p.taken_at>=$3::timestamptz AND p.taken_at<$4::timestamptz"
+ } ORDER BY p.taken_at,d.card_machine_payment_id LIMIT 5001`,
+      [brand, store, ...filter],
+    ),
+  );
+  if (found.length > 5000) return fail();
+  return Object.freeze(
+    found.map((row) => {
+      if (
+        (row.tender !== "CardMachine" && row.tender !== "Cash") ||
+        (row.reason_code !== "PriceChanged" && row.reason_code !== "ChargedWrongAmount") ||
+        (row.approval !== "WithinStaffLimit" && row.approval !== "Manager")
+      )
+        return fail();
+      return Object.freeze({
+        orderReference: String(parsePaymentReference(row.order_id)),
+        tender: row.tender,
+        slipTakenMinor: minor(row.slip),
+        systemTakenMinor: minor(row.system),
+        differenceMinor: minor(row.difference),
+        reason: row.reason_code,
+        approval: row.approval,
+        actorReference: String(parsePaymentReference(row.actor_id)),
+        takenAt: String(parsePaymentInstant(row.taken_at)),
+        recordedAt: String(parsePaymentInstant(row.recorded_at)),
+      });
+    }),
+  );
+}
+
 /**
  * WP-2423 M160: whether the Store has a payment taken before an instant: an online payment
  * prepared, a card-machine payment taken at the counter, or a table paid (card machine, cash, or

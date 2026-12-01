@@ -172,6 +172,20 @@ function SummaryLines({ summary }: { readonly summary: StoreReportSummary }) {
       lines.push([t("  not split by item"), money(summary.refunds.notItemizedMinor)]);
   }
   lines.push([t("Net taken"), money(summary.netCollectedMinor), true]);
+  // WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): a paper slip that took another amount than its
+  // order is money the business took (or did not). Net taken stays the orders'; this line says
+  // what to add to compare with the card machine's batch and the drawer, as Settlement does.
+  if (summary.paperSlipDifferenceCount > 0)
+    lines.push([
+      t("Paper slips that took another amount · {orders}", {
+        orders: countOf(summary.paperSlipDifferenceCount, "order"),
+      }),
+      <>
+        {(summary.paperSlipDifferenceMinor.startsWith("-") ? "−" : "+") +
+          money(summary.paperSlipDifferenceMinor.replace(/^-/u, ""))}{" "}
+        {t("(on the card machine batch and in the drawer, not in Net taken)")}
+      </>,
+    ]);
   // v15 M45 (Owner rule 6): the headline is net sales after every refund, partial ones included;
   // a refund by amount gives back its share of each dish's sales and tax.
   if (BigInt(summary.refunds.notItemizedMinor) > 0n)

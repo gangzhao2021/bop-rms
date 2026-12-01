@@ -56,6 +56,19 @@ export interface StoreSalesReportInput {
     readonly recordedAt: string;
   }[];
   /**
+   * WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): paper orders whose slip took another amount
+   * than the order (signed, slip less order), on the day the payment was taken, by how it was paid.
+   * The money the business actually took: never folded into sales, takings or refunds (those stay
+   * the order's), but listed so Reports agree with the card machine's batch, the drawer and
+   * Settlement. Absent: none.
+   */
+  readonly paperSlipDifferences?: readonly {
+    readonly orderReference: string;
+    readonly method: "Cash" | "CardMachine";
+    readonly amountMinor: bigint;
+    readonly takenAt: string;
+  }[];
+  /**
    * WP-2423 item 8 ① segment 2: comps and discounts managers decided in the range (and their
    * Orders are in `orders`). A round whose every dish was comped owes nothing, so it has no
    * payment line: its dishes and comps count on the day the (last) comp was decided.
@@ -122,6 +135,9 @@ interface Totals {
   /** WP-2423 M163: money taken back after refunds made by mistake (not in the sums above). */
   takenBackCount: number;
   takenBackMinor: bigint;
+  /** WP-2423 batch 70 review: paper slips that took another amount (signed; not in the sums above). */
+  slipDifferenceCount: number;
+  slipDifferenceMinor: bigint;
   /** Orders refunded in full the day they were paid: taken and given back, not in the sums above. */
   cancelledOrders: Set<string>;
   cancelledMinor: bigint;
@@ -148,6 +164,8 @@ const totals = (): Totals => ({
   writeOffMinor: 0n,
   takenBackCount: 0,
   takenBackMinor: 0n,
+  slipDifferenceCount: 0,
+  slipDifferenceMinor: 0n,
   unmatchedMinor: 0n,
   unmatchedCount: 0,
   refundCount: 0,
@@ -437,6 +455,20 @@ function computeSales(
     for (const t of groups) {
       t.takenBackCount++;
       t.takenBackMinor += recovery.amountMinor;
+    }
+  }
+
+  // WP-2423 batch 70 review: paper slip differences, on the day the payment was taken.
+  for (const difference of input.paperSlipDifferences ?? []) {
+    const day = dayOf(difference.takenAt);
+    if (day === null || difference.amountMinor === 0n) return fail();
+    const f = facts.get(day.businessDate) ?? fail();
+    const order = orders.get(difference.orderReference);
+    const groups = [f.all, f.channels.get(difference.method) ?? fail()];
+    if (order !== undefined) groups.push(f.kinds.get(kindOf(order)) ?? fail());
+    for (const t of groups) {
+      t.slipDifferenceCount++;
+      t.slipDifferenceMinor += difference.amountMinor;
     }
   }
 
@@ -915,6 +947,7 @@ function computeSales(
     target.paymentCount += source.paymentCount;
     target.writeOffCount += source.writeOffCount;
     target.takenBackCount += source.takenBackCount;
+    target.slipDifferenceCount += source.slipDifferenceCount;
     target.compCount += source.compCount;
     target.pointsCount += source.pointsCount;
     for (const order of source.orders) target.orders.add(order);
@@ -933,6 +966,7 @@ function computeSales(
       "roundingMinor",
       "writeOffMinor",
       "takenBackMinor",
+      "slipDifferenceMinor",
       "unmatchedMinor",
       "refundedMinor",
       "refundedNetMinor",
@@ -1078,6 +1112,11 @@ function computeSales(
       // less refunds: the drawer (cash) and the card machine's batch hold it on top of the net.
       moneyTakenBackCount: t.takenBackCount,
       moneyTakenBackMinor: s(t.takenBackMinor),
+      // WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): paper slips that took another amount than
+      // their orders (signed). Not sales and not takings (those are the order's): the card
+      // machine's batch and the drawer hold the net plus this, as Settlement counts it.
+      paperSlipDifferenceCount: t.slipDifferenceCount,
+      paperSlipDifferenceMinor: s(t.slipDifferenceMinor),
       // Taken and given back the same day: not in the sales, taken or refunds above.
       cancelledInFullCount: t.cancelledOrders.size,
       cancelledInFullMinor: s(t.cancelledMinor),
@@ -1301,6 +1340,11 @@ export function storeSalesReportCsv(
       "money_taken_back",
       "cash_taken_back",
       "card_machine_taken_back",
+      // WP-2423 batch 70 review: paper slips that took another amount than their orders (signed),
+      // appended so no earlier column moves.
+      "paper_slip_difference",
+      "cash_paper_slip_difference",
+      "card_machine_paper_slip_difference",
     ];
     return csv([
       header,
@@ -1350,6 +1394,9 @@ export function storeSalesReportCsv(
           money(sum.moneyTakenBackMinor),
           money(byChannel("Cash").moneyTakenBackMinor),
           money(byChannel("CardMachine").moneyTakenBackMinor),
+          money(sum.paperSlipDifferenceMinor),
+          money(byChannel("Cash").paperSlipDifferenceMinor),
+          money(byChannel("CardMachine").paperSlipDifferenceMinor),
         ];
       }),
       // WP-2423 M160: a range asked from before the Store's records says where they begin, after

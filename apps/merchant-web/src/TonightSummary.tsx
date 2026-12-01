@@ -227,10 +227,19 @@ export function TonightSummaryView({
     cash = tonightChannel(summary, "Cash");
   // WP-2423 M163: money taken back after a refund made by mistake is in the drawer (cash) and on
   // the machine's batch (charged on it), on top of what was taken less refunds.
+  // WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): so are paper slips that took another amount.
   const machineNet =
-    machine === null ? 0n : BigInt(machine.netCollectedMinor) + BigInt(machine.moneyTakenBackMinor);
+    machine === null
+      ? 0n
+      : BigInt(machine.netCollectedMinor) +
+        BigInt(machine.moneyTakenBackMinor) +
+        BigInt(machine.paperSlipDifferenceMinor);
   const drawer =
-    cash === null ? 0n : BigInt(cash.netCollectedMinor) + BigInt(cash.moneyTakenBackMinor);
+    cash === null
+      ? 0n
+      : BigInt(cash.netCollectedMinor) +
+        BigInt(cash.moneyTakenBackMinor) +
+        BigInt(cash.paperSlipDifferenceMinor);
   // v15 2026-10-28 (a) and M40: a table is listed by where its money stands. "Paid, guests still
   // seated" is only a table whose money was really taken and kept; a table that never ordered, or
   // whose rounds all came off unpaid, is listed apart, and a walkout stays with the write-offs.
@@ -415,6 +424,13 @@ export function TonightSummaryView({
                   value={money(machine.moneyTakenBackMinor)}
                 />
               ) : null}
+              {machine.paperSlipDifferenceCount > 0 ? (
+                <Row
+                  label={t("Paper slips that took another amount")}
+                  detail={countOf(machine.paperSlipDifferenceCount, "order")}
+                  value={signedMoney(machine.paperSlipDifferenceMinor)}
+                />
+              ) : null}
               <Row
                 label={t("Card machine net")}
                 detail={t("Compare with the machine's batch total")}
@@ -431,7 +447,10 @@ export function TonightSummaryView({
           </>
         ) : null}
         {cash !== null &&
-        (cash.paymentCount > 0 || cash.refundCount > 0 || cash.moneyTakenBackCount > 0) ? (
+        (cash.paymentCount > 0 ||
+          cash.refundCount > 0 ||
+          cash.moneyTakenBackCount > 0 ||
+          cash.paperSlipDifferenceCount > 0) ? (
           <dl aria-label={t("Cash")}>
             <Row
               label={t("Cash received")}
@@ -455,6 +474,13 @@ export function TonightSummaryView({
                 label={t("Cash taken back")}
                 detail={t("Money taken back after a refund made by mistake")}
                 value={money(cash.moneyTakenBackMinor)}
+              />
+            ) : null}
+            {cash.paperSlipDifferenceCount > 0 ? (
+              <Row
+                label={t("Paper slips that took another amount")}
+                detail={countOf(cash.paperSlipDifferenceCount, "order")}
+                value={signedMoney(cash.paperSlipDifferenceMinor)}
               />
             ) : null}
             <Row label={t("Net cash")} value={money(drawer)} strong />

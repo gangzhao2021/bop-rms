@@ -66,6 +66,7 @@ import {
   listStoreOrderBatchesWithOnlinePayment,
   listStoreOrderOnlinePaidTotals,
   listStoreOrdersWithOnlineRefunds,
+  listPaperSlipDifferences,
   listRefundRecoveriesByOrders,
   readStoreOrderOnlinePaidTip,
   listOrderOrdinaryRefundApprovers,
@@ -2131,6 +2132,49 @@ export function createPersistentMerchantOrderQueue(options: {
                     ),
                   null,
                 );
+          // WP-2423 batch 70 review (DEC-PAPER-SLIP-AMOUNT): a paper slip that took another amount
+          // than this order: what it took, the difference, why, and who recorded it (a manager above
+          // the staff limit). Order detail only. Unreadable: left out, never said "none".
+          const paperSlipDifferences =
+            only === undefined || ownerScope === null
+              ? null
+              : await withOptionalRead(
+                  businessTransaction,
+                  async () => {
+                    const found = await listPaperSlipDifferences(businessTransaction, ownerScope, {
+                      orderReferences: [only.orderReference],
+                    });
+                    if (found.length === 0) return Object.freeze([]);
+                    const directory = businessTransaction as unknown as MemberDirectoryTransaction;
+                    const names = await memberDisplayNames(directory, ownerScope, [
+                      ...new Set(found.map((entry) => entry.actorReference)),
+                    ]);
+                    const label = await createStaffLabels(
+                      businessTransaction as unknown as RoleAssignmentTransaction,
+                      ownerScope,
+                      {
+                        viewer: String(resolved.actorReference),
+                        at: new Date(Date.parse(String(source.now()))).toISOString(),
+                        names,
+                      },
+                    );
+                    return Object.freeze(
+                      found.map((entry) =>
+                        Object.freeze({
+                          method: entry.tender,
+                          slipTakenMinor: entry.slipTakenMinor.toString(),
+                          orderTakenMinor: entry.systemTakenMinor.toString(),
+                          differenceMinor: entry.differenceMinor.toString(),
+                          reason: entry.reason,
+                          byManager: entry.approval === "Manager",
+                          recordedBy: label(entry.actorReference),
+                          recordedAt: entry.recordedAt,
+                        }),
+                      ),
+                    );
+                  },
+                  null,
+                );
           return Object.freeze({
             ...result,
             lines: detailLines,
@@ -2138,6 +2182,7 @@ export function createPersistentMerchantOrderQueue(options: {
             pickupContact,
             paymentPosition,
             ...(moneyTakenBack === null ? {} : { moneyTakenBack }),
+            ...(paperSlipDifferences === null ? {} : { paperSlipDifferences }),
             // DEC-CHECKOUT-SESSION-OUTAGE: only while the hour is full or has turned guests away.
             ...(pickupHour === null || (!pickupHour.full && pickupHour.turnedAway === 0)
               ? {}
