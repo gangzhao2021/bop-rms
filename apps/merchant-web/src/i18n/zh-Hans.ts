@@ -6678,6 +6678,10 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "{table} 号桌：没能确认是否已记为上桌。请再按一次，不会重复记录。",
   "Table {table}: nothing was marked served. Open the table and check its dishes.":
     "{table} 号桌：没有记为上桌。请打开这桌查看菜品。",
+  "Some dishes could not be confirmed as served. Press Serve all again: nothing is served twice.":
+    "有些菜没能确认是否已记为上桌。请再按一次“全部上桌”，不会重复记录。",
+  "Some dishes were not marked served. Open the table and check its dishes.":
+    "有些菜没有记为上桌。请打开这桌查看菜品。",
   "Needs action": "需要处理",
   Free: "空桌",
   "Serving…": "正在上桌…",

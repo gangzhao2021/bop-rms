@@ -11,6 +11,7 @@ import { readyToServe } from "./dining-serve-ready.js";
 import {
   createDiningServeReadyClient,
   DINING_SERVE_READY_MAX_LINES,
+  DiningServeReadyClientError,
   type DiningServeReadyResult,
 } from "./dining-serve-ready-client.js";
 import { serviceOperationReference } from "./service-control-client.js";
@@ -367,6 +368,112 @@ export function prepareServeAllReady(
         });
       }
       return (await prepared.execute(csrf, signal)) as DiningServeReadyResult;
+    },
+  };
+}
+
+/**
+ * Batch 69 (inventory 2026-11-30): every Order of a table's visit — its own, then those of the
+ * tables merged into it (on its bill, served from it) — once each.
+ */
+export function sessionOrderReferences(
+  session:
+    | {
+        readonly orderReference: string | null;
+        readonly mergedTables?: readonly { readonly orderReference: string | null }[];
+      }
+    | null
+    | undefined,
+): readonly string[] {
+  if (session == null) return [];
+  const orders = [
+    session.orderReference,
+    ...(session.mergedTables ?? []).map((merged) => merged.orderReference),
+  ].filter((order): order is string => order !== null);
+  return [...new Set(orders)];
+}
+
+/**
+ * Batch 69: what a table's other Orders (the tables merged into it) add to what the list says of
+ * its own: dishes at the pass and in the kitchen count across them all. The bill is the table's
+ * own (it already covers the merged Orders).
+ */
+export function withMergedKitchen(
+  own: TableOrderFacts | null,
+  merged: readonly Pick<TableOrderFacts, "readyToServe" | "inKitchen" | "allServed">[],
+): TableOrderFacts | null {
+  if (merged.length === 0) return own;
+  const all = own === null ? merged : [own, ...merged];
+  const cooking = all.filter((facts) => facts.inKitchen) as Partial<TableOrderFacts>[];
+  // Started is said once any Order the kitchen has says it (absent while none says either way).
+  const said = cooking.filter((facts) => facts.kitchenStarted !== undefined);
+  return {
+    bill: own?.bill ?? null,
+    readyToServe: all.reduce((sum, facts) => sum + facts.readyToServe, 0),
+    inKitchen: cooking.length > 0,
+    allServed: all.every((facts) => facts.allServed),
+    ...(said.length > 0 ? { kitchenStarted: said.some((facts) => facts.kitchenStarted) } : {}),
+  };
+}
+
+/** Batch 69: one "Serve all" over a table's Orders — what was served, and what went wrong. */
+export interface SessionServeAllOutcome {
+  /** What was served across the Orders (null: nothing was ready in any of them). */
+  readonly done: DiningServeReadyResult | null;
+  /**
+   * "OutcomeUnknown": an answer was lost (pressed again, the same requests go, nothing is served
+   * twice); "Failed": an Order's dishes were not served; null: every Order answered.
+   */
+  readonly problem: "OutcomeUnknown" | "Failed" | null;
+}
+
+/**
+ * Batch 69 (inventory 2026-11-30): "Serve all" on a merged table's row served only its own Order,
+ * while the merged tables' ready dishes stayed unserved. Each Order is served with the same
+ * command the table's own panel uses, one after another; one that fails does not stop the others.
+ * Pressed again after a lost answer, an Order already answered is not sent again and the lost one
+ * goes again as the same request.
+ */
+export function prepareServeAllReadyForSession(
+  orderReferences: readonly string[],
+  csrf: string,
+  fetcher?: typeof fetch,
+  serveOrder: typeof prepareServeAllReady = prepareServeAllReady,
+): { execute(signal?: AbortSignal): Promise<SessionServeAllOutcome> } {
+  const orders = orderReferences.map((order) => ({
+    order,
+    prepared: serveOrder(order, csrf, fetcher),
+    done: undefined as DiningServeReadyResult | null | undefined,
+  }));
+  return {
+    async execute(signal) {
+      let problem: SessionServeAllOutcome["problem"] = null;
+      for (const entry of orders) {
+        if (entry.done !== undefined) continue;
+        try {
+          entry.done = await entry.prepared.execute(signal);
+        } catch (error) {
+          if (error instanceof DiningServeReadyClientError && error.code === "OutcomeUnknown")
+            problem = "OutcomeUnknown";
+          else {
+            problem ??= "Failed";
+            // Refused: read afresh next time, as a new request.
+            entry.prepared = serveOrder(entry.order, csrf, fetcher);
+          }
+        }
+      }
+      const results = orders.flatMap((entry) => (entry.done == null ? [] : [entry.done]));
+      const done =
+        results.length === 0
+          ? null
+          : {
+              served: results.reduce((sum, result) => sum + result.served, 0),
+              alreadyServed: results.reduce((sum, result) => sum + result.alreadyServed, 0),
+              changed: results.reduce((sum, result) => sum + result.changed, 0),
+              failed: results.reduce((sum, result) => sum + result.failed, 0),
+              lines: results.flatMap((result) => result.lines),
+            };
+      return { done, problem };
     },
   };
 }

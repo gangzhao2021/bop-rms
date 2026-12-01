@@ -4,7 +4,9 @@ import {
   loadTableKitchenFacts,
   loadTableOrderFacts,
   mergeKitchenFacts,
+  prepareServeAllReadyForSession,
   SERVED_TABLE_REREAD_MS,
+  sessionOrderReferences,
 } from "./table-order-facts.js";
 import { listFactsOf } from "./DiningSessionWorkspace.js";
 import { CURRENT_ORDER_REFS, currentOrderQueueFixture } from "./current-order-queue.fixtures.js";
@@ -186,4 +188,110 @@ it("b13: a served table checking out is read on its own again only after a while
   expect(
     fetcher.mock.calls.filter(([path]) => String(path) === "/merchant/dining/order-progress"),
   ).toHaveLength(1);
+});
+
+// Batch 69 (inventory 2026-11-30): at a merged table the row's Serve all served only the table's
+// own Order; the merged table's ready dishes stayed at the pass while staff thought all was served.
+const mergedTable = (phase: "Active" | "Closing") =>
+  ({
+    tableReference: id(61),
+    stableLabel: "M1 (TEST)",
+    areaCode: "MAIN",
+    capacity: 4,
+    lifecycle: "Published",
+    operationalState: "Available",
+    blockReasonCode: null,
+    aggregateVersion: 1,
+    currentDiningSessionReference: id(960),
+    elapsedMinutes: 30,
+    qrCodeValidUntil: "2027-01-01T00:00:00.000Z",
+    paymentTiming: "PayLater",
+    staffRoundsAwaitingPayment: [],
+    guestRoundsAwaitingPayment: [],
+    roundsAwaitingAcceptance: [],
+    session: {
+      phase,
+      version: 3,
+      orderReference: id(62),
+      mergedTables: [
+        { fromTableLabel: "M2 (TEST)", orderReference: id(63) },
+        { fromTableLabel: "M3 (TEST)", orderReference: null },
+      ],
+    },
+    staffCall: null,
+  }) as const;
+
+it("batch 69: a merged table's row counts the merged tables' ready dishes and offers Serve all", () => {
+  const table = mergedTable("Active");
+  expect(sessionOrderReferences(table.session)).toEqual([id(62), id(63)]);
+  const queued = new Map([
+    [id(62), { readyToServe: 0, inKitchen: false, allServed: true, bill: null }],
+    [id(63), { readyToServe: 2, inKitchen: true, allServed: false, bill: null }],
+  ]);
+  const facts = listFactsOf(table, queued, new Map(), 1);
+  expect(facts).toMatchObject({ readyToServe: 2, inKitchen: true, allServed: false });
+  const need = tableNeed(table, facts, Date.parse("2026-11-30T12:00:00.000Z"));
+  expect(need).toMatchObject({ step: "ServeAll", words: "2 dishes ready to serve" });
+  // Both Orders' dishes count; the table is all served only once both are.
+  queued.set(id(62), { readyToServe: 1, inKitchen: false, allServed: false, bill: null });
+  expect(listFactsOf(table, queued, new Map(), 1)).toMatchObject({ readyToServe: 3 });
+  // Checking out, each Order is read from its own serving progress.
+  const closing = mergedTable("Closing");
+  const kitchen = new Map([
+    [id(62), { readyToServe: 0, inKitchen: false, allServed: true }],
+    [id(63), { readyToServe: 1, inKitchen: false, allServed: false }],
+  ]);
+  expect(listFactsOf(closing, new Map(), new Map(), 0, kitchen)).toMatchObject({
+    readyToServe: 1,
+    bill: null,
+  });
+});
+
+it("batch 69: Serve all on a merged table serves every Order's ready dishes, and says them together", async () => {
+  const sent: { orderReference: string; operationReference: string }[] = [];
+  let lose = id(63);
+  const fetcher = vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as {
+      orderReference: string;
+      operationReference: string;
+      lines: { orderItemReference: string }[];
+    };
+    if (String(path) === "/merchant/dining/order-progress")
+      return json(
+        progress(
+          body.orderReference,
+          body.orderReference === id(62) ? ["Ready"] : ["Ready", "Ready"],
+        ),
+      );
+    sent.push({ orderReference: body.orderReference, operationReference: body.operationReference });
+    // The merged table's answer is lost once.
+    if (body.orderReference === lose) {
+      lose = "";
+      return json({ error: "retry_later" }, 503);
+    }
+    return json({
+      operationReference: body.operationReference,
+      served: body.lines.length,
+      alreadyServed: 0,
+      changed: 0,
+      failed: 0,
+      lines: body.lines.map((line) => ({
+        orderItemReference: line.orderItemReference,
+        outcome: "Served",
+      })),
+    });
+  });
+  const serve = prepareServeAllReadyForSession([id(62), id(63)], csrf, fetcher);
+  // The table's own dish is served although the merged table's answer was lost.
+  expect(await serve.execute()).toMatchObject({
+    done: { served: 1 },
+    problem: "OutcomeUnknown",
+  });
+  // Pressed again: only the lost Order goes, as the same request.
+  expect(await serve.execute()).toMatchObject({
+    done: { served: 3, alreadyServed: 0, changed: 0, failed: 0 },
+    problem: null,
+  });
+  expect(sent.map((entry) => entry.orderReference)).toEqual([id(62), id(63), id(63)]);
+  expect(sent[2]?.operationReference).toBe(sent[1]?.operationReference);
 });

@@ -12,7 +12,6 @@ import { paidRoundWait, tableRoundWaitText, type PaidRoundWaitTier } from "./pai
 import { DiningHostTransferAction } from "./DiningHostTransferAction.js";
 import { useContext, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { StaffCallsWaitingContext } from "./approvals-waiting.js";
-import { DiningServeReadyClientError } from "./dining-serve-ready-client.js";
 import { serveReadySummary } from "./dining-serve-ready.js";
 import {
   listBillsByOrder,
@@ -25,7 +24,9 @@ import {
   kitchenReadsDue,
   mergeKitchenFacts,
   loadTableOrderFacts,
-  prepareServeAllReady,
+  prepareServeAllReadyForSession,
+  sessionOrderReferences,
+  withMergedKitchen,
   type TableOrderFacts,
 } from "./table-order-facts.js";
 import { staffRoundOffer, staffRoundRefusedShortText } from "./staff-round-offer.js";
@@ -131,8 +132,32 @@ export function listFactsOf(
     Pick<TableOrderFacts, "readyToServe" | "inKitchen" | "allServed">
   > = new Map(),
 ): TableOrderFacts | null {
-  const order = table.session?.orderReference;
-  if (!order) return null;
+  // Batch 69: a merged table's dishes are those of every Order on it — its own and the merged
+  // tables' — so Serve all shows (and counts) the merged tables' ready dishes too.
+  const order = table.session?.orderReference ?? null;
+  const own =
+    order === null
+      ? null
+      : ownListFacts(table, order, orderFacts, billFacts, queueRead, kitchenFacts);
+  const merged = sessionOrderReferences(table.session).flatMap((reference) => {
+    if (reference === order) return [];
+    const facts = kitchenFacts.get(reference) ?? orderFacts.get(reference);
+    return facts === undefined ? [] : [facts];
+  });
+  if (own === null && !merged.some((facts) => facts.readyToServe > 0)) return null;
+  return withMergedKitchen(own, merged);
+}
+function ownListFacts(
+  table: StaffDiningTable,
+  order: string,
+  orderFacts: ReadonlyMap<string, TableOrderFacts>,
+  billFacts: ReadonlyMap<string, { readonly facts: TableOrderFacts; readonly read: number }>,
+  queueRead: number,
+  kitchenFacts: ReadonlyMap<
+    string,
+    Pick<TableOrderFacts, "readyToServe" | "inKitchen" | "allServed">
+  >,
+): TableOrderFacts | null {
   const queued = orderFacts.get(order) ?? null;
   if (table.session?.phase !== "Closing") return queued;
   const own = billFacts.get(order);
@@ -740,7 +765,7 @@ function DiningSessionWorkspaceBody({
   const pending = useRef<AbortController | null>(null),
     operation = useRef<{ table: string; prepared: Operation } | null>(null),
     availabilityOperations = useRef(new Map<string, AvailabilityOperation>()),
-    serveOperations = useRef(new Map<string, ReturnType<typeof prepareServeAllReady>>());
+    serveOperations = useRef(new Map<string, ReturnType<typeof prepareServeAllReadyForSession>>());
   const [canCloseSessions, setCanCloseSessions] = useState(false);
   const [canTransferHost, setCanTransferHost] = useState(false);
   const [canCancelUnpaidRounds, setCanCancelUnpaidRounds] = useState(false);
@@ -964,9 +989,8 @@ function DiningSessionWorkspaceBody({
     }).then(shown);
   };
   const loadFacts = async (items: readonly StaffDiningTable[], signal: AbortSignal) => {
-    const orders = items.flatMap((table) =>
-      table.session?.orderReference ? [table.session.orderReference] : [],
-    );
+    // Batch 69: a merged table's Orders are all read, so its row says every dish at the pass.
+    const orders = items.flatMap((table) => sessionOrderReferences(table.session));
     // v15 batch 8: the tables' own bills are read beside the queue (a slow queue read under load
     // left tables paid in full on "Checking the bill"), then again for what the queue changed.
     polls.current += 1;
@@ -977,7 +1001,7 @@ function DiningSessionWorkspaceBody({
     // whether or not the queue answers, so dishes at the pass offer Serve all on its row.
     const kitchenRead = nextRead();
     const checkingOut = items.flatMap((table) =>
-      closing(table) && table.session?.orderReference ? [table.session.orderReference] : [],
+      closing(table) ? sessionOrderReferences(table.session) : [],
     );
     // A table whose dishes were all served (by its own read and the queue) is read less often.
     const readAt = Date.now();
@@ -1434,41 +1458,57 @@ function DiningSessionWorkspaceBody({
   /** "Serve all" from the list: everything ready at the pass for the table, said in words. */
   const [serving, setServing] = useState<string | null>(null);
   const serveAll = async (table: StaffDiningTable) => {
-    const order = table.session?.orderReference ?? null;
-    if (order === null || serving !== null || paused || browserOffline()) return;
-    const prepared = serveOperations.current.get(order) ?? prepareServeAllReady(order, csrf);
-    serveOperations.current.set(order, prepared);
+    // Batch 69: every Order of the table — its own and the merged tables' — in one press.
+    const orders = sessionOrderReferences(table.session);
+    if (orders.length === 0 || serving !== null || paused || browserOffline()) return;
+    const key = orders.join(" ");
+    const prepared =
+      serveOperations.current.get(key) ?? prepareServeAllReadyForSession(orders, csrf);
+    serveOperations.current.set(key, prepared);
     setServing(table.tableReference);
     setResult(null);
+    const said = { table: saidTable(table.stableLabel) };
     try {
-      const done = await prepared.execute();
-      serveOperations.current.delete(order);
+      const { done, problem } = await prepared.execute();
+      // A lost answer is pressed again as the same requests; otherwise the next press reads afresh.
+      if (problem !== "OutcomeUnknown") serveOperations.current.delete(key);
+      const lostText = t(
+        "Table {table}: we could not confirm the dishes were marked served. Press it again: nothing is served twice.",
+        said,
+      );
+      const failedText = t(
+        "Table {table}: nothing was marked served. Open the table and check its dishes.",
+        said,
+      );
       setResult({
         text:
           done === null
-            ? t("Table {table}: nothing is ready to serve any more.", {
-                table: saidTable(table.stableLabel),
-              })
-            : t("Table {table}: {summary}", {
-                table: saidTable(table.stableLabel),
-                summary: serveReadySummary(done),
-              }),
+            ? problem === "OutcomeUnknown"
+              ? lostText
+              : problem === "Failed"
+                ? failedText
+                : t("Table {table}: nothing is ready to serve any more.", said)
+            : t("Table {table}: {summary}", { ...said, summary: serveReadySummary(done) }) +
+              (problem === "OutcomeUnknown"
+                ? wordGap() +
+                  t(
+                    "Some dishes could not be confirmed as served. Press Serve all again: nothing is served twice.",
+                  )
+                : problem === "Failed"
+                  ? wordGap() +
+                    t("Some dishes were not marked served. Open the table and check its dishes.")
+                  : ""),
         table: table.tableReference,
         fromRow: true,
       });
       setCheckoutRevision((value) => value + 1);
-    } catch (error) {
-      const lost = error instanceof DiningServeReadyClientError && error.code === "OutcomeUnknown";
-      if (!lost) serveOperations.current.delete(order);
+    } catch {
+      serveOperations.current.delete(key);
       setResult({
-        text: lost
-          ? t(
-              "Table {table}: we could not confirm the dishes were marked served. Press it again: nothing is served twice.",
-              { table: saidTable(table.stableLabel) },
-            )
-          : t("Table {table}: nothing was marked served. Open the table and check its dishes.", {
-              table: saidTable(table.stableLabel),
-            }),
+        text: t(
+          "Table {table}: nothing was marked served. Open the table and check its dishes.",
+          said,
+        ),
         table: table.tableReference,
         fromRow: true,
       });
