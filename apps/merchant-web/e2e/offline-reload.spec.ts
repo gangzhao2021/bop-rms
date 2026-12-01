@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 /**
  * Live v15 2026-11-10 (merchant-outage-recovery): a staff page reloaded with the device fully
@@ -36,6 +36,37 @@ const session = {
 };
 test.use({ serviceWorkers: "allow", locale: "en-CA" });
 
+/**
+ * b76 (polish 73): before going offline, this page is controlled by the finished worker and the
+ * offline page is in its cache. `navigator.serviceWorker.ready` alone resolves while the worker is
+ * still activating (before it claims this page), so a reload straight after it could race the
+ * worker's own start-up on a slow runner.
+ */
+async function offlineCopyKept(page: Page) {
+  const kept = await page.evaluate(async () => {
+    const container = navigator.serviceWorker;
+    await container.ready;
+    if (container.controller === null)
+      await new Promise<void>((resolve) =>
+        container.addEventListener("controllerchange", () => resolve(), { once: true }),
+      );
+    const worker = container.controller;
+    if (worker !== null && worker.state !== "activated")
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          if (worker.state === "activated") {
+            worker.removeEventListener("statechange", done);
+            resolve();
+          }
+        };
+        worker.addEventListener("statechange", done);
+        done();
+      });
+    return (await caches.match("/operations/offline.html")) !== undefined;
+  });
+  expect(kept, "the offline page is kept on this device").toBe(true);
+}
+
 for (const width of [390, 1024, 1440])
   test(`@production Orders reloaded with the device offline says so, at ${width}`, async ({
     page,
@@ -50,9 +81,7 @@ for (const width of [390, 1024, 1440])
     await page.goto("/operations/orders");
     await expect(page.getByRole("heading", { name: "Orders", level: 1 })).toBeVisible();
     // The page keeps its own offline copy once it has been opened here.
-    await page.evaluate(async () => {
-      await navigator.serviceWorker.ready;
-    });
+    await offlineCopyKept(page);
     await context.setOffline(true);
     await page.reload();
     await expect(
@@ -77,9 +106,7 @@ test("@production Home reloaded with the device offline shows the same page, in 
 }) => {
   await page.route("**/merchant/session", (route) => route.fulfill({ headers, json: session }));
   await page.goto("/app");
-  await page.evaluate(async () => {
-    await navigator.serviceWorker.ready;
-  });
+  await offlineCopyKept(page);
   await context.setOffline(true);
   await page.reload();
   await expect(
