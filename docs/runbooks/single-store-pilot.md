@@ -529,9 +529,11 @@ choice yet, so:
 1. Whoever finds out tells the counter and the servers at once; servers tell tables as they order.
 2. A manager opens `Option sets`, opens the group, clears `Offered` on that choice and saves. New
    orders can't include it from that moment, on phones and at the counter.
-3. Guests still see it on their menu until the next `List it`; a guest who picks it is told it
-   can't be chosen. If it is out for the rest of the day, list after the rush. Offer it again the
-   same way when it is back, and list again.
+3. Guests see it greyed out at once and can't choose it; a dish that starts with it (Hot on soy
+   milk) starts with nothing chosen, so the guest picks another. `List it` still works for other
+   changes (prices, new dishes) while it is off. When it is back, tick `Offered` again and save:
+   guests can choose it at once, as the dish's usual choice again, with nothing to list
+   ([DEC-MENU-LIST-CHOICE-OFF-NOW](../spec/design/menu-list-choice-off-now.md)).
 4. An order already placed with it: the kitchen or the counter tells the guest and offers another
    choice. At a table paying at the end, open the order under `Orders`: if the kitchen has not
    started it, use `Take dishes off the bill`; if it has, record `Comp or discount` on the table with
