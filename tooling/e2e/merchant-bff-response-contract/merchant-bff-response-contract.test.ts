@@ -341,6 +341,8 @@ const dineIn = {
       compedItems: [],
       submittedAt: at(1),
       waitingForStaff: null,
+      // Batch 70 (DEC-COMP-REVERSAL): comps undone on this round, none here.
+      compReversals: [],
     },
     {
       orderBatchReference: id(0x9032),
@@ -373,6 +375,8 @@ const dineIn = {
       compedItems: [],
       submittedAt: at(2),
       waitingForStaff: null,
+      // Batch 70 (DEC-COMP-REVERSAL): comps undone on this round, none here.
+      compReversals: [],
     },
     {
       orderBatchReference: id(0x9033),
@@ -404,6 +408,8 @@ const dineIn = {
       compedItems: [],
       submittedAt: at(3),
       waitingForStaff: null,
+      // Batch 70 (DEC-COMP-REVERSAL): comps undone on this round, none here.
+      compReversals: [],
     },
     {
       orderBatchReference: id(0x9034),
@@ -445,6 +451,8 @@ const dineIn = {
       compedItems: [],
       submittedAt: at(4),
       waitingForStaff: null,
+      // Batch 70 (DEC-COMP-REVERSAL): comps undone on this round, none here.
+      compReversals: [],
     },
   ],
   // WP-2423 (M23): sent only when a dish sold out since it was ordered; the type wants it.
@@ -528,6 +536,8 @@ const heldPickup = {
       compedItems: [],
       submittedAt: at(5),
       waitingForStaff: null,
+      // Batch 70 (DEC-COMP-REVERSAL): comps undone on this round, none here.
+      compReversals: [],
     },
   ],
   // WP-2423 (M23): sent only when a dish sold out since it was ordered; the type wants it.
@@ -626,6 +636,8 @@ const earlierCounterPickup = {
       compedItems: [],
       submittedAt: at(6),
       waitingForStaff: null,
+      // Batch 70 (DEC-COMP-REVERSAL): comps undone on this round, none here.
+      compReversals: [],
     },
   ],
   // WP-2423 (M23): sent only when a dish sold out since it was ordered; the type wants it.
