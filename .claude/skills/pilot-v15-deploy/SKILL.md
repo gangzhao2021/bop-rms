@@ -71,6 +71,12 @@ stale-lock rule is in the runbook.
      compare with the installed set; record whether they are identical or what changed. New
      grants go in `docs/spec/pilot-acl-additions.json` with approval text citing the Owner's
      standing approval of 2026-10-14 and the WP item; read the grants back after applying.
+   - Order, with nothing in between: **migration → pilot ACL (grants, read back) → step 5**
+     (`up -d pilot ops`). Never restart or recreate `ops` or `pilot` after the migration and
+     before the grants match: on 2026-12-01 (batch 70) `ops` came up 2 s after the migration and
+     before the grant on `rms_payment.dining_table_online_payment_start_failure`, so every Store's
+     first `paymentStarts` read failed with 42501 (6 errors; outside a window every Store would
+     have shown "some checks could not run").
    - Apply migrations and grants **inside the window, before step 5**, in a script that stops on
      the first error (`set -e`, `psql -v ON_ERROR_STOP=1`, one transaction ending `COMMIT;`), and
      do not recreate until the grant read-back matches. Prepare and dry-run the delta file before

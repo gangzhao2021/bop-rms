@@ -3747,8 +3747,17 @@ rollback. Remove someone else's lock only when it is over an hour old, no build 
 2. **Start the window** (uses the freshly built image, so it also works the first time):
    `docker compose -f compose.pilot.yaml run --rm --no-deps ops node tooling/environment/pilot-ops.mjs maintenance start "$PILOT_RUNTIME_DIRECTORY" --reason "deploy <revision>"`.
    Optional `--minutes 1-15` (default 15) and `--by <name>`. Starting again replaces the window.
-3. Apply migrations or grants if the change needs them, then recreate:
-   `docker compose -f compose.pilot.yaml up -d pilot ops`.
+3. Apply migrations or grants if the change needs them, then recreate, strictly in this order:
+   1. the migration;
+   2. the pilot ACL (grants) for it, then read the grants back until they match;
+   3. only then `docker compose -f compose.pilot.yaml up -d pilot ops`.
+
+   Never recreate or restart `ops` or `pilot` between 1 and 2: both start reading at once, and a
+   read of a table whose grant is not in yet is refused. On 2026-12-01 (batch 70) `ops` came up 2 s
+   after the migration and before the grant for the new payment-start table, so every Store's first
+   `paymentStarts` check failed (permission denied, 6 errors). It was inside the window; outside
+   one, every Store would have shown "some checks could not run".
+
 4. **Wait until the API and customer page answer**, then **end the window**:
    `docker compose -f compose.pilot.yaml exec ops node tooling/environment/pilot-ops.mjs maintenance end "$PILOT_RUNTIME_DIRECTORY"`.
    `status` shows the window as `plannedUpdate` (with `inForce`).
