@@ -362,6 +362,14 @@ export function TableCheckout({
   const [stoppingPhone, setStoppingPhone] = useState(false);
   // Counts each stop's start and end: odd while a stop is on its way.
   const stops = useRef(0);
+  // Batch 69: counts each bill this screen took from a payment or a stop's own answer. A read that
+  // started before one of them and answers after it is older than the bill on screen, so it is not
+  // shown: a table just paid never flashes back to unpaid until the next read.
+  const billsRecorded = useRef(0);
+  const recordedBill = (value: TableBill) => {
+    billsRecorded.current += 1;
+    setBill(value);
+  };
   const stopController = useRef<AbortController | null>(null);
   useEffect(() => () => stopController.current?.abort(), []);
   const [busy, setBusy] = useState(false);
@@ -404,6 +412,7 @@ export function TableCheckout({
     if (!live) return;
     const controller = new AbortController();
     const stopsBefore = stops.current;
+    const recordedBefore = billsRecorded.current;
     billReading.current = true;
     // A read that never settles (Wi-Fi dropped mid-request, a socket gone silent) has a ceiling:
     // it is given up, staff are told, and the next 5 s tick reads again.
@@ -418,6 +427,7 @@ export function TableCheckout({
       .bill(csrf, sessionReference, controller.signal)
       .then((value) => {
         if (controller.signal.aborted || stops.current !== stopsBefore) return;
+        if (billsRecorded.current !== recordedBefore) return;
         // Batch 66: the same answer again changes nothing on screen (no re-render, no floor read).
         setBill((prior) => (prior !== null && sameBill(prior, value) ? prior : value));
         setReadProblem(null);
@@ -718,7 +728,7 @@ export function TableCheckout({
         givenUp,
       ]);
       if (stopped === null) setReload((value) => value + 1);
-      else setBill(stopped);
+      else recordedBill(stopped);
       setStoppedPhone(true);
       onChanged();
     } catch (error) {
@@ -779,7 +789,7 @@ export function TableCheckout({
       setPart(null);
       setTip(null);
       setReceived("");
-      setBill(result.bill);
+      recordedBill(result.bill);
       // Owner 2026-11-03 walkthrough: said in words, with the change to hand back.
       onSettled?.(
         method === "Cash" && change !== null

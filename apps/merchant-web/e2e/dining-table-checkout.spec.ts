@@ -778,6 +778,85 @@ test("@production a store with tips off takes the table's payment with no tip", 
   await expectNoInternalText(page, ["Temporarily unavailable"]);
 });
 
+// Batch 69 (polish backlog, the fb685f722 CI race): the bill is read every 5 s while it is unpaid.
+// A read sent just before staff confirm the payment and answered after it carries the older,
+// unpaid bill; it must not replace the paid bill the payment answered with.
+test("@production a bill read sent before the payment and answered after it never shows the table unpaid again", async ({
+  page,
+}) => {
+  await floor(page, { phase: "Closing", version: 7 });
+  await page.route("**/merchant/dining/table-close-plan", (route) =>
+    route.fulfill({
+      headers,
+      json: {
+        orderReference: id(3),
+        diningSessionReference: id(2),
+        orderVersion: 4,
+        observedAt: "2026-10-15T19:00:00.000Z",
+        rounds: [],
+        closeBlockers: [],
+        totals: { onlineMinor: "0", cardMachineMinor: "0" },
+      },
+    }),
+  );
+  const paidBill = {
+    ...unpaidBill("Closing", 7),
+    rounds: unpaidBill("Closing", 7).rounds.map((round) => ({ ...round, paid: true })),
+    owed: { subtotalMinor: "0", taxMinor: "0", totalMinor: "0" },
+    settlement: {
+      method: "CardMachine",
+      roundsMinor: "3393",
+      tipMinor: "0",
+      roundingMinor: "0",
+      totalMinor: "3393",
+      tenderedMinor: null,
+      changeMinor: null,
+      recordedAt: "2026-10-15T19:05:00.000Z",
+      recordedAfterOutage: false,
+    },
+  };
+  let recorded = false;
+  let hold = false;
+  const held: (() => Promise<void>)[] = [];
+  await page.route("**/merchant/dining/table-bill", (route) => {
+    // What the server held when the read arrived: a held read was sent before the payment.
+    const json = recorded ? paidBill : unpaidBill("Closing", 7);
+    if (!hold) return route.fulfill({ headers, json });
+    held.push(() => route.fulfill({ headers, json }));
+    return undefined;
+  });
+  await page.route("**/merchant/dining/table-settle", (route) => {
+    recorded = true;
+    return route.fulfill({ headers, json: { status: "Recorded", bill: paidBill } });
+  });
+  await page.goto("/operations/dining");
+  await page.getByRole("button", { name: "Select T2", exact: true }).click();
+  const checkout = page.getByRole("region", { name: "Checkout" });
+  await checkout.getByRole("radio", { name: "No tip" }).check();
+  await checkout.getByRole("radio", { name: "Card machine" }).check();
+  await checkout.getByRole("button", { name: "Paid on card machine · $33.93" }).click();
+  const confirm = checkout.getByRole("alertdialog", { name: "Confirm the payment" });
+  await expect(confirm).toBeVisible();
+  // The bill reads sent now (the 5 s one among them) are on their way, their answers not yet
+  // back, as staff confirm.
+  hold = true;
+  await page.waitForTimeout(6_000);
+  expect(held.length).toBeGreaterThan(0);
+  hold = false;
+  await confirm.getByRole("button", { name: /^Confirm /u }).click();
+  const receipt = checkout.getByLabel("Paid bill for table T2");
+  await expect(receipt).toContainText("$33.93");
+  // The older reads answer now, with the bill as it was before the payment.
+  for (const answer of held.splice(0)) await answer();
+  await page.waitForTimeout(500);
+  // Still paid, at once (the next read would put it right only seconds later): no payment to take
+  // and no going back to ordering.
+  const now = await checkout.innerText();
+  expect(now).not.toContain("How the table pays");
+  expect(now).not.toContain("Cancel checkout");
+  expect(now).toContain("Print paid bill");
+});
+
 // Batch 43 (v15 Fireside Hotpot, published Tip Off): after both guests paid their even part on
 // their phones, the staff paid summary — and the paper "Print paid bill" gives the guests — read
 // "Tip $0.00" at a store that takes no tips; so did the Cash / Card machine review. With tips off
