@@ -5,6 +5,7 @@ import { URL } from "node:url";
 import pg from "pg";
 import { it, vi } from "vitest";
 import {
+  createDiningCheckoutClockService,
   createDiningCheckoutService,
   createDiningTable,
   createPostgresDiningCheckoutCommitmentStore,
@@ -54,8 +55,9 @@ const minutes = (n) => n * 60_000;
  * apps/api (customer-dining-tip-selection-composition.test.ts,
  * customer-dining-order-submission-composition.test.ts).
  */
-it("a round prepared at a table the party then leaves is refused as table moved, nothing is written, and the table checks out again at once", async () => {
-  await withIsolatedDatabase({ caseId: "wp2423_mvsend" }, async (context) => {
+/** One isolated database, the pilot roles and grants, a party at TEST table A and two free tables. */
+async function withMovedPartyScene(caseId, check) {
+  await withIsolatedDatabase({ caseId }, async (context) => {
     const admin = new Client(context.clientConfig);
     await admin.connect();
     const api = "wp2423_mvs_" + context.runId,
@@ -188,6 +190,7 @@ it("a round prepared at a table the party then leaves is refused as table moved,
       };
       const tableB = await freeTable("0b001", "TEST-B");
       const tableC = await freeTable("0c001", "TEST-C");
+      const tableD = await freeTable("0d001", "TEST-D");
 
       // ── Staff (front of house) move the party with the merchant Move command.
       const staffSession = await seedMerchantAcceptanceSession({
@@ -390,6 +393,52 @@ it("a round prepared at a table the party then leaves is refused as table moved,
           )
         ).map((row) => [row.version, row.state, row.table]);
 
+      await check({
+        dining,
+        tableA,
+        tableB,
+        tableC,
+        tableD,
+        move,
+        checkout,
+        round,
+        holdFor,
+        selectTip,
+        written,
+        historyOf,
+        one,
+        scope,
+        ownerScope,
+        transactions,
+        seatedTable,
+        guestSessions,
+        diningAudit,
+        time,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await admin.end();
+    }
+  });
+}
+
+it("a round prepared at a table the party then leaves is refused as table moved, nothing is written, and the table checks out again at once", async () => {
+  await withMovedPartyScene(
+    "wp2423_mvsend",
+    async ({
+      dining,
+      tableA,
+      tableB,
+      tableC,
+      move,
+      checkout,
+      round,
+      holdFor,
+      selectTip,
+      written,
+      historyOf,
+      one,
+    }) => {
       // ── The second guest starts paying for the table's round at A.
       const guestRound = round(dining.guest);
       const prepared = await checkout(dining.guest).prepareForOrdering(guestRound);
@@ -452,9 +501,150 @@ it("a round prepared at a table the party then leaves is refused as table moved,
         ),
         [{ intents: 0 }],
       );
-    } finally {
-      vi.unstubAllEnvs();
-      await admin.end();
-    }
-  });
+    },
+  );
+});
+
+/**
+ * WP-2423 item 17 (first-round-table-move): the guest placed the table's first round (Ordering
+ * created the Order after Dining's check for it) and staff moved the party before Dining sealed the
+ * round's payment clock. The seal answered "permission denied" / "unavailable" and the phone
+ * retried until the round lapsed. Under the restricted pilot API role, with the merchant Move
+ * command and Dining's real stores: the seal is refused as table moved, also when the Move lands
+ * while the seal is being written (the store sees it under its table lock); the round's history
+ * stays [Prepared v1] with no payment clock, so no payment can be started for it from the old
+ * table and the existing unpaid-round rule cancels it (WP-2423 item 3: no payment ever requested).
+ * A round sealed before a move is recovered as it was, never refused.
+ */
+it("a first round placed before staff move its party is refused as table moved at the payment clock, and nothing is sealed", async () => {
+  await withMovedPartyScene(
+    "wp2423_mvseal",
+    async ({
+      dining,
+      tableA,
+      tableB,
+      tableC,
+      tableD,
+      move,
+      checkout,
+      round,
+      historyOf,
+      one,
+      scope,
+      ownerScope,
+      transactions,
+      seatedTable,
+      guestSessions,
+      diningAudit,
+      time,
+    }) => {
+      const now = () => new Date().toISOString();
+      // Dining's payment clock as `customer-dining-checkout-composition` composes it (Clock path):
+      // the guest's authority follows the party; Ordering's acknowledgement of the placed Order.
+      const clock = (participant, { duringAudit = async () => undefined } = {}) => {
+        const store = createPostgresDiningCheckoutCommitmentStore(transactions(), ownerScope, {
+          now,
+        });
+        return createDiningCheckoutClockService({
+          scope,
+          now,
+          hashIntent: (value) => createHash("sha256").update(value).digest("hex"),
+          authorization: {
+            authorize: async (request) => ({
+              guestSessionReference: guestSessions.get(participant.participantReference),
+              brandReference: scope.brandReference,
+              storeReference: scope.storeReference,
+              diningSessionReference: dining.session.diningSessionReference,
+              participantReference: participant.participantReference,
+              tableReference: await seatedTable(),
+              identityVersion: 2,
+              expiresAt: time(2 * 60 * 60_000),
+              observedAt: request.observedAt,
+            }),
+          },
+          current: createPostgresDiningGuestBindingStore(transactions(), ownerScope),
+          repository: {
+            load: (reference) => store.load(reference),
+            append: (v) => store.append(v),
+          },
+          ordering: {
+            resolve: async ({ record }) => ({
+              commitmentReference: record.commitmentReference,
+              brandReference: record.brandReference,
+              storeReference: record.storeReference,
+              submissionReference: record.submissionReference,
+              orderReference: record.orderReference,
+              orderBatchReference: record.orderBatchReference,
+              cartReference: record.cartReference,
+              cartVersion: record.cartVersion,
+              quoteReference: record.quoteReference,
+              paymentOperationReference: record.paymentOperationReference,
+              guestSessionReference: record.guestSessionReference,
+              intentHash: record.intentHash,
+              acknowledgedAt: now(),
+            }),
+          },
+          audit: {
+            create: async (request) => {
+              await duringAudit();
+              return { ...diningAudit(request), actionCode: "DINING_CHECKOUT_SEAL" };
+            },
+          },
+        });
+      };
+      const intents = async (rounds) =>
+        (
+          await one(
+            "SELECT count(*)::int AS intents FROM rms_payment.payment_intent WHERE payment_operation_id = ANY($1::uuid[])",
+            [rounds.map((r) => r.paymentOperationReference)],
+          )
+        )[0].intents;
+
+      // ── The guest's first round at A: Dining's check for Ordering passes, the Order is placed.
+      const first = round(dining.guest);
+      assert.equal((await checkout(dining.guest).prepareForOrdering(first)).status, "Created");
+      // ── Staff move the party from A to B before the phone asks to start paying.
+      await move(tableA, tableB);
+      for (let attempt = 0; attempt < 2; attempt++)
+        await assert.rejects(clock(dining.guest).seal(first), {
+          name: "DiningCheckoutServiceError",
+          code: "DINING_CHECKOUT_TABLE_MOVED",
+        });
+      assert.deepEqual(await historyOf(first.commitmentReference), [[1, "Prepared", tableA]]);
+
+      // ── The Move lands while the seal is being written (after Dining read the binding, before
+      // the store's write): the store sees it under its table lock and nothing is sealed.
+      const second = round(dining.host);
+      assert.equal((await checkout(dining.host).prepareForOrdering(second)).status, "Created");
+      let movedDuringSeal = false;
+      await assert.rejects(
+        clock(dining.host, {
+          duringAudit: async () => {
+            movedDuringSeal = true;
+            await move(tableB, tableC);
+          },
+        }).seal(second),
+        { name: "DiningCheckoutServiceError", code: "DINING_CHECKOUT_TABLE_MOVED" },
+      );
+      assert.equal(movedDuringSeal, true);
+      assert.deepEqual(await historyOf(second.commitmentReference), [[1, "Prepared", tableB]]);
+
+      // ── With no move, the round at C is sealed; a later move never undoes that seal.
+      const third = round(dining.guest);
+      assert.equal((await checkout(dining.guest).prepareForOrdering(third)).status, "Created");
+      const sealed = await clock(dining.guest).seal(third);
+      assert.equal(sealed.record.state, "PaymentPending");
+      await move(tableC, tableD);
+      assert.deepEqual(await clock(dining.guest).seal(third), {
+        status: "Existing",
+        record: sealed.record,
+      });
+      assert.deepEqual(await historyOf(third.commitmentReference), [
+        [1, "Prepared", tableC],
+        [2, "PaymentPending", tableC],
+      ]);
+      // No payment exists for the refused rounds: nothing can be charged for them.
+      assert.equal(await intents([first, second]), 0);
+    },
+  );
 });

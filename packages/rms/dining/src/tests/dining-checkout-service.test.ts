@@ -671,8 +671,14 @@ it("DEC-DINING-ANY-PARTICIPANT-SUBMIT: passes on another participant's hold of t
 function movedFixture(
   move: "OtherTable" | "SameTableAgain" | "ParticipantLeft",
 ): ReturnType<typeof fixture> {
-  const f = fixture(),
-    read = f.options.current.readCurrent,
+  return moveParty(fixture(), move);
+}
+/** Staff move the party (or its guest leaves) now: later owner reads see it. */
+function moveParty<F extends ReturnType<typeof fixture>>(
+  f: F,
+  move: "OtherTable" | "SameTableAgain" | "ParticipantLeft",
+): F {
+  const read = f.options.current.readCurrent,
     authorize = f.options.authorization.authorize;
   const table = move === "OtherTable" ? id(60) : id(6);
   f.options.authorization.authorize = async (request) => {
@@ -736,4 +742,57 @@ it("WP-2423 table-move-send: payment of a round after a move keeps its own answe
   await expect(f.service().authorizePayment(f.input)).rejects.toMatchObject({
     code: "DINING_CHECKOUT_DEPENDENCY_UNAVAILABLE",
   });
+});
+
+/**
+ * WP-2423 item 17 (first-round-table-move): staff moved the party after Ordering placed the
+ * guest's first round and before Dining sealed its payment clock. The seal answered "permission
+ * denied" (a generic failure the phone retried until the round lapsed); it now says the table moved.
+ * Nothing is sealed: the round stays `Prepared` history with no payment clock, so it can never be
+ * paid from the old table and is cancelled unpaid by the existing rules.
+ */
+it.each(["OtherTable", "SameTableAgain"] as const)(
+  "WP-2423 item 17: a first round placed before staff moved its party is refused as table moved at the seal (%s)",
+  async (move) => {
+    const f = await clockFixture();
+    moveParty(f, move);
+    await expect(f.clock().seal(f.input)).rejects.toMatchObject({
+      name: "DiningCheckoutServiceError",
+      code: "DINING_CHECKOUT_TABLE_MOVED",
+    });
+    expect(f.stored()?.state).toBe("Prepared");
+    expect(f.stored()?.paymentRequestedAt).toBeNull();
+    expect(f.writes()).toBe(1);
+  },
+);
+it("WP-2423 item 17: a guest who left before the seal is not a move and keeps its old answer", async () => {
+  const f = await clockFixture();
+  moveParty(f, "ParticipantLeft");
+  await expect(f.clock().seal(f.input)).rejects.toMatchObject({
+    code: expect.not.stringMatching(/TABLE_MOVED/u),
+  });
+  expect(f.writes()).toBe(1);
+});
+it("WP-2423 item 17: a seal recorded before the move is recovered, never refused as moved", async () => {
+  const f = await clockFixture();
+  const first = await f.clock().seal(f.input);
+  moveParty(f, "OtherTable");
+  f.clockOptions.ordering.resolve = async () => {
+    throw new Error("must not select a new clock");
+  };
+  expect(await f.clock().seal(f.input)).toEqual({ status: "Existing", record: first.record });
+  expect(f.writes()).toBe(2);
+});
+it("WP-2423 item 17: a move the store finds under its table lock as the seal is written says the table moved", async () => {
+  const f = await clockFixture();
+  f.clockOptions.repository.append = async () => {
+    throw Object.assign(new Error("synthetic"), {
+      name: "DiningCheckoutStoreError",
+      code: "DINING_CHECKOUT_STORE_TABLE_MOVED",
+    });
+  };
+  await expect(f.clock().seal(f.input)).rejects.toMatchObject({
+    code: "DINING_CHECKOUT_TABLE_MOVED",
+  });
+  expect(f.stored()?.state).toBe("Prepared");
 });

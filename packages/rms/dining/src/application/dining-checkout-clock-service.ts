@@ -1,6 +1,7 @@
 import { type AppendAuditRecordInput } from "@bop/audit";
 import { parseDiningInstant, type DiningInstant } from "../domain/dining-session.js";
 import {
+  diningCheckoutPartyMovedOff,
   parseDiningCheckoutCommitment,
   sealDiningCheckoutCommitment,
   type DiningCheckoutCommitment,
@@ -59,6 +60,13 @@ const fail = (
   throw new DiningCheckoutServiceError(code);
 };
 
+/** The checkout store's own "table moved" refusal (an infrastructure error, matched by shape). */
+const movedUnderLock = (error: unknown): boolean =>
+  error !== null &&
+  typeof error === "object" &&
+  (error as { name?: unknown }).name === "DiningCheckoutStoreError" &&
+  (error as { code?: unknown }).code === "DINING_CHECKOUT_STORE_TABLE_MOVED";
+
 /** Seals immutable clock history. Payment still requires current final eligibility. */
 export function createDiningCheckoutClockService(options: DiningCheckoutClockOptions) {
   return Object.freeze({
@@ -67,6 +75,8 @@ export function createDiningCheckoutClockService(options: DiningCheckoutClockOpt
         const input = captureSessionData(value);
         let last: DiningInstant | undefined;
         let fingerprint: string | undefined;
+        // The table the guest's current authority names: the party's table now (it follows a Move).
+        let seatedAt: string | undefined;
         const now = () => {
           const at = parseDiningInstant(options.now());
           if (last !== undefined && at < last) return fail();
@@ -89,8 +99,14 @@ export function createDiningCheckoutClockService(options: DiningCheckoutClockOpt
               const authority = { ...captured, observedAt: null };
               const current = JSON.stringify(authority);
               if (fingerprint !== undefined && fingerprint !== current)
-                return fail("DINING_CHECKOUT_PERMISSION_DENIED");
+                // WP-2423 item 17: the same guest, now at the table staff moved the party to.
+                return fail(
+                  JSON.stringify({ ...authority, tableReference: seatedAt }) === fingerprint
+                    ? "DINING_CHECKOUT_TABLE_MOVED"
+                    : "DINING_CHECKOUT_PERMISSION_DENIED",
+                );
               fingerprint = current;
+              seatedAt = String((captured as { tableReference?: unknown }).tableReference);
               return captured;
             },
           },
@@ -140,10 +156,23 @@ export function createDiningCheckoutClockService(options: DiningCheckoutClockOpt
           purpose: "GuestSessionBinding",
           diningSessionReference: original.diningSessionReference,
           participantReference: original.participantReference,
-          tableReference: original.tableReference,
+          // WP-2423 item 17: the binding is read where the party sits now (as preparation does), so
+          // a party staff moved is found and told apart below, instead of "permission denied".
+          tableReference: seatedAt ?? original.tableReference,
         });
         if (binding === null || snapshot === undefined)
           return fail("DINING_CHECKOUT_PERMISSION_DENIED");
+        // WP-2423 item 17 (first-round-table-move): staff moved the party after Ordering placed
+        // this first round and before its payment clock was sealed. It can never be paid from the
+        // table it was placed at: say so (nothing is sealed), instead of a failure retried until
+        // the round lapses. A seal recorded before the move was recovered above.
+        if (
+          diningCheckoutPartyMovedOff(original, {
+            session: snapshot.session,
+            participant: snapshot.participant,
+          })
+        )
+          return fail("DINING_CHECKOUT_TABLE_MOVED");
         const candidate = sealDiningCheckoutCommitment(
           original,
           {
@@ -188,6 +217,8 @@ export function createDiningCheckoutClockService(options: DiningCheckoutClockOpt
         }
       } catch (error) {
         if (error instanceof DiningCheckoutServiceError) throw error;
+        // The store found the move under its table lock, as the seal was being written.
+        if (movedUnderLock(error)) return fail("DINING_CHECKOUT_TABLE_MOVED");
         return fail();
       }
     },
