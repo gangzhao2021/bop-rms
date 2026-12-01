@@ -16,7 +16,10 @@ export function createSessionPaymentResultController(client: {
   let state: SessionPaymentResultState = { status: "loading" };
   let online = typeof navigator === "undefined" || navigator.onLine !== false;
   let revision = 0,
-    flight: Promise<void> | null = null;
+    flight: Promise<void> | null = null,
+    // Batch 72 final check: whether the read in flight is a quiet poll (see `recheck`), which a
+    // guest's own check must not join, or its answer could be dropped.
+    quietFlight = false;
   const listeners = new Set<() => void>();
   const valid = () => session !== null && current() && getCheckoutSessionReference() === session;
   const publish = (next: SessionPaymentResultState) => {
@@ -26,9 +29,15 @@ export function createSessionPaymentResultController(client: {
   /**
    * `recover`: re-check with the server's reconciliation, keeping the result on screen. `keep`
    * (batch 72): a plain read that keeps the result on screen, for a table round staff may still
-   * take at the table while the guest's page is open.
+   * take at the table while the guest's page is open. `accept` (batch 72 final check): a quiet
+   * poll that only replaces the result on screen with one it accepts, and on a failed read keeps
+   * the last result (never "Status not confirmed"), so a guest's open card form stays as it is.
    */
-  const check = (recover = false, keep = recover): Promise<void> => {
+  const check = (
+    recover = false,
+    keep = recover,
+    accept?: (result: SessionPaymentResult) => boolean,
+  ): Promise<void> => {
     if (session === null) {
       publish({ status: "missing" });
       return Promise.resolve();
@@ -41,7 +50,15 @@ export function createSessionPaymentResultController(client: {
       publish({ status: "offline" });
       return Promise.resolve();
     }
-    if (flight !== null) return flight;
+    if (flight !== null) {
+      // A guest's own check (after a card was submitted) never joins a quiet poll: it reads again
+      // once the poll ends, so its answer is shown.
+      if (quietFlight && accept === undefined)
+        return flight.then(() => check(recover, keep, accept));
+      return flight;
+    }
+    const quiet = accept !== undefined && state.status === "ready";
+    if (accept !== undefined && !quiet) return Promise.resolve();
     const attempt = revision;
     // v15 2026-11-01: a re-check keeps the result on screen while it runs. Showing "loading"
     // in between unmounted the guest's open payment form (Finish paying) on every automatic
@@ -61,6 +78,7 @@ export function createSessionPaymentResultController(client: {
           publish({ status: "denied" });
           return;
         }
+        if (quiet && accept !== undefined && !accept(result)) return;
         publish({ status: "ready", result });
       } catch (error) {
         if (!valid()) {
@@ -68,6 +86,12 @@ export function createSessionPaymentResultController(client: {
           return;
         }
         if (attempt !== revision || !online) return;
+        if (
+          quiet &&
+          state.status === "ready" &&
+          !(error instanceof SessionPaymentClientError && error.code === "denied")
+        )
+          return;
         publish({
           status:
             error instanceof SessionPaymentClientError && error.code === "denied"
@@ -76,8 +100,10 @@ export function createSessionPaymentResultController(client: {
         });
       } finally {
         flight = null;
+        quietFlight = false;
       }
     });
+    quietFlight = quiet;
     return flight;
   };
   return Object.freeze({
@@ -94,7 +120,12 @@ export function createSessionPaymentResultController(client: {
     },
     load: () => check(),
     refresh: () => check(true),
-    recheck: () => check(false, true),
+    /**
+     * Batch 72 final check: the table-round poll. Only a result `accept` takes replaces the one on
+     * screen (a read that turns Pending because the guest opened another card is not shown); a
+     * failed read keeps the last result. Does nothing unless a result is on screen.
+     */
+    recheck: (accept: (result: SessionPaymentResult) => boolean) => check(false, true, accept),
     setOnline(value: boolean) {
       if (online === value) return;
       online = value;

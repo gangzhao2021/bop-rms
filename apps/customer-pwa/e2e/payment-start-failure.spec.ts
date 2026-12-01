@@ -1460,3 +1460,139 @@ test("@production a round placed just before the table move reads in Chinese", a
     ),
   ).toBe(true);
 });
+
+// Batch 72 final check: the result page re-reads a declined round while it can still be paid, so
+// "Paid at your table" replaces it with no reload. That poll must never take away a guest's open
+// "Pay with another card" form or what they typed: after "Try another card" the round reads
+// Pending (its new attempt has no outcome yet), and a read can fail (503). Both leave the page and
+// the form as they are; only staff's record at the table replaces it. Pickup and dine-in, English
+// and Chinese, at phone, tablet and desktop widths.
+const typingStripe = `window.syntheticCard = { mounts: 0 };
+window.Stripe = function() { return {
+  elements: function() { return {
+    create: function() {
+      var handlers = {}, host;
+      return {
+        on: function(event, callback) { handlers[event] = callback; },
+        mount: function(target) {
+          host = target; host.textContent = "Synthetic secure card component";
+          var input = document.createElement("input");
+          input.setAttribute("aria-label", "Synthetic card number");
+          host.appendChild(input);
+          window.syntheticCard.mounts++;
+          queueMicrotask(function() { handlers.ready(); });
+        },
+        destroy: function() { if (host) host.textContent = ""; }
+      };
+    },
+    submit: async function() { return {}; }
+  }; },
+  confirmPayment: async function() { return { paymentIntent: { status: "succeeded" } }; }
+}; };`;
+for (const channel of ["DineIn", "Pickup"] as const)
+  for (const language of ["en", "zh-Hans"] as const)
+    test(`@production the poll on a declined round keeps the guest's open card form (${channel}, ${language})`, async ({
+      page,
+    }) => {
+      test.setTimeout(120_000);
+      const zh = language === "zh-Hans";
+      const text = {
+        declined: zh ? "付款被拒" : "Payment declined",
+        another: zh ? "换一张卡付款" : "Pay with another card",
+        tryAnother: zh ? "换一张卡" : "Try another card",
+        unknown: zh ? "状态未确认" : "Status not confirmed",
+        paidAtTable: zh ? "已在桌边付款" : "Paid at your table",
+      };
+      await checkout(page, {
+        channel,
+        intents: created,
+        stripe: (route) =>
+          route.fulfill({ contentType: "application/javascript", body: typingStripe }),
+      });
+      await reloadable(page);
+      // What the round reads: declined; then Pending once the guest opened another card; then a
+      // 503; then (dine-in) staff recorded it at the table.
+      let phase: "declined" | "pending" | "unavailable" | "paid" = "declined";
+      const served: string[] = [];
+      await page.route(`**/api/v1/checkout-sessions/${session}/payment-result`, (route) => {
+        served.push(phase);
+        if (phase === "unavailable")
+          return route.fulfill({
+            status: 503,
+            headers: { "cache-control": "no-store" },
+            json: { schemaVersion: 1, error: { code: "service_unavailable" } },
+          });
+        return route.fulfill({
+          headers: { "cache-control": "no-store" },
+          json: {
+            schemaVersion: 1,
+            payment: {
+              checkoutSessionReference: session,
+              paymentIntentReference: id(11),
+              orderReference: id(12),
+              status: phase === "pending" ? "Pending" : "Failed",
+              total: { amountMinor: "2260", currency: "CAD" },
+              payBy: new Date(Date.now() + 600_000).toISOString(),
+              failure: phase === "paid" ? "PaidAtTable" : phase === "pending" ? null : "Declined",
+            },
+          },
+        });
+      });
+      await goToPayment(page);
+      await page.goto("/checkout/result");
+      if (zh) await page.getByRole("button", { name: "切换到中文" }).click();
+      await expect(page.getByRole("heading", { name: text.declined, exact: true })).toBeVisible();
+      await page.getByRole("button", { name: text.tryAnother, exact: true }).click();
+      const card = page.getByRole("textbox", { name: "Synthetic card number" });
+      await card.fill("4000 0566 5566 5556");
+      phase = "pending";
+      const formStays = async (label: string) => {
+        await expect(page.getByRole("heading", { name: text.declined, exact: true })).toBeVisible();
+        await expect(page.getByRole("heading", { name: text.another, exact: true })).toBeVisible();
+        await expect(card).toHaveValue("4000 0566 5566 5556");
+        await expect(page.getByText(text.unknown, { exact: true })).toHaveCount(0);
+        expect(
+          await page.evaluate(
+            () => (window as unknown as { syntheticCard: { mounts: number } }).syntheticCard.mounts,
+          ),
+        ).toBe(1);
+        for (const width of [1440, 1024, 390]) {
+          await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+          await expect(card).toBeVisible();
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+          ).toBe(true);
+          await page.screenshot({
+            path: `test-results/payment-retry-poll-${label}-${channel}-${language}-${width}.png`,
+          });
+        }
+      };
+      // The poll reads Pending while the guest is typing: the form and the card stay.
+      await expect.poll(() => served.includes("pending"), { timeout: 20_000 }).toBe(true);
+      await formStays("pending");
+      // A read fails (503): the last result stays, never "Status not confirmed".
+      phase = "unavailable";
+      await expect.poll(() => served.includes("unavailable"), { timeout: 25_000 }).toBe(true);
+      await formStays("unavailable");
+      await expectNoInternalText(page);
+      if (channel === "Pickup") return;
+      // Staff record the payment at the table: only now does the page change.
+      phase = "paid";
+      await expect(page.getByRole("heading", { name: text.paidAtTable, exact: true })).toBeVisible({
+        timeout: 25_000,
+      });
+      await expect(page.getByRole("heading", { name: text.another, exact: true })).toHaveCount(0);
+      for (const width of [1440, 1024, 390]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+        await expect(
+          page.getByRole("heading", { name: text.paidAtTable, exact: true }),
+        ).toBeVisible();
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        ).toBe(true);
+        await page.screenshot({
+          path: `test-results/payment-retry-poll-paid-${channel}-${language}-${width}.png`,
+        });
+      }
+      await expectNoInternalText(page);
+    });

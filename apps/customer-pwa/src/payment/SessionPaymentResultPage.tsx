@@ -4,7 +4,10 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router";
 import { formatCartMoney } from "../cart/format-money.js";
 import { CustomerPage, PageHeading, type CustomerStoreContext } from "../journey/CustomerPage.js";
-import { createSessionPaymentResultClient } from "./session-payment-result-client.js";
+import {
+  createSessionPaymentResultClient,
+  type SessionPaymentResult,
+} from "./session-payment-result-client.js";
 import { createSessionPaymentResultController } from "./session-payment-result-controller.js";
 import { useCheckoutReturn } from "./checkout-return.js";
 import { RetryCardPanel } from "./RetryCardPanel.js";
@@ -29,6 +32,14 @@ export const paymentResultPollLimit = 12;
  */
 export const tableRoundPollDelaysMs = [5_000, 10_000, 15_000] as const;
 export const tableRoundPollLimit = 120;
+/**
+ * Batch 72 final check: the table-round poll only shows what staff recorded at the table. Any
+ * other answer (a round that reads Pending because the guest opened "Pay with another card", or
+ * the same decline) leaves the page, and the guest's open card form, as it is.
+ */
+export const tableRoundPollAccepts = (result: SessionPaymentResult) =>
+  result.status === "Failed" &&
+  (result.failure === "PaidAtTable" || result.failure === "RefundedAtTable");
 
 /**
  * WP-2423: once the payment is confirmed, whether staff have sent the paid round to the kitchen,
@@ -151,7 +162,7 @@ export function SessionPaymentResultPage({
     const delay = Math.min(step, left);
     const timer = window.setTimeout(() => {
       setTablePolls((count) => count + 1);
-      void controller.recheck();
+      void controller.recheck(tableRoundPollAccepts);
     }, delay);
     return () => window.clearTimeout(timer);
   }, [controller, payBy, tablePolls, tableRoundOpen]);

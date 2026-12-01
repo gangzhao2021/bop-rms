@@ -264,3 +264,74 @@ it("WP-2423: keeps the paid round when the server names it, and rejects a malfor
       read({ ...unprepared, orderBatchReference: null, status, failure }),
     ).rejects.toMatchObject({ code: "unknown" });
 });
+
+// Batch 72 final check: the table-round poll on a declined (or staff-stopped) round must never
+// replace what the guest is doing: a read that turns Pending because the guest opened "Pay with
+// another card", or a failed read, keeps the result on screen; only staff's record replaces it.
+it("batch 72: the table-round poll shows only what staff recorded and keeps the result when a read fails", async () => {
+  const declined: SessionPaymentResult = {
+    ...success,
+    status: "Failed",
+    payBy: "2099-01-01T12:30:00.000Z",
+    failure: "Declined",
+  };
+  const atTable = (result: SessionPaymentResult) =>
+    result.status === "Failed" && result.failure === "PaidAtTable";
+  const read = vi.fn().mockResolvedValue(declined);
+  const c = createSessionPaymentResultController({ read });
+  await c.load();
+  const shown = c.getState();
+  expect(shown).toEqual({ status: "ready", result: declined });
+  const changes = vi.fn();
+  c.subscribe(changes);
+  // The guest opened another card: the latest attempt reads Pending. Not shown, no re-render.
+  read.mockResolvedValueOnce({ ...declined, status: "Pending", failure: null });
+  await c.recheck(atTable);
+  expect(c.getState()).toBe(shown);
+  // A network error, then a 503: the last result stays (never "Status not confirmed").
+  read.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await c.recheck(atTable);
+  // (the result client throws a plain Error for a 503)
+  read.mockRejectedValueOnce(new Error());
+  await c.recheck(atTable);
+  expect(c.getState()).toBe(shown);
+  expect(changes).not.toHaveBeenCalled();
+  // Staff recorded the payment at the table: that replaces it.
+  const paid = { ...declined, failure: "PaidAtTable" as const };
+  read.mockResolvedValueOnce(paid);
+  await c.recheck(atTable);
+  expect(c.getState()).toEqual({ status: "ready", result: paid });
+  expect(read).toHaveBeenCalledTimes(5);
+});
+
+it("batch 72: a guest's own check never joins a quiet poll, so its answer is shown", async () => {
+  const declined: SessionPaymentResult = {
+    ...success,
+    status: "Failed",
+    payBy: "2099-01-01T12:30:00.000Z",
+    failure: "Declined",
+  };
+  let resolve!: (value: SessionPaymentResult) => void;
+  const read = vi.fn().mockResolvedValueOnce(declined);
+  const c = createSessionPaymentResultController({ read });
+  await c.load();
+  read.mockImplementationOnce(
+    () =>
+      new Promise<SessionPaymentResult>((done) => {
+        resolve = done;
+      }),
+  );
+  const poll = c.recheck(() => false);
+  // The guest's card was submitted while the poll is in flight.
+  read.mockResolvedValueOnce(success);
+  const own = c.refresh();
+  expect(own).not.toBe(poll);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  resolve({ ...declined, status: "Pending", failure: null });
+  await own;
+  expect(c.getState()).toEqual({ status: "ready", result: success });
+  // A poll with nothing on screen does nothing.
+  const empty = createSessionPaymentResultController({ read });
+  await empty.recheck(() => true);
+  expect(empty.getState()).toEqual({ status: "loading" });
+});
