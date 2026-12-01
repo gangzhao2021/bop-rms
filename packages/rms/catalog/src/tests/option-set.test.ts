@@ -283,7 +283,8 @@ describe("Option Set / Option / Product Binding minimum model", () => {
         },
       });
       const validate = () => validateProductOptionBinding(binding, changed);
-      if (lifecycle === "Inactive" || lifecycle === "Archived")
+      // WP-2423 item 16: a default off for now is still listed as the default; archived is gone.
+      if (lifecycle === "Archived")
         expect(validate).toThrowError(expect.objectContaining({ code: "CATALOG_INPUT_INVALID" }));
       else expect(validate).not.toThrow();
     }
@@ -347,11 +348,11 @@ describe("Option Set / Option / Product Binding minimum model", () => {
     expect(offered.defaultSelections).toEqual([{ optionReference: ids.milk, quantity: 1 }]);
     expect(productOptionBindingRule(offered, serve("Active", false))).toBeNull();
     // WP-2423 (cart-unsellable-dishes): Hot off for now and Iced not a default: the dish keeps
-    // Hot (it is back tomorrow). A dish save keeps it; List it still asks for Hot to be offered.
+    // Hot (it is back tomorrow). A dish save keeps it, and (item 16) List it lists it as well.
     const hotOff = serve("Inactive", false);
     const rebuilt = rebuiltProductOptionBinding(binding, hotOff);
     expect(rebuilt.defaultSelections).toEqual([{ optionReference: ids.milk, quantity: 1 }]);
-    expect(productOptionBindingRule(rebuilt, hotOff)).toBe("DefaultUnavailable");
+    expect(productOptionBindingRule(rebuilt, hotOff)).toBeNull();
     expect(productOptionBindingRule(rebuilt, hotOff, "Draft")).toBeNull();
     expect(productOptionBindingRule(rebuilt, hotOff, "Sale")).toBeNull();
     // Archived is gone for good: no mode keeps it as a default.

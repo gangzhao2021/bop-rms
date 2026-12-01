@@ -21,7 +21,11 @@ const unavailable = (): never => {
  * now is returned with no options and its minimum kept, so validation refuses that one dish
  * (RULE_UNSATISFIED) instead of failing the whole read. The limits themselves must still fit the
  * enabled, not archived, choices (counted as if all were offered); limits that do not fit even then
- * are a setup error and still throw. The default (`Listing`) keeps every rule.
+ * are a setup error and still throw. The default (`Listing`: the menu review, the published menu
+ * and List it's price check) keeps every rule and offers every enabled choice that is offered or
+ * off for now (`Inactive`): the listed menu carries a choice that is off today, so it sells again
+ * when it is back with nothing listed again, and guest reads (`Sale`) narrow it to what is offered
+ * now (WP-2423 item 16, DEC-MENU-LIST-CHOICE-OFF-NOW).
  */
 export function resolveCurrentCatalogSelectionRules(
   value: unknown,
@@ -79,7 +83,10 @@ export function resolveCurrentCatalogSelectionRules(
       const enabled = optionSet.draft.options.filter((o) =>
         binding.enabledOptionReferences.includes(o.optionReference),
       );
-      const active = enabled.filter((o) => o.lifecycle === "Active");
+      const active = enabled.filter(
+        (o) =>
+          o.lifecycle === "Active" || (checked.rules === "Listing" && o.lifecycle === "Inactive"),
+      );
       const perOption = optionSet.draft.perOptionMaximumQuantity;
       if (perOption > 999) return unavailable();
       const minimum = binding.minimumSelectionOverride ?? optionSet.draft.minimumSelection;

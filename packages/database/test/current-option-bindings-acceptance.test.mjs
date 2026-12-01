@@ -230,14 +230,28 @@ it("reads complete current option bindings with exact SKU/channel applicability 
         [id(6)],
       );
       assert.equal(reviewed.productReference, id(10));
-      // Persisted disabled defaults must refuse even when another Active choice has capacity.
       await admin.query(
         `INSERT INTO rms_catalog.product_option_binding_option
          (binding_id,product_id,brand_id,option_id,option_set_id,default_quantity)
          VALUES ($1,$2,$3,$4,$5,NULL)`,
         [id(13), id(10), id(2), id(6), id(1)],
       );
+      // WP-2423 item 16: a default off for now (Inactive) is kept and reviewed with the other
+      // choice, so the menu lists during the outage and the choice sells again with no listing.
       await admin.query("UPDATE rms_catalog.option SET lifecycle='Inactive' WHERE option_id=$1", [
+        id(5),
+      ]);
+      assert.deepEqual((await store.load(input)).bindings[0].binding.defaultSelections, [
+        { optionReference: id(5), quantity: 1 },
+      ]);
+      assert.deepEqual(
+        (await reviewRun((tx) => reviewOptions(tx, reviewInput))).channels[0].rules[0].options
+          .map((option) => option.optionReference)
+          .sort(),
+        [id(5), id(6)],
+      );
+      // Persisted removed (archived) defaults must refuse even when another choice has capacity.
+      await admin.query("UPDATE rms_catalog.option SET lifecycle='Archived' WHERE option_id=$1", [
         id(5),
       ]);
       await assert.rejects(store.load(input), { code: "CATALOG_DEPENDENCY_UNAVAILABLE" });

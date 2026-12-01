@@ -447,19 +447,20 @@ it("WP-2423 (cart-unsellable-dishes): a hidden dish or a default choice turned o
       assert.equal(await orders.capture(line(hot)), null);
       assert.ok(Object.isFrozen(captured));
       assert.equal((await orders.capture(line(iced))).options[0].optionReference, iced);
-      // List it's read (Listing rules) still names the default that is off; selling reads it.
+      // WP-2423 item 16: List it's read (Listing rules) keeps the default that is off, as selling
+      // reads it, so the menu can be listed during the outage.
       const bindingInput = {
         sellableReference: sku,
         productVersionReference: id(14),
         channelCode: "CUSTOMER_PWA",
         observedAt: now,
       };
-      await assert.rejects(
-        createPostgresCurrentOptionBindingsStore(readRunner, { brandReference: brand }).load(
-          bindingInput,
-        ),
-        { name: "OptionBindingSourceError", rule: "DefaultUnavailable" },
-      );
+      const listing = await createPostgresCurrentOptionBindingsStore(readRunner, {
+        brandReference: brand,
+      }).load(bindingInput);
+      assert.deepEqual(listing.bindings[0].binding.defaultSelections, [
+        { optionReference: hot, quantity: 1 },
+      ]);
       const sale = await createPostgresCurrentOptionBindingsStore(readRunner, {
         brandReference: brand,
         rules: "Sale",

@@ -295,10 +295,15 @@ it("applies allowed root narrowing and preserves exact quantities", () => {
   ])
     invalid(() => run(f, replacement));
 });
-it.each(["Inactive", "Archived"])("retains legacy refusal for a %s default", (lifecycle) => {
+it("retains legacy refusal for an Archived default", () => {
   const f = fixture();
-  option(f, 0).lifecycle = lifecycle;
+  option(f, 0).lifecycle = "Archived";
   invalid(() => run(f));
+});
+it("WP-2423 item 16: a default that is off for now (Inactive) stays the binding's default", () => {
+  const f = fixture();
+  option(f, 0).lifecycle = "Inactive";
+  expect(run(f)).toMatchObject({ status: "Satisfiable" });
 });
 it("retains default-ineligible, pair conflict and pin refusals", () => {
   const f = fixture();

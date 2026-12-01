@@ -66,7 +66,11 @@ it("sends only a named reason to the page", () => {
  * section names ("Invalid") or as a listing stopped part-way.
  */
 const groupId = (n: number) => `018f5000-0000-7000-8000-${n.toString(16).padStart(12, "0")}`;
-const serve = (versionReference: string, hot: "Active" | "Inactive", icedDefault: boolean) =>
+const serve = (
+  versionReference: string,
+  hot: "Active" | "Inactive" | "Archived",
+  icedDefault: boolean,
+) =>
   parseOptionSetAggregate({
     optionSetReference: groupId(3),
     brandReference: groupId(2),
@@ -127,11 +131,14 @@ const stored = parseProductOptionBinding({
   storeOverrideAllowed: false,
 });
 it("says where a group is fixed, against the set's current version, not the pinned one", () => {
-  // The pinned version still offered Hot; the current one does not, and Iced may not be a
+  // The pinned version still had Hot; the current one removed it for good, and Iced may not be a
   // default: only Option sets can fix it.
-  expect(choiceGroupReason(stored, serve(groupId(41), "Inactive", false))).toBe(
+  expect(choiceGroupReason(stored, serve(groupId(41), "Archived", false))).toBe(
     "ChoiceGroupDefault",
   );
+  // WP-2423 item 16: Hot only off for now stays the default and is listed: saving the dish
+  // (against the current version) fixes it.
+  expect(choiceGroupReason(stored, serve(groupId(41), "Inactive", false))).toBe("ChoiceGroup");
   // The current version lets Iced be the default: saving the dish fixes it.
   expect(choiceGroupReason(stored, serve(groupId(41), "Inactive", true))).toBe("ChoiceGroup");
   // Hot offered again in the current version: saving moves the dish to it.

@@ -127,9 +127,22 @@ it("preserves conflicts without inserting default selections", async () => {
     ),
   ).toMatchObject({ reason: "OPTION_CONFLICT" });
 });
-it("refuses a disabled default even when another active choice satisfies capacity", () => {
+it("WP-2423 item 16: lists a default that is off for now with the other choices; selling offers the others", () => {
   const p = pair();
   p.optionSet.draft.options[0].lifecycle = "Inactive";
+  // Listing (the menu review and the published menu) carries it, so it sells again when it is
+  // back with nothing listed again.
+  expect(
+    resolveCurrentCatalogSelectionRules([p])[0]?.options.map((o) => o.optionReference),
+  ).toEqual([id(13), id(14)]);
+  expect(
+    resolveCurrentCatalogSelectionRules([p], undefined, { rules: "Sale" })[0]?.options.map(
+      (o) => o.optionReference,
+    ),
+  ).toEqual([id(14)]);
+  // An archived default is gone for good: refused.
+  p.optionSet.draft.options[0].lifecycle = "Archived";
+  p.binding.enabledOptionReferences = [id(14)];
   expect(() => resolveCurrentCatalogSelectionRules([p])).toThrowError(
     expect.objectContaining({ code: "CATALOG_UNAVAILABLE" }),
   );
@@ -162,8 +175,15 @@ it("prunes unreachable inactive trigger branches while retaining root required r
   const root = pair(),
     child = pair(30);
   root.optionSet.draft.options[1].triggeredOptionSetReference = id(30);
-  root.optionSet.draft.options[1].lifecycle = "Inactive";
+  // Never offered (Draft): its branch is unreachable. (One off for now is listed: item 16.)
+  root.optionSet.draft.options[1].lifecycle = "Draft";
   expect(resolveCurrentCatalogSelectionRules([root, child])).toHaveLength(1);
+  root.optionSet.draft.options[1].lifecycle = "Inactive";
+  expect(resolveCurrentCatalogSelectionRules([root, child])).toHaveLength(2);
+  expect(
+    resolveCurrentCatalogSelectionRules([root, child], undefined, { rules: "Sale" }),
+  ).toHaveLength(1);
+  root.optionSet.draft.options[1].lifecycle = "Draft";
   expect(await validate([root, child], [{ optionReference: id(13), quantity: 1 }])).toMatchObject({
     status: "Accepted",
   });
@@ -186,7 +206,7 @@ it("rejects archived sets, ambiguous bindings and unsatisfiable required active 
   const q = pair();
   expect(() => resolveCurrentCatalogSelectionRules([q, q])).toThrow();
   q.optionSet.draft.options.forEach((o) => {
-    o.lifecycle = "Inactive";
+    o.lifecycle = "Draft";
   });
   expect(() => resolveCurrentCatalogSelectionRules([q])).toThrow();
   expect(resolveCurrentCatalogSelectionRules([])).toEqual([]);
@@ -196,7 +216,7 @@ it("ignores unavailable required children only when their trigger is unreachable
   const root = pair(),
     child = pair(30);
   root.optionSet.draft.options[1].triggeredOptionSetReference = id(30);
-  root.optionSet.draft.options[1].lifecycle = "Inactive";
+  root.optionSet.draft.options[1].lifecycle = "Draft";
   child.optionSet.draft.options.forEach((option) => {
     option.lifecycle = "Draft";
   });
@@ -210,8 +230,8 @@ it("ignores unavailable required children only when their trigger is unreachable
 it("WP-2423 (cart-unsellable-dishes): selling ignores a default that is off now and keeps the choices offered", async () => {
   const p = pair();
   p.optionSet.draft.options[0].lifecycle = "Inactive";
-  // Listing (List it) still refuses it; selling offers the other choice.
-  expect(() => resolveCurrentCatalogSelectionRules([p])).toThrow();
+  // Listing (List it) lists it (item 16); selling offers the other choice.
+  expect(resolveCurrentCatalogSelectionRules([p])[0]?.options).toHaveLength(2);
   const rules = resolveCurrentCatalogSelectionRules([p], undefined, { rules: "Sale" });
   expect(rules[0]?.options.map((o) => o.optionReference)).toEqual([id(14)]);
   expect(rules[0]).toMatchObject({ minimumQuantity: 1 });

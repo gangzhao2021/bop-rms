@@ -144,9 +144,10 @@ export async function menuOptionsWithoutRecipes(
       const set = sets.find((item) => item.optionSetReference === binding.optionSetReference);
       if (set === undefined) continue;
       const most = set.draft.allowRepeatedOption ? set.draft.perOptionMaximumQuantity : 1;
+      // WP-2423 item 16: a choice off for now is listed too (it sells again with no listing).
       for (const option of set.draft.options)
         if (
-          option.lifecycle === "Active" &&
+          (option.lifecycle === "Active" || option.lifecycle === "Inactive") &&
           binding.enabledOptionReferences.includes(option.optionReference)
         )
           targets.push({

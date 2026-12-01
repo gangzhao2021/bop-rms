@@ -335,10 +335,11 @@ export const optionBindingSaleExemptRules: ReadonlySet<OptionBindingRule> = new 
   "DefaultAboveOptionMaximum",
 ]);
 /**
- * Which rules apply. `Listing` (the default: List it, the menu review and the published menu): a
- * stored default must be offered now, because a listing publishes only offered choices. `Draft`
- * (Save dish, a product draft write): a default that is off for now stays the dish's default, so
- * saving a dish during an outage neither loses it nor is refused; an archived one is still refused.
+ * Which rules apply. `Listing` (the default: List it, the menu review and the published menu) and
+ * `Draft` (Save dish, a product draft write) apply every rule; a default that is off for now (the
+ * hot-drink machine broke) stays the dish's default and is listed as one, because a listing carries
+ * every choice the dish offers, off now or not, and guest reads narrow it to what is offered now
+ * (WP-2423 item 16, DEC-MENU-LIST-CHOICE-OFF-NOW). An archived default is refused in both.
  * `Sale` (the cart, the quote and the order): no default rule at all.
  */
 export type OptionBindingRuleMode = "Listing" | "Draft" | "Sale";
@@ -348,20 +349,19 @@ export function productOptionBindingRule(
   optionSet: OptionSetAggregate,
   mode: OptionBindingRuleMode = "Listing",
 ): OptionBindingRule | null {
-  const rule = listingRule(binding, optionSet, mode);
+  const rule = listingRule(binding, optionSet);
   return rule !== null && mode === "Sale" && optionBindingSaleExemptRules.has(rule)
     ? saleRule(binding, optionSet)
     : rule;
 }
 /** The limit rules alone (Sale): the binding with no defaults, checked as Listing would. */
 function saleRule(binding: ProductOptionBinding, optionSet: OptionSetAggregate) {
-  const rule = listingRule({ ...binding, defaultSelections: [] }, optionSet, "Sale");
+  const rule = listingRule({ ...binding, defaultSelections: [] }, optionSet);
   return rule !== null && optionBindingSaleExemptRules.has(rule) ? null : rule;
 }
 function listingRule(
   binding: ProductOptionBinding,
   optionSet: OptionSetAggregate,
-  mode: OptionBindingRuleMode,
 ): OptionBindingRule | null {
   if (binding.optionSetReference !== optionSet.optionSetReference) return "OtherOptionSet";
   if (binding.optionSetVersionReference !== optionSet.draft.versionReference)
@@ -389,12 +389,7 @@ function listingRule(
     const option = optionSet.draft.options.find(
       (candidate) => candidate.optionReference === item.optionReference,
     );
-    if (
-      option === undefined ||
-      option.lifecycle === "Archived" ||
-      (option.lifecycle === "Inactive" && mode === "Listing")
-    )
-      return "DefaultUnavailable";
+    if (option === undefined || option.lifecycle === "Archived") return "DefaultUnavailable";
     if (!option.defaultEligible) return "DefaultNotEligible";
     if (option.conflictOptionReferences.some((reference) => selectedReferences.has(reference)))
       return "DefaultsConflict";

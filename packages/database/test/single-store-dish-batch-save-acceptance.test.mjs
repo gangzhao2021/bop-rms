@@ -4,7 +4,17 @@ import process from "node:process";
 import { setTimeout } from "node:timers";
 import pg from "pg";
 import { it } from "vitest";
+import { createHash } from "node:crypto";
 import { menuOptionsWithoutRecipes } from "../../../apps/api/src/menu-option-gates.ts";
+import { createCustomerMenuStoreFacts } from "../../../apps/api/src/customer-menu-store-facts.ts";
+import { publicFound } from "../../../apps/api/src/customer-menu.ts";
+import {
+  createCustomerMenuQueryService,
+  createPostgresCatalogOrderSnapshotSource,
+  createPostgresCatalogSelectionService,
+  createPostgresPublishedMenuQueryStore,
+} from "../../rms/catalog/src/index.ts";
+import { createInternalConfiguredQuote } from "../../../tooling/environment/pilot-configured-quote.mjs";
 import { MerchantOneStoreDishError } from "../../../apps/api/src/merchant-one-store-dishes.ts";
 import {
   createPostgresRecipeModifierSource,
@@ -1046,7 +1056,17 @@ const listingRecords = async (admin, brand) =>
     )
   ).rows[0];
 
-it("a default no longer offered is kept on Save dish and named on List it; offering it again lists", async () => {
+/**
+ * WP-2423 item 16 (DEC-MENU-LIST-CHOICE-OFF-NOW): the hot-drink machine broke and Hot, the choice
+ * Soy milk starts with, is not offered. The Owner still lists price changes and a new dish: the
+ * listed menu carries Hot as the dish's default, the guest menu shows it not offered now (greyed,
+ * never preselected), and the quote and the order capture sell Iced only. When Hot is offered
+ * again it sells at once, at its new price, with nothing listed again. Under the restricted
+ * NOBYPASSRLS role with the rendered pilot API grants, through the real dish save, Option sets and
+ * List it commands; the guest menu, the selection, the order capture and the pilot quote's binding
+ * read run as that role with the Store selected.
+ */
+it("a default no longer offered is kept on Save dish; List it lists with it not offered now, and offering it again needs no listing", async () => {
   await withIsolatedDatabase({ caseId: "wp2423_bdefault", timeoutMs: 600_000 }, async (context) => {
     const admin = new Client(context.clientConfig);
     await admin.connect();
@@ -1055,47 +1075,244 @@ it("a default no longer offered is kept on Save dish and named on List it; offer
     try {
       // 1. "Serve": one of Hot or Iced, guests start with Hot; Iced is never the default.
       const serve = await f.makeGroup("Serve (TEST)", "One", ["Hot", "Iced"], { minimum: 1 });
+      const [hot, iced] = serve.options.map((option) => option.optionReference);
       const groups = choiceGroups({ serve });
       const dish = await f.saveDish({ name: "Soy milk (TEST)", nameZh: "", choiceGroups: groups });
       assert.equal((await f.listAll()).status, "Listed");
       // 2. The hot machine is down: Option sets, "Offer Hot" unticked, saved.
       const hotOff = await saveGroup(f, serve, "One", { minimum: 1 }, (o) => o.name !== "Hot");
-      // 3. WP-2423 (cart-unsellable-dishes): Save dish (a new description) is saved while Hot is
-      // off, and the dish still starts with Hot (it is back tomorrow); it is never lost.
+      // 3. WP-2423 (cart-unsellable-dishes): Save dish (a new description and new choice prices)
+      // is saved while Hot is off, and the dish still starts with Hot (it is back tomorrow).
       const again = {
         productReference: dish.productReference,
         name: "Soy milk (TEST)",
         nameZh: "",
         description: "Fresh soy milk (TEST)",
       };
-      await f.saveDish({ ...again, choiceGroups: groups });
-      assert.deepEqual(
+      const repriced = groups.map((group) => ({
+        ...group,
+        options: group.options.map((option) => ({ ...option, amountMinor: "120" })),
+      }));
+      await f.saveDish({ ...again, choiceGroups: repriced });
+      const startsWith = async () =>
         (
           await admin.query(
             "SELECT o.stable_code FROM rms_catalog.product_option_binding b JOIN rms_catalog.product_option_binding_option x USING (binding_id) JOIN rms_catalog.option o ON o.option_id=x.option_id WHERE b.product_id=$1 AND x.default_quantity IS NOT NULL",
             [dish.productReference],
           )
-        ).rows.map((row) => row.stable_code),
-        ["HOT"],
-      );
-      // 4. List it says the same, and lists nothing: no publication, no record at all.
-      // Something new to list: another dish.
-      await f.saveDish({ name: "Warm water (TEST)", nameZh: "", priceMinor: "100" });
-      const before = await listingRecords(admin, f.brandReference);
-      await assert.rejects(f.listAll(), (error) => {
-        assert.equal(error.name, "MerchantMenuError", String(error.name) + ":" + error.code);
-        assert.equal(error.code, "ReviewBlocked");
-        assert.equal(error.problem.reason, "ChoiceGroupDefault");
-        assert.equal(error.problem.productName, "Soy milk (TEST)");
-        assert.equal(error.problem.optionName, "Serve (TEST)");
-        assert.equal(error.stoppedBy, null);
-        return true;
-      });
-      assert.deepEqual(await listingRecords(admin, f.brandReference), before);
-      // 5. Hot offered again: the dish saves and the menu lists.
-      await saveGroup(f, hotOff, "One", { minimum: 1 });
-      await f.saveDish({ ...again, choiceGroups: groups });
+        ).rows.map((row) => row.stable_code);
+      assert.deepEqual(await startsWith(), ["HOT"]);
+      // 4. List it lists the new prices and a new dish while Hot is off (it was refused before).
+      const water = await f.saveDish({ name: "Warm water (TEST)", nameZh: "", priceMinor: "100" });
       assert.equal((await f.listAll()).status, "Listed");
+      // The listed menu carries Hot, still the dish's default, beside Iced.
+      const listedRules = async () =>
+        (
+          await admin.query(
+            "SELECT s.option_rules_json rules FROM rms_catalog.published_menu_projection_sellable s JOIN rms_catalog.published_menu_projection_checkpoint c ON c.active_generation_id=s.generation_id AND c.menu_id=s.menu_id WHERE s.sellable_id=$1",
+            [dish.skuReference],
+          )
+        ).rows[0]?.rules;
+      const [listed] = await listedRules();
+      assert.deepEqual(
+        listed.options.map((option) => [option.optionReference, option.selectedByDefault]),
+        [
+          [hot, true],
+          [iced, false],
+        ],
+      );
+      assert.deepEqual(listed.defaultOptionReferences, [hot]);
+
+      // The guest menu, the selection, the order capture and the quote, as the pilot API role.
+      const reader = { run: (work) => f.asApi(work) };
+      const scope = { brandReference: f.brandReference, storeReference: f.storeReference };
+      const guestSees = async () => {
+        const result = await createCustomerMenuQueryService({
+          stores: { resolvePublic: async () => ({ ...scope, status: "Active" }) },
+          projections: createPostgresPublishedMenuQueryStore(reader, scope),
+          storeFacts: createCustomerMenuStoreFacts({
+            transactions: reader,
+            currencyMetadata: f.currencyMetadata,
+            priceChannelCode: "CUSTOMER_WEB",
+          }),
+        }).getPublishedMenu({
+          publicStoreReference: "01a3ff00-0000-7000-8000-00000000eeee",
+          channelCode: "CUSTOMER_PWA",
+          orderTypeCode: "DINE_IN",
+          locale: "en-CA",
+          sectionReference: null,
+          searchTerm: null,
+          requestedAt: new Date().toISOString(),
+        });
+        assert.equal(result.status, "Found");
+        const menu = JSON.parse(JSON.stringify(publicFound(result)));
+        const sellables = menu.menu.sections.flatMap((section) => section.sellables);
+        assert.ok(sellables.some((item) => item.sellableReference === water.skuReference));
+        return Object.fromEntries(
+          sellables
+            .find((item) => item.sellableReference === dish.skuReference)
+            .optionRules[0].options.map((option) => [
+              option.optionReference === hot ? "hot" : "iced",
+              {
+                offeredNow: option.offeredNow ?? true,
+                selectedByDefault: option.selectedByDefault,
+                price: option.incrementalPrice.amount,
+              },
+            ]),
+        );
+      };
+      assert.deepEqual(await guestSees(), {
+        hot: { offeredNow: false, selectedByDefault: true, price: "1.20" },
+        iced: { offeredNow: true, selectedByDefault: false, price: "1.20" },
+      });
+      const orderScope = {
+        ...scope,
+        menuReference: f.menuReference,
+        sourceChannel: "Qr",
+        orderType: "DineIn",
+        channelCode: "CUSTOMER_PWA",
+        orderTypeCode: "DINE_IN",
+      };
+      const evidence = (request) => ({
+        brandReference: request.brandReference,
+        storeReference: request.storeReference,
+        sellableReference: request.sellableReference,
+        status: "Available",
+        observedAt: request.observedAt,
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      });
+      const safety = {
+        clock: { now: () => new Date().toISOString() },
+        killSwitch: {
+          loadEvidence: async (request) => ({
+            kind: "KillSwitch",
+            ...evidence(request),
+            status: "Clear",
+            reasonCode: "SYNTHETIC_SAFETY",
+          }),
+        },
+        inventory: {
+          loadEvidence: async (request) => ({
+            kind: "Inventory",
+            ...evidence(request),
+            reasonCode: "SYNTHETIC_STOCK",
+          }),
+        },
+      };
+      // As the customer runtime reads a selection: a read-only Repeatable Read snapshot.
+      const snapshot = {
+        async run(action) {
+          const client = new Client(context.clientConfig);
+          await client.connect();
+          try {
+            await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+            await client.query("SET LOCAL ROLE " + role);
+            await client.query(
+              "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
+              [scope.brandReference, scope.storeReference],
+            );
+            const result = await action({ query: (sql, values) => client.query(sql, [...values]) });
+            await client.query("COMMIT");
+            return result;
+          } finally {
+            await client.query("ROLLBACK");
+            await client.end();
+          }
+        },
+      };
+      const selection = createPostgresCatalogSelectionService(snapshot, orderScope, safety);
+      let generated = 0x7a000;
+      const orders = createPostgresCatalogOrderSnapshotSource(snapshot, orderScope, safety, {
+        generate: () => f.id(++generated),
+        hash: (value) => "sha256:" + createHash("sha256").update(value).digest("hex"),
+      });
+      const line = (option) => ({
+        ...scope,
+        sourceChannel: "Qr",
+        orderType: "DineIn",
+        sellableReference: dish.skuReference,
+        optionSelections: [{ optionReference: option, quantity: 1 }],
+        observedAt: new Date().toISOString(),
+      });
+      // The pilot quote (pilot-configured-quote) reads the line's binding as the API role.
+      const quote = await createInternalConfiguredQuote(
+        {
+          scope,
+          credentials: { reference: () => f.id(++generated) },
+          database: {
+            acquire: async () => {
+              const client = new Client(context.clientConfig);
+              await client.connect();
+              await client.query("SET ROLE " + role);
+              return {
+                query: (sql, values) => client.query(sql, values),
+                release: () => client.end(),
+              };
+            },
+          },
+        },
+        "DineIn",
+        // Only the request is built here (no price or tax is read): the policy's end is enough.
+        { loadPricingPolicy: async () => ({ validUntil: "2099-01-01T00:00:00.000Z" }) },
+      );
+      const priced = async (captured) =>
+        (
+          await quote.quoteRequest({
+            orderType: "DineIn",
+            cartReference: f.id(0x7b001),
+            cartVersion: 1,
+            requestedAt: new Date().toISOString(),
+            lines: [
+              {
+                lineReference: f.id(0x7b002),
+                sellableReference: dish.skuReference,
+                quantity: 1,
+                optionSelections: captured.options.map((option) => ({
+                  optionReference: option.optionReference,
+                  quantity: option.quantity,
+                })),
+                catalogSelectionEvidence: {
+                  productVersionReference: captured.productVersionReference,
+                  menuVersionReference: captured.menuVersionReference,
+                  ruleEvidence: captured.options.map((option) => ({
+                    bindingReference: option.bindingReference,
+                  })),
+                },
+              },
+            ],
+          })
+        ).options.map((option) => option.optionReference);
+      // Hot off: Iced is chosen, captured for the kitchen and priced; Hot is refused, line by line.
+      assert.equal((await selection.validateSelection(line(iced))).status, "Accepted");
+      assert.deepEqual(await selection.validateSelection(line(hot)), {
+        status: "Rejected",
+        reason: "OPTION_NOT_ENABLED",
+      });
+      const icedOrder = await orders.capture(line(iced));
+      assert.deepEqual(
+        icedOrder.options.map((option) => option.optionReference),
+        [iced],
+      );
+      assert.deepEqual(await priced(icedOrder), [iced]);
+      assert.equal(await orders.capture(line(hot)), null);
+
+      // 5. The machine is fixed: Hot offered again. Nothing is listed, and it sells at once, as
+      // the default, at the price listed while it was off.
+      const before = await listingRecords(admin, f.brandReference);
+      await saveGroup(f, hotOff, "One", { minimum: 1 });
+      assert.deepEqual(await startsWith(), ["HOT"]);
+      assert.deepEqual(await guestSees(), {
+        hot: { offeredNow: true, selectedByDefault: true, price: "1.20" },
+        iced: { offeredNow: true, selectedByDefault: false, price: "1.20" },
+      });
+      assert.equal((await selection.validateSelection(line(hot))).status, "Accepted");
+      const hotOrder = await orders.capture(line(hot));
+      assert.deepEqual(
+        hotOrder.options.map((option) => option.optionReference),
+        [hot],
+      );
+      assert.deepEqual(await priced(hotOrder), [hot]);
+      assert.equal((await listingRecords(admin, f.brandReference)).menus, before.menus);
     } finally {
       await f.close();
       await admin.end();
