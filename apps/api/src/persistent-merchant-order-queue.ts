@@ -2039,6 +2039,17 @@ export function createPersistentMerchantOrderQueue(options: {
               readonly refundPendingMinor: string;
               readonly refundNotSentMinor: string;
               readonly refundOnMachineMinor: string;
+              /** Batch 74: each tender's own figures (see below). */
+              readonly tenders: Readonly<
+                Record<
+                  "online" | "cardMachine" | "cash",
+                  {
+                    readonly takenMinor: string;
+                    readonly refundedMinor: string;
+                    readonly refundPendingMinor: string;
+                  }
+                >
+              >;
             }
           >();
           if (
@@ -2058,18 +2069,49 @@ export function createPersistentMerchantOrderQueue(options: {
                 { orderReference, observedAt: String(source.now()) },
                 stillAllowed,
               );
-              if (onlineFinancial !== null && onlineFinancial.currencyCode === "CAD")
+              if (onlineFinancial !== null && onlineFinancial.currencyCode === "CAD") {
+                // Batch 74 (v15 b73 live, DEMO Store 2 order 10): a table paid on the phone, on the
+                // card machine and in cash. Each tender is said apart, as the money moved (the
+                // drawer's cash after rounding), and the order's figures are their sums: what went
+                // back on the machine or from the drawer is never set against the online payment,
+                // and $7.75 given back for a $7.77 round paid as $7.75 is $7.75, not $7.77.
+                const { online, cardMachine, cash } = onlineFinancial.tenders;
+                const ways = [online, cardMachine, cash];
+                const sum = (pick: (way: (typeof ways)[number]) => bigint) =>
+                  ways.reduce((total, way) => total + pick(way), 0n);
+                const pendingMinor = sum((way) => way.refundPendingMinor),
+                  onMachineMinor =
+                    cardMachine.refundPendingMinor + cash.refundPendingMinor <
+                    onlineFinancial.unrecordedMachineRefundMinor
+                      ? cardMachine.refundPendingMinor + cash.refundPendingMinor
+                      : onlineFinancial.unrecordedMachineRefundMinor,
+                  notSentMinor =
+                    online.refundPendingMinor < onlineFinancial.unsentRefundMinor
+                      ? online.refundPendingMinor
+                      : onlineFinancial.unsentRefundMinor;
+                const said = (way: (typeof ways)[number]) =>
+                  Object.freeze({
+                    takenMinor: way.takenMinor.toString(),
+                    refundedMinor: way.refundedMinor.toString(),
+                    refundPendingMinor: way.refundPendingMinor.toString(),
+                  });
                 paymentPositions.set(
                   orderReference,
                   Object.freeze({
-                    refundedMinor: onlineFinancial.confirmedRefundMinor.toString(),
-                    refundPendingMinor: onlineFinancial.pendingRefundMinor.toString(),
+                    refundedMinor: sum((way) => way.refundedMinor).toString(),
+                    refundPendingMinor: pendingMinor.toString(),
                     // WP-2423 M16: of the pending refunds, what was never sent (online) and what
-                    // is still to be made on the card machine and recorded.
-                    refundNotSentMinor: onlineFinancial.unsentRefundMinor.toString(),
-                    refundOnMachineMinor: onlineFinancial.unrecordedMachineRefundMinor.toString(),
+                    // is still to be made on the card machine or given back from the drawer.
+                    refundNotSentMinor: notSentMinor.toString(),
+                    refundOnMachineMinor: onMachineMinor.toString(),
+                    tenders: Object.freeze({
+                      online: said(online),
+                      cardMachine: said(cardMachine),
+                      cash: said(cash),
+                    }),
                   }),
                 );
+              }
             }
           }
           const paymentPosition =

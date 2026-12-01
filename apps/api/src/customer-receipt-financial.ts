@@ -25,6 +25,21 @@ export interface CustomerReceiptFinancialView {
    */
   readonly paidOnlineMinor: bigint;
   readonly paidOnCardMachineMinor: bigint;
+  /**
+   * Batch 74 (v15 b73 live, DEMO Store 2 order 10): each tender's own figures as the money moved
+   * (cash after its rounding), so staff screens never set one tender's refunds against another's
+   * payment.
+   */
+  readonly tenders: {
+    readonly online: CustomerReceiptTender;
+    readonly cardMachine: CustomerReceiptTender;
+    readonly cash: CustomerReceiptTender;
+  };
+}
+export interface CustomerReceiptTender {
+  readonly takenMinor: bigint;
+  readonly refundedMinor: bigint;
+  readonly refundPendingMinor: bigint;
 }
 /** Optional current evidence, separate from immutable receipt history. */
 export async function readCustomerReceiptFinancial(
@@ -60,6 +75,7 @@ export async function readCustomerReceiptFinancial(
       unresolvedAttemptCount: position.unresolvedAttemptCount,
       paidOnlineMinor: position.capturedMinor,
       paidOnCardMachineMinor: position.settlement.capturedMinor - position.capturedMinor,
+      tenders: position.tenders,
     };
   } catch {
     await transaction.query("ROLLBACK TO SAVEPOINT customer_receipt_financial", []);

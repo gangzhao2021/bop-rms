@@ -6,11 +6,22 @@ import { createPostgresCardMachinePaymentStore } from "./persistence/card-machin
 import { createPostgresDiningTableSettlementStore } from "./persistence/dining-table-settlement-store.js";
 import { exactPaymentObject, parsePaymentInstant } from "../application/payment-intent-creation.js";
 import { parsePaymentReference } from "../application/payment-provider-adapter.js";
-import { cardMachineOrderRefundedMinor } from "../application/card-machine-payment.js";
+import {
+  cardMachineOrderRefundedMinor,
+  cardMachinePaymentTakenMinor,
+  cardMachineRefundGivenBackMinor,
+} from "../application/card-machine-payment.js";
 const fail = (): never => {
   throw new Error("ORDER_FINANCIAL_POSITION_UNAVAILABLE");
 };
 const reference = (value: unknown) => String(parsePaymentReference(value));
+/**
+ * Batch 74 (v15 b73 live, DEMO Store 2 order 10): what one tender of the Order took and gave back,
+ * as the money moved — the card company's figures online, the slip's on the card machine, and the
+ * drawer's in cash (after rounding to the nickel). The staff screens hold each tender to what it
+ * took; this position adds no failure of its own for it (settlement and finality read it too).
+ */
+const tender = () => ({ takenMinor: 0n, refundedMinor: 0n, refundPendingMinor: 0n });
 /** Current Payment facts only. Ordering owns the receivable; this position does not
  * issue financial finality or permit closure. Retain the caller transaction/fences.
  * Snapshot digest binds this observation, including the refund owners' digests. */
@@ -72,6 +83,10 @@ export function createPostgresOrderFinancialPosition(options: {
         refundedTipMinor = 0n,
         unallocatedRefundMinor = 0n;
       const captures = [];
+      // Batch 74: each tender apart (a table can pay rounds on the phone, the machine and in cash).
+      const online = tender(),
+        onMachine = tender(),
+        inCash = tender();
       for (const attempt of position.attempts) {
         if (attempt.outcome !== "Succeeded") continue;
         if (attempt.terminalReference === null || !/^[1-9][0-9]{0,18}$/u.test(attempt.totalMinor))
@@ -141,6 +156,9 @@ export function createPostgresOrderFinancialPosition(options: {
         confirmedRefundMinor += refund.confirmedMinor;
         pendingRefundMinor += refund.pendingMinor;
         unsentRefundMinor += refund.unsentMinor;
+        online.takenMinor += captureMinor;
+        online.refundedMinor += refund.confirmedMinor;
+        online.refundPendingMinor += refund.pendingMinor;
         captures.push(
           Object.freeze({
             paymentTransactionReference: attempt.terminalReference,
@@ -269,6 +287,24 @@ export function createPostgresOrderFinancialPosition(options: {
           orderRefund = allocationMinor;
           tipRefund = tipMinor;
           unallocated = 0n;
+        }
+        if (payment.cash === undefined) {
+          onMachine.takenMinor += captureMinor;
+          onMachine.refundedMinor += confirmedMinor;
+          onMachine.refundPendingMinor += pendingMinor;
+        } else {
+          // Batch 74: the drawer's figures — what it took (rounding included) and gave back; a
+          // request still to give back is what the drawer will hand over for it.
+          const handedBackMinor = recorded
+            .filter((refund) => refund.recordedAt <= query.observedAt)
+            .reduce((sum, refund) => sum + refund.amountMinor, 0n);
+          inCash.takenMinor += cardMachinePaymentTakenMinor(payment);
+          inCash.refundedMinor += handedBackMinor;
+          inCash.refundPendingMinor += cardMachineRefundGivenBackMinor(
+            payment,
+            pendingMinor,
+            handedBackMinor,
+          );
         }
         machineCapturedMinor += captureMinor;
         machineOrderMinor += allocationMinor;
@@ -408,6 +444,18 @@ export function createPostgresOrderFinancialPosition(options: {
         }
         const last = settlement.lines.at(-1)?.orderReference === query.orderReference;
         tableRefundedMinor += mine + (last ? rest : 0n);
+        // Batch 74: what this Order's lines took of the payment (the tip and the cash rounding on
+        // the last line) and what of it went back, under the way the table paid.
+        const way =
+          settlement.method === "Online"
+            ? online
+            : settlement.method === "Cash"
+              ? inCash
+              : onMachine;
+        way.takenMinor += settlement.lines
+          .filter((line) => line.orderReference === query.orderReference)
+          .reduce((sum, line) => sum + line.roundMinor + line.tipMinor + line.roundingMinor, 0n);
+        way.refundedMinor += mine + (last ? rest : 0n);
         tableRefundedOrderMinor += mine;
         tableRefundedTipMinor += last ? toTip : 0n;
         tableRefundedUnallocatedMinor += last ? rest - toTip : 0n;
@@ -421,6 +469,7 @@ export function createPostgresOrderFinancialPosition(options: {
         )
       )
         return fail();
+      online.refundPendingMinor += tablePendingRefundMinor;
       const tableCapturedMinor = tableOrderMinor + tableTipMinor;
       if (capturedMinor + machineCapturedMinor + tableCapturedMinor > 9223372036854775807n)
         return fail();
@@ -519,6 +568,16 @@ export function createPostgresOrderFinancialPosition(options: {
               machineUnallocatedRefundMinor +
               tableRefundedUnallocatedMinor,
           }),
+        }),
+        /**
+         * Batch 74 (v15 b73 live): each tender's own figures as the money moved (cash after its
+         * rounding), so a reader never sets one tender's refunds against another's payment.
+         * Derived from the inputs bound by the digest; not a digest input.
+         */
+        tenders: Object.freeze({
+          online: Object.freeze({ ...online }),
+          cardMachine: Object.freeze({ ...onMachine }),
+          cash: Object.freeze({ ...inCash }),
         }),
         snapshotDigest: "sha256:" + digest,
       });

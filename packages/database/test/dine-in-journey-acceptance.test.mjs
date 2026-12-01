@@ -2779,11 +2779,22 @@ it("runs a multi-round dine-in table through unpaid-round cancellation, cart tim
         amountMinor: String(2n * roundTotal),
         currencyCode: "CAD",
       });
+      // Batch 74: each tender apart — here only the guests' phones paid, and one round went back.
+      const onlineOnly = {
+        online: {
+          takenMinor: String(2n * roundTotal),
+          refundedMinor: String(roundTotal),
+          refundPendingMinor: "0",
+        },
+        cardMachine: { takenMinor: "0", refundedMinor: "0", refundPendingMinor: "0" },
+        cash: { takenMinor: "0", refundedMinor: "0", refundPendingMinor: "0" },
+      };
       assert.deepEqual(refundedDetail.paymentPosition, {
         refundedMinor: String(roundTotal),
         refundPendingMinor: "0",
         refundNotSentMinor: "0",
         refundOnMachineMinor: "0",
+        tenders: onlineOnly,
       });
       // DEC-TAX-WHOLE-RECEIPT: a table paying each round first has a receipt per round; its
       // detail has no bill tax rounding and its total is its lines' as each round charged them.
@@ -2812,6 +2823,7 @@ it("runs a multi-round dine-in table through unpaid-round cancellation, cart tim
           refundPendingMinor: "0",
           refundNotSentMinor: "0",
           refundOnMachineMinor: "0",
+          tenders: onlineOnly,
         },
       );
       // A guest who has left the table no longer reads it; the Host still does.

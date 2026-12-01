@@ -178,6 +178,11 @@ it("serializes separate financial facts without rewriting immutable receipts", a
     unresolvedAttemptCount: 1,
     paidOnlineMinor: 100n,
     paidOnCardMachineMinor: 14n,
+    tenders: {
+      online: { takenMinor: 100n, refundedMinor: 10n, refundPendingMinor: 20n },
+      cardMachine: { takenMinor: 14n, refundedMinor: 0n, refundPendingMinor: 0n },
+      cash: { takenMinor: 0n, refundedMinor: 0n, refundPendingMinor: 0n },
+    },
   });
   const response = await test.send();
   expect(response.status).toBe(200);

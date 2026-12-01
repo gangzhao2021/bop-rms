@@ -294,6 +294,12 @@ const dineIn = {
     refundPendingMinor: "0",
     refundNotSentMinor: "0",
     refundOnMachineMinor: "0",
+    // Batch 74: each tender apart (the order's figures are their sums).
+    tenders: {
+      online: { takenMinor: "8000", refundedMinor: "500", refundPendingMinor: "0" },
+      cardMachine: { takenMinor: "0", refundedMinor: "0", refundPendingMinor: "0" },
+      cash: { takenMinor: "0", refundedMinor: "0", refundPendingMinor: "0" },
+    },
   },
   heldStock: null,
   summary: {
@@ -745,6 +751,12 @@ const detailView = {
     refundPendingMinor: "0",
     refundNotSentMinor: "0",
     refundOnMachineMinor: "0",
+    // Batch 74: each tender apart (the order's figures are their sums).
+    tenders: {
+      online: { takenMinor: "8000", refundedMinor: "500", refundPendingMinor: "0" },
+      cardMachine: { takenMinor: "0", refundedMinor: "0", refundPendingMinor: "0" },
+      cash: { takenMinor: "0", refundedMinor: "0", refundPendingMinor: "0" },
+    },
   },
   record: null,
   // WP-2423 M163: $2.00 given back in cash after a refund made by mistake.

@@ -367,6 +367,12 @@ it("DEC-DINE-IN-PAY-LATER: cash given back counts as refunded, the Order's share
     tipMinor: 110n,
     unallocatedMinor: 0n,
   });
+  // Batch 74: the table's cash as the drawer moved it — $39.00 taken (rounding included).
+  expect(result.tenders.cash).toEqual({
+    takenMinor: 3900n,
+    refundedMinor: 3500n,
+    refundPendingMinor: 0n,
+  });
 });
 it("B759: a cancelled card-machine round refunded in full is reversed in full, tip included", async () => {
   onlineOnlyRefunds();
@@ -535,4 +541,62 @@ it("M52: a cash payment with refunds still in the drawer counts what each refund
   ]);
   const result = await setup().read();
   expect(result.settlement.confirmedRefundMinor).toBe(438n);
+});
+// Batch 74 (v15 b73 live, DEMO Store 2 order 10): a table paid round 1 on the phone ($5.37), round
+// 2 on the card machine ($8.90) and round 3 in cash ($7.77 taken as $7.75). Every tender is said
+// apart as the money moved, so no reader sets the drawer's or the machine's refunds against the
+// online payment, and the cash given back is the $7.75 the drawer gave, not the Order's $7.77.
+it("batch 74: a table paid on the phone, the card machine and in cash says each tender apart", async () => {
+  mock.load.mockResolvedValue({
+    ...position(),
+    attempts: [{ ...attempts[0], totalMinor: "537", orderAllocationMinor: "537", tipMinor: "0" }],
+    capturedMinor: 537n,
+  });
+  const onlineRefunded = { ...noRefund, confirmedMinor: 537n, unallocatedConfirmedMinor: 537n };
+  const machine = (cardRefunded: boolean) => [
+    {
+      payment: machinePayment(60, 735n, 155n),
+      refunds: cardRefunded ? [machineRefund(70, 60, "StaffCancellation", 890n)] : [],
+    },
+    {
+      payment: cashPayment(80, 735n, 42n, -2n),
+      refunds: [machineRefund(71, 80, "StaffCancellation", 775n)],
+    },
+  ];
+  // The phone round refunded online; then the cash given back; the card refund still to make.
+  mock.refund.mockImplementation(
+    async (_tx: unknown, input: { paymentTransactionReference: string }) =>
+      input.paymentTransactionReference === id(13) ? onlineRefunded : noRefund,
+  );
+  mock.machine.mockResolvedValue(machine(false));
+  const afterCash = await setup().read();
+  // The Order's settlement figures are unchanged (the Order's amounts, cash rounding left out).
+  expect(afterCash.settlement.confirmedRefundMinor).toBe(537n + 777n);
+  expect(afterCash.tenders).toEqual({
+    online: { takenMinor: 537n, refundedMinor: 537n, refundPendingMinor: 0n },
+    cardMachine: { takenMinor: 890n, refundedMinor: 0n, refundPendingMinor: 0n },
+    cash: { takenMinor: 775n, refundedMinor: 775n, refundPendingMinor: 0n },
+  });
+  mock.machine.mockResolvedValue(machine(true));
+  const afterCard = await setup().read();
+  expect(afterCard.tenders.cardMachine).toEqual({
+    takenMinor: 890n,
+    refundedMinor: 890n,
+    refundPendingMinor: 0n,
+  });
+  // What all three tenders took and gave back: $22.02 each way.
+  const ways = Object.values(afterCard.tenders);
+  expect(ways.reduce((sum, way) => sum + way.takenMinor, 0n)).toBe(2202n);
+  expect(ways.reduce((sum, way) => sum + way.refundedMinor, 0n)).toBe(2202n);
+});
+it("batch 74: a cash refund still to give back is what the drawer will hand over for it", async () => {
+  onlineOnlyRefunds();
+  // $4.38 asked back from a cash payment the drawer took as $22.45: it goes back as $4.40.
+  mock.refund.mockResolvedValue({ ...noRefund, pendingMinor: 438n });
+  mock.machine.mockResolvedValue([{ payment: cashPayment(60, 2047n, 200n, -2n), refunds: [] }]);
+  expect((await setup().read()).tenders.cash).toEqual({
+    takenMinor: 2245n,
+    refundedMinor: 0n,
+    refundPendingMinor: 440n,
+  });
 });
