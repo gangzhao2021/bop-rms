@@ -580,6 +580,25 @@ it("a table paid-at well before its last round was ordered is a 409 the page rea
   expect(refused.reported).toEqual([]);
 });
 
+// WP-2423 batch 72 (DEC-PAPER-SLIP-AMOUNT for table bills): a table's paper slip refusal names what
+// the bill takes, so the page shows it beside the slip's amount; never a fault in the operator's log.
+it.each([
+  ["TABLE_CHECKOUT_SLIP_AMOUNT_DIFFERS", 409, "slip_amount_differs"],
+  ["TABLE_CHECKOUT_SLIP_DIFFERENCE_NEEDS_MANAGER", 409, "slip_difference_needs_manager"],
+  ["TABLE_CHECKOUT_SLIP_AMOUNT_INVALID", 422, "slip_amount_invalid"],
+] as const)(
+  "a table's paper slip refusal %s is a %i with the bill's amount",
+  async (code, status, body) => {
+    const refused = await serve({
+      diningTableSettle: rejecting(new DiningTableCheckoutError(code, "2190")),
+    } as never);
+    const response = await refused.post("/dining/table-settle");
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ error: body, totalMinor: "2190" });
+    expect(refused.reported).toEqual([]);
+  },
+);
+
 describe("M147: a stale serve answers 409, never a refusal", () => {
   it("DINING_SERVE_COMMAND_CHANGED", async () => {
     const app = await serve(

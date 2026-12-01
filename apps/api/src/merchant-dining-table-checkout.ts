@@ -48,6 +48,12 @@ import {
   type DiningTableSplitDish,
   type DiningTableSettlementRecord,
   type DiningTableSplitPlanRecord,
+  CardMachinePaymentError,
+  paperSlipDifferenceReasons,
+  planDiningTableSettlement,
+  planPaperSlipDifference,
+  type PaperSlipDifference,
+  type PaperSlipDifferenceReason,
 } from "@rms/payment";
 import { readStoreFirstConfigurationGoverningFrom } from "@rms/store";
 import { createMerchantStoreScope } from "./merchant-store-scope.js";
@@ -64,6 +70,7 @@ import {
 } from "./merchant-store-features.js";
 import { keepingCause, onlyRefusal } from "./merchant-failure.js";
 import { fenceTableBill, listRoundsWaitingForStaff } from "./dining-waiting-rounds.js";
+import { paperSlipDifferenceManagerPermission } from "./merchant-card-machine-payment.js";
 
 /**
  * WP-2423 DEC-DINE-IN-PAY-LATER: a pay-later table's checkout. Staff read the table's bill (each
@@ -109,17 +116,37 @@ export const diningTableCheckoutErrorCodes = [
    * kitchen or cancel it first (a served round is sent, never cancelled); nothing was recorded.
    */
   "TABLE_CHECKOUT_ROUNDS_WAITING",
+  /**
+   * WP-2423 batch 72 (DEC-PAPER-SLIP-AMOUNT for table bills): the paper slip took another amount
+   * than the bill and staff did not say why. Nothing was recorded; the answer names the bill's
+   * amount (the card charge, or the cash total).
+   */
+  "TABLE_CHECKOUT_SLIP_AMOUNT_DIFFERS",
+  /**
+   * WP-2423 batch 72: the slip differs from the bill by more than $5.00; a manager
+   * (`payment.refund.approve`) records it. Nothing was recorded; the answer names the bill's amount.
+   */
+  "TABLE_CHECKOUT_SLIP_DIFFERENCE_NEEDS_MANAGER",
+  /**
+   * WP-2423 batch 72: the slip amount itself can't be right — more than twice the bill, or cash
+   * that is not whole 5 cents. Nothing was recorded; staff check the slip amount (not the time).
+   */
+  "TABLE_CHECKOUT_SLIP_AMOUNT_INVALID",
   "TABLE_CHECKOUT_UNAVAILABLE",
 ] as const;
 export type DiningTableCheckoutErrorCode = (typeof diningTableCheckoutErrorCodes)[number];
 export class DiningTableCheckoutError extends Error {
-  constructor(readonly code: DiningTableCheckoutErrorCode) {
+  constructor(
+    readonly code: DiningTableCheckoutErrorCode,
+    /** Batch 72: for a paper slip refusal, what the bill takes (the card charge, or the cash total). */
+    readonly totalMinor: string | null = null,
+  ) {
     super("table checkout is unavailable");
     this.name = "DiningTableCheckoutError";
   }
 }
-const fail = (code: DiningTableCheckoutErrorCode): never => {
-  throw new DiningTableCheckoutError(code);
+const fail = (code: DiningTableCheckoutErrorCode, totalMinor: string | null = null): never => {
+  throw new DiningTableCheckoutError(code, totalMinor);
 };
 const sha256 = (value: string) => "sha256:" + createHash("sha256").update(value).digest("hex");
 
@@ -1863,6 +1890,10 @@ export function parseDiningTableSettleCommand(value: unknown) {
       ...(value !== null && typeof value === "object" && Object.hasOwn(value, "owedMinor")
         ? ["owedMinor"]
         : []),
+      // WP-2423 batch 72 (DEC-PAPER-SLIP-AMOUNT): what a paper slip took, and why it differs.
+      ...(value !== null && typeof value === "object" && Object.hasOwn(value, "slipAmountMinor")
+        ? ["slipAmountMinor", "slipDifferenceReason"]
+        : []),
     ]);
     // WP-2423 item 8 ⑤: what the bill (or the part) came to when staff took the payment
     // (absent from an older page: not checked).
@@ -1924,6 +1955,20 @@ export function parseDiningTableSettleCommand(value: unknown) {
           ? new Date(Date.parse(raw.takenAt)).toISOString()
           : fail("TABLE_CHECKOUT_INPUT_INVALID");
     if (raw.recordedAfterOutage !== (takenAt !== null)) return fail("TABLE_CHECKOUT_INPUT_INVALID");
+    // Batch 72: only a payment entered from paper after an outage says what its slip took.
+    const paperSlip =
+      raw.slipAmountMinor === undefined
+        ? null
+        : raw.recordedAfterOutage === true &&
+            typeof raw.slipAmountMinor === "string" &&
+            /^[1-9][0-9]{0,8}$/u.test(raw.slipAmountMinor) &&
+            (raw.slipDifferenceReason === null ||
+              (paperSlipDifferenceReasons as readonly unknown[]).includes(raw.slipDifferenceReason))
+          ? Object.freeze({
+              takenMinor: raw.slipAmountMinor,
+              reason: raw.slipDifferenceReason as PaperSlipDifferenceReason | null,
+            })
+          : fail("TABLE_CHECKOUT_INPUT_INVALID");
     return Object.freeze({
       operationReference: String(parseDiningReference(raw.operationReference)),
       diningSessionReference: String(parseDiningReference(raw.diningSessionReference)),
@@ -1935,6 +1980,7 @@ export function parseDiningTableSettleCommand(value: unknown) {
       takenAt,
       partNumber,
       owedMinor,
+      paperSlip,
     });
   } catch (error) {
     if (error instanceof DiningTableCheckoutError) throw error;
@@ -1965,8 +2011,12 @@ export function createMerchantDiningTableSettle(options: {
         takenAt: command.takenAt,
         ...(command.partNumber === null ? {} : { partNumber: command.partNumber }),
         ...(command.owedMinor === null ? {} : { owedMinor: command.owedMinor }),
+        // Batch 72: another slip amount or reason is another payment.
+        ...(command.paperSlip === null ? {} : { paperSlip: command.paperSlip }),
       }),
     );
+    // Batch 72: whether this staff member may record a paper slip difference above the staff limit.
+    let manager = false;
     try {
       return await options.persistence.transactions.run((transaction) =>
         withMerchantTransactionAuthorization(
@@ -1988,9 +2038,20 @@ export function createMerchantDiningTableSettle(options: {
                 decisions.get(staffDiningRoundPermission)?.effect !== "Allow"
               )
                 return fail("TABLE_CHECKOUT_PERMISSION_DENIED");
+              // Batch 72: a paper slip's difference above the staff limit is a manager's to record;
+              // asked only when the payment says what its slip took.
+              manager =
+                command.paperSlip !== null &&
+                (await current.authorizeAction(paperSlipDifferenceManagerPermission))?.effect ===
+                  "Allow";
               return current;
             },
-            recheck: async (current) => (await current.allowed()) === true,
+            // The manager's right is asked again before the commit, as the checkout permission is.
+            recheck: async (current) =>
+              (await current.allowed()) === true &&
+              (!manager ||
+                (await current.authorizeAction(paperSlipDifferenceManagerPermission))?.effect ===
+                  "Allow"),
             denied: () => fail("TABLE_CHECKOUT_PERMISSION_DENIED"),
           },
           async (authority) => {
@@ -2130,6 +2191,56 @@ export function createMerchantDiningTableSettle(options: {
               command.tip,
               planPart === null ? BigInt(bill.owed.subtotalMinor) : planPart.subtotalMinor,
             );
+            const settledRounds =
+              planPart === null
+                ? owed.map((round) => ({
+                    orderBatchReference: round.orderBatchReference,
+                    submissionReference: round.submissionReference,
+                    sequence: round.roundNumber,
+                    roundMinor: BigInt(round.totalMinor),
+                  }))
+                : planPart.slices.map((slice) => {
+                    const round =
+                      sequenceOf.get(slice.orderBatchReference) ??
+                      fail("TABLE_CHECKOUT_BILL_CHANGED");
+                    return {
+                      orderBatchReference: slice.orderBatchReference,
+                      submissionReference: round.submissionReference,
+                      sequence: round.roundNumber,
+                      roundMinor: slice.roundMinor,
+                    };
+                  });
+            // WP-2423 batch 72 (DEC-PAPER-SLIP-AMOUNT for table bills): what the paper slip took
+            // against what this payment takes (the card charge, or the cash total with its
+            // rounding); the payment stays the bill's, and the difference is recorded beside it.
+            let slipDifference: PaperSlipDifference | null = null;
+            if (command.paperSlip !== null) {
+              const systemTakenMinor = planDiningTableSettlement({
+                method: command.method,
+                rounds: settledRounds,
+                tipMinor,
+                tenderedMinor: command.tenderedMinor,
+              }).totalMinor;
+              try {
+                slipDifference = planPaperSlipDifference({
+                  slipTakenMinor: BigInt(command.paperSlip.takenMinor),
+                  systemTakenMinor,
+                  reason: command.paperSlip.reason,
+                  tender: command.method,
+                  manager,
+                });
+              } catch (error) {
+                if (!(error instanceof CardMachinePaymentError)) throw error;
+                return fail(
+                  error.code === "CARD_MACHINE_SLIP_AMOUNT_DIFFERS"
+                    ? "TABLE_CHECKOUT_SLIP_AMOUNT_DIFFERS"
+                    : error.code === "CARD_MACHINE_SLIP_DIFFERENCE_NEEDS_MANAGER"
+                      ? "TABLE_CHECKOUT_SLIP_DIFFERENCE_NEEDS_MANAGER"
+                      : "TABLE_CHECKOUT_SLIP_AMOUNT_INVALID",
+                  systemTakenMinor.toString(),
+                );
+              }
+            }
             if (rest !== null && bill.splitPlanRecord !== null)
               await store.appendGuestSplitPart(tx, {
                 createPlan: null,
@@ -2165,25 +2276,7 @@ export function createMerchantDiningTableSettle(options: {
               diningSessionReference: command.diningSessionReference,
               orderReference: bill.orderReference,
               method: command.method,
-              rounds:
-                planPart === null
-                  ? owed.map((round) => ({
-                      orderBatchReference: round.orderBatchReference,
-                      submissionReference: round.submissionReference,
-                      sequence: round.roundNumber,
-                      roundMinor: BigInt(round.totalMinor),
-                    }))
-                  : planPart.slices.map((slice) => {
-                      const round =
-                        sequenceOf.get(slice.orderBatchReference) ??
-                        fail("TABLE_CHECKOUT_BILL_CHANGED");
-                      return {
-                        orderBatchReference: slice.orderBatchReference,
-                        submissionReference: round.submissionReference,
-                        sequence: round.roundNumber,
-                        roundMinor: slice.roundMinor,
-                      };
-                    }),
+              rounds: settledRounds,
               tipMinor,
               tenderedMinor: command.tenderedMinor,
               environment: options.environment,
@@ -2194,6 +2287,14 @@ export function createMerchantDiningTableSettle(options: {
               actorReference: String(authority.scope.actorReference),
               auditReference: options.nextReference(),
               correlationReference: command.operationReference,
+              ...(slipDifference === null
+                ? {}
+                : {
+                    slipDifference: {
+                      difference: slipDifference,
+                      auditReference: options.nextReference(),
+                    },
+                  }),
             });
             const after = await readDiningTableBill(tx, scope, {
               diningSessionReference: command.diningSessionReference,

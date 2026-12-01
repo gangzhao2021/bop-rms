@@ -925,15 +925,20 @@ export function installMerchantDiningRoutes(
     const status =
       code === "TABLE_CHECKOUT_INPUT_INVALID"
         ? 400
-        : code === "TABLE_CHECKOUT_TENDER_SHORT"
+        : code === "TABLE_CHECKOUT_TENDER_SHORT" || code === "TABLE_CHECKOUT_SLIP_AMOUNT_INVALID"
           ? 422
           : code === "TABLE_CHECKOUT_UNAVAILABLE"
             ? 503
             : 409;
+    const totalMinor = error instanceof DiningTableCheckoutError ? error.totalMinor : null;
     response
       .status(status)
       .set("Cache-Control", NO_STORE)
-      .json({ error: code.replace(/^TABLE_CHECKOUT_/u, "").toLowerCase() });
+      .json({
+        error: code.replace(/^TABLE_CHECKOUT_/u, "").toLowerCase(),
+        // Batch 72: a paper slip refusal names what the bill takes, to show beside the slip's.
+        ...(totalMinor === null ? {} : { totalMinor }),
+      });
   };
   router.post("/dining/table-bill", sameOriginMutation(options), (request, response) => {
     const sessionCookie = cookie(request, "__Host-bop-merchant"),
