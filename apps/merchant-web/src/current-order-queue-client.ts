@@ -465,10 +465,26 @@ function parseStaffRound(value: unknown, orderType: unknown) {
  */
 function parsePaidWithStaff(value: unknown, orderType: unknown) {
   if (value === null) return null;
-  const raw = exact(value, ["method", "amountMinor", "takenAt", "refundedMinor"]);
+  // Batch 73: the cash rounding of the round (absent from an older server: then "0").
+  const withRounding =
+    typeof value === "object" && value !== null && Object.hasOwn(value, "roundingMinor");
+  const raw = exact(value, [
+    "method",
+    "amountMinor",
+    "takenAt",
+    "refundedMinor",
+    ...(withRounding ? ["roundingMinor"] : []),
+  ]);
+  const roundingMinor = withRounding ? raw.roundingMinor : "0";
   if (
     orderType !== "DineIn" ||
     (raw.method !== "CardMachine" && raw.method !== "Cash") ||
+    typeof roundingMinor !== "string" ||
+    !signedMinorAmount.test(roundingMinor) ||
+    // Only cash is rounded to the nickel, by at most 2 cents.
+    (raw.method !== "Cash" && roundingMinor !== "0") ||
+    BigInt(roundingMinor) > 2n ||
+    BigInt(roundingMinor) < -2n ||
     typeof raw.amountMinor !== "string" ||
     !minorPattern.test(raw.amountMinor) ||
     typeof raw.refundedMinor !== "string" ||
@@ -479,6 +495,8 @@ function parsePaidWithStaff(value: unknown, orderType: unknown) {
   return Object.freeze({
     method: raw.method as "CardMachine" | "Cash",
     amountMinor: raw.amountMinor,
+    /** What rounding the cash to the nickel moved the round by ("0" on the card machine). */
+    roundingMinor,
     takenAt: instant(raw.takenAt),
     refundedMinor: raw.refundedMinor,
   });

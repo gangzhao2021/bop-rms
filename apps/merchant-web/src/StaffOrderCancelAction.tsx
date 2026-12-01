@@ -145,8 +145,11 @@ export function staffCancellationSummary(
 ) {
   if (batch.staffCancellation === null) return null;
   const machine = batch.staffCancellation.refundMethod === "CardMachine";
-  // WP-2423 M52: a counter order paid in cash is given back in cash.
-  const cash = machine && order.counter?.paidOnCardMachine?.cash != null;
+  // WP-2423 M52: a counter order paid in cash is given back in cash; batch 73 (b72 review): so is
+  // a guest's round staff took in cash at the table.
+  const cash =
+    machine &&
+    (order.counter?.paidOnCardMachine?.cash != null || batch.paidWithStaff?.method === "Cash");
   // WP-2423 M16: cancelled after earlier refunds covered the payment: refunded only once those
   // earlier refunds are confirmed too.
   const coveredInFlight =

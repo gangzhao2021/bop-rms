@@ -31,8 +31,12 @@ export const tableCloseRoundStates = [
   "OnTableBill",
   "PaidWithTable",
   "RefundOnCardMachine",
+  // Batch 73: a cancelled round paid in cash at the table: give it back from the drawer.
+  "GiveBackCash",
   "Refunding",
 ] as const;
+/** Batch 73: how a round's money goes back — online, on the card machine, or cash from the drawer. */
+export type TableCloseRefundMethod = "Online" | "CardMachine" | "Cash";
 export type TableCloseRoundState = (typeof tableCloseRoundStates)[number];
 
 function exact(value: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -83,6 +87,9 @@ export function parseTableClosePlan(value: unknown, expected: { order: string; s
     // DEC-KITCHEN-ONE-TAP: absent from an older server (no "may have started" note then).
     const withKitchenReceived =
       value !== null && typeof value === "object" && Object.hasOwn(value, "kitchenReceivedAt");
+    // Batch 73: absent from an older server (a round paid at the table then reads as card machine).
+    const withPaidAtTable =
+      value !== null && typeof value === "object" && Object.hasOwn(value, "paidAtTable");
     const round = exact(value, [
       "orderBatchReference",
       "sequence",
@@ -94,6 +101,7 @@ export function parseTableClosePlan(value: unknown, expected: { order: string; s
       "refund",
       "cancelsAt",
       ...(withKitchenReceived ? ["kitchenReceivedAt"] : []),
+      ...(withPaidAtTable ? ["paidAtTable"] : []),
     ]);
     const batch = reference(round.orderBatchReference);
     if (seen.has(batch)) return fail();
@@ -101,15 +109,40 @@ export function parseTableClosePlan(value: unknown, expected: { order: string; s
     const state = tableCloseRoundStates.includes(round.state as TableCloseRoundState)
       ? (round.state as TableCloseRoundState)
       : fail();
-    let refund: null | { method: "Online" | "CardMachine"; amountMinor: string } = null;
+    let refund: null | { method: TableCloseRefundMethod; amountMinor: string } = null;
     if (round.refund !== null) {
       const r = exact(round.refund, ["method", "amountMinor"]);
-      if (r.method !== "Online" && r.method !== "CardMachine") return fail();
+      if (r.method !== "Online" && r.method !== "CardMachine" && r.method !== "Cash") return fail();
       refund = Object.freeze({ method: r.method, amountMinor: amount(r.amountMinor) });
     }
+    const paidAtTable = !withPaidAtTable
+      ? refund?.method === "CardMachine" || refund?.method === "Cash"
+        ? refund.method
+        : null
+      : round.paidAtTable === null ||
+          round.paidAtTable === "CardMachine" ||
+          round.paidAtTable === "Cash"
+        ? round.paidAtTable
+        : fail();
+    // Money paid at the table goes back the way it came: the card machine's on the machine, the
+    // drawer's in cash (never one for the other).
+    if (
+      (refund?.method === "CardMachine" || refund?.method === "Cash"
+        ? paidAtTable !== refund.method
+        : refund?.method === "Online" && paidAtTable !== null) ||
+      (state === "GiveBackCash" && refund?.method !== "Cash") ||
+      (state === "RefundOnCardMachine" && refund?.method !== "CardMachine")
+    )
+      return fail();
     if (!Array.isArray(round.cancellableItemReferences)) return fail();
     const cancellable = round.cancellableItemReferences.map(reference);
-    const needsRefund = ["PaidNotSent", "AlreadyRefunded", "NotStarted", "RefundOnCardMachine"];
+    const needsRefund = [
+      "PaidNotSent",
+      "AlreadyRefunded",
+      "NotStarted",
+      "RefundOnCardMachine",
+      "GiveBackCash",
+    ];
     if (
       needsRefund.includes(state) !== (refund !== null) ||
       (state === "PartlyStarted") !== cancellable.length > 0
@@ -128,6 +161,7 @@ export function parseTableClosePlan(value: unknown, expected: { order: string; s
       readyItemCount,
       cancellableItemReferences: Object.freeze(cancellable),
       refund,
+      paidAtTable,
       cancelsAt: round.cancelsAt === null ? null : instant(round.cancelsAt),
       kitchenReceivedAt:
         !withKitchenReceived || round.kitchenReceivedAt === null
@@ -135,7 +169,14 @@ export function parseTableClosePlan(value: unknown, expected: { order: string; s
           : instant(round.kitchenReceivedAt),
     });
   });
-  const totals = exact(raw.totals, ["onlineMinor", "cardMachineMinor"]);
+  // Batch 73: absent from an older server (it had no cash to give back apart from the machine's).
+  const withCash =
+    raw.totals !== null && typeof raw.totals === "object" && Object.hasOwn(raw.totals, "cashMinor");
+  const totals = exact(raw.totals, [
+    "onlineMinor",
+    "cardMachineMinor",
+    ...(withCash ? ["cashMinor"] : []),
+  ]);
   if (!Array.isArray(raw.closeBlockers) || raw.closeBlockers.length > 32) return fail();
   const closeBlockers = raw.closeBlockers.map((code: unknown) =>
     typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : fail(),
@@ -149,6 +190,7 @@ export function parseTableClosePlan(value: unknown, expected: { order: string; s
     totals: Object.freeze({
       onlineMinor: amount(totals.onlineMinor),
       cardMachineMinor: amount(totals.cardMachineMinor),
+      cashMinor: withCash ? amount(totals.cashMinor) : "0",
     }),
     /** WP-2423 (B759): what still stops the Order closing (server codes; empty: it can close). */
     closeBlockers: Object.freeze(closeBlockers),

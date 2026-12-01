@@ -332,7 +332,13 @@ const dineIn = {
       staffCancellation: null,
       staffRound: null,
       // Batch 72 (DEC-UNPAID-ROUND-STAFF-PAYMENT): the guest's round staff took at the table.
-      paidWithStaff: { method: "Cash", amountMinor: "775", takenAt: at(12), refundedMinor: "0" },
+      paidWithStaff: {
+        method: "Cash",
+        amountMinor: "775",
+        roundingMinor: "-2",
+        takenAt: at(12),
+        refundedMinor: "0",
+      },
       // DEC-DINE-IN-PAY-LATER (rule 19): dishes that can come off / came off the unpaid bill.
       unpaidRemovableItems: [id(0x9037)],
       unpaidRemovedItems: [id(0x9038)],

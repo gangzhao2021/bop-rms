@@ -1556,8 +1556,20 @@ export function orderTableTaken(order: {
  */
 export function orderCounterCashRoundingMinor(order: {
   readonly counter: CurrentOrderQueue["items"][number]["counter"];
+  readonly batches?: readonly Pick<
+    CurrentOrderQueue["items"][number]["batches"][number],
+    "paidWithStaff"
+  >[];
 }): string {
-  return order.counter?.paidOnCardMachine?.cash?.roundingMinor ?? "0";
+  // Batch 73 (v15 b72 live, order 5: Total $22.04 while $22.02 was taken): the rounds of a
+  // pay-first table staff took in cash are rounded the same way, so their rounding is said too.
+  const tableRounds = (order.batches ?? []).reduce(
+    (sum, batch) => sum + BigInt(batch.paidWithStaff?.roundingMinor ?? "0"),
+    0n,
+  );
+  return (
+    BigInt(order.counter?.paidOnCardMachine?.cash?.roundingMinor ?? "0") + tableRounds
+  ).toString();
 }
 /** orderTableTaken: what the table's payment took, and on a merged table its whole bill. */
 export type OrderTableTaken = TableBillTaken & {

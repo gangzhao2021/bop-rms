@@ -127,13 +127,15 @@ const planRound = (
     readyItemCount: 0,
     cancellableItemReferences: [],
     refund,
+    paidAtTable:
+      refund?.method === "CardMachine" || refund?.method === "Cash" ? refund.method : null,
     cancelsAt: null,
     kitchenReceivedAt,
   });
 const planReply = (
   rounds: readonly TableCloseRound[],
   orderVersion = 19,
-  totals: TableClosePlan["totals"] = { onlineMinor: "0", cardMachineMinor: "0" },
+  totals: TableClosePlan["totals"] = { onlineMinor: "0", cardMachineMinor: "0", cashMinor: "0" },
   closeBlockers: readonly string[] = [],
 ) =>
   tableClosePlanResponse({
@@ -200,6 +202,7 @@ test("@production a manager closes out a table whose guests left: rounds cancell
       json: planReply(left, orderVersion, {
         onlineMinor: left.some((round) => round.state === "PaidNotSent") ? "1130" : "0",
         cardMachineMinor: left.some((round) => round.orderBatchReference === id(29)) ? "593" : "0",
+        cashMinor: "0",
       }),
     });
   });
@@ -487,7 +490,7 @@ test("@production v15 2026-11-06: the kitchen note names the round the kitchen h
         ),
       ],
       19,
-      { onlineMinor: "1200", cardMachineMinor: "0" },
+      { onlineMinor: "1200", cardMachineMinor: "0", cashMinor: "0" },
     ),
     [progressItem(1, 21, 1, "Accepted"), progressItem(2, 22, 2, "Accepted")],
   );
@@ -507,7 +510,7 @@ test("@production v15 2026-11-06: a reply from an older server without the kitch
   const reply = planReply(
     [planRound(21, 1, "NotStarted", { method: "Online", amountMinor: "500" })],
     19,
-    { onlineMinor: "500", cardMachineMinor: "0" },
+    { onlineMinor: "500", cardMachineMinor: "0", cashMinor: "0" },
   );
   const older = {
     ...reply,

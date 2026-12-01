@@ -4,6 +4,7 @@ import {
   CurrentOrderLines,
   failedPaymentBatches,
   orderBill,
+  orderCounterCashRoundingMinor,
   orderRefundRows,
   orderTableTaken,
   removedUnpaidItems,
@@ -217,6 +218,8 @@ export function TableOrderRounds({
           failedPaymentBatches={failedPaymentBatches(detail.view)}
           refundRows={orderRefundRows(detail.order, detail.lines, detail.paymentPosition)}
           tableTaken={orderTableTaken(detail.order)}
+          // Batch 73: rounds taken in cash at the table say their rounding in the Total.
+          counterCashRoundingMinor={orderCounterCashRoundingMinor(detail.order)}
           compRecords={billHasRounds ? compRecords : undefined}
           billRounding={orderBill(
             detail.order,

@@ -65,8 +65,11 @@ export function closeOutSummaryText(
     readonly online: string | null;
     readonly unknownPartly: boolean;
     readonly machine: string | null;
+    /** Batch 73: the cash to give back from the drawer (rounds paid in cash at the table). */
+    readonly cash?: string | null;
   },
 ): string {
+  const cash = amounts.cash ?? null;
   const rounds =
     actionable.length === 1
       ? t("this round")
@@ -78,19 +81,36 @@ export function closeOutSummaryText(
           online: amounts.online,
           value: amounts.unknownPartly ? t(" plus the items not marked started") : "",
           value2:
-            amounts.machine !== null
-              ? t(" and {machine} to refund on the card machine", { machine: amounts.machine })
-              : "",
+            amounts.machine !== null && cash !== null
+              ? t(
+                  ", {machine} to refund on the card machine and {cash} to give back in cash from the drawer",
+                  { machine: amounts.machine, cash },
+                )
+              : amounts.machine !== null
+                ? t(" and {machine} to refund on the card machine", { machine: amounts.machine })
+                : cash !== null
+                  ? t(" and {cash} to give back in cash from the drawer", { cash })
+                  : "",
         })
-      : amounts.machine !== null
-        ? t("Closing out {rounds} leaves {machine} to refund on the card machine.", {
-            rounds,
-            machine: amounts.machine,
-          })
-        : t("Closing out {rounds} {refunds}.", {
-            rounds,
-            refunds: nothingRefundedText(actionable),
-          });
+      : amounts.machine !== null && cash !== null
+        ? t(
+            "Closing out {rounds} leaves {machine} to refund on the card machine and {cash} to give back in cash from the drawer.",
+            { rounds, machine: amounts.machine, cash },
+          )
+        : amounts.machine !== null
+          ? t("Closing out {rounds} leaves {machine} to refund on the card machine.", {
+              rounds,
+              machine: amounts.machine,
+            })
+          : cash !== null
+            ? t("Closing out {rounds} leaves {cash} to give back in cash from the drawer.", {
+                rounds,
+                cash,
+              })
+            : t("Closing out {rounds} {refunds}.", {
+                rounds,
+                refunds: nothingRefundedText(actionable),
+              });
   return t("{what} The reason recorded is “Guests left”.", { what });
 }
 
@@ -128,6 +148,10 @@ export function guestsLeftRoundText(
 ): string {
   const name = t("Round {sequence}", { sequence: String(roundNumber) });
   const machine = round.refund?.method === "CardMachine";
+  // Batch 73 (v15 b72 live): a round paid in cash at the table goes back from the drawer, for what
+  // the drawer took ($7.75 for a $7.77 round), never "on the card machine".
+  const cash = round.refund?.method === "Cash";
+  const value = cad(round.refund?.amountMinor ?? "0");
   switch (round.state) {
     case "NotPaid":
       return round.cancelsAt !== null && Date.parse(round.cancelsAt) <= now
@@ -158,6 +182,11 @@ export function guestsLeftRoundText(
         { name: name },
       );
     case "PaidNotSent":
+      if (cash)
+        return t(
+          "{name}: paid {value} in cash but never sent to the kitchen. It will be cancelled; then give {value} back in cash from the drawer and record that on the Orders page.",
+          { name, value },
+        );
       return machine
         ? t(
             "{name}: paid {value} on the card machine but never sent to the kitchen. It will be cancelled; then refund it on the card machine and record that on the Orders page.",
@@ -178,6 +207,11 @@ export function guestsLeftRoundText(
         return t(
           "{name}: {openItemCount} not marked started in the kitchen, already refunded in full. It will be cancelled; nothing is left to refund.",
           { name: name, openItemCount: items(round.openItemCount) },
+        );
+      if (cash)
+        return t(
+          "{name}: {openItemCount} not marked started in the kitchen. It will be cancelled; then give back {value} in cash from the drawer and record that on the Orders page.",
+          { name, openItemCount: items(round.openItemCount), value },
         );
       return machine
         ? t(
@@ -209,6 +243,21 @@ export function guestsLeftRoundText(
       );
     case "BeingMade":
       // Paid on the card machine, items not started yet cannot be cancelled one by one.
+      // Batch 73: nor in cash at the table, said as such.
+      if (round.paidAtTable === "Cash" && round.startedItemCount !== round.openItemCount)
+        return round.readyItemCount === 0
+          ? t(
+              "{name}: {openItemCount} already being made or paid in cash at the table. Serve them, or mark them served on the Orders page.",
+              { name, openItemCount: items(round.openItemCount) },
+            )
+          : t(
+              "{name}: {value} being made or paid in cash at the table and {readyItemCount} ready to serve. Serve them, or mark them served on the Orders page.",
+              {
+                name,
+                value: items(round.openItemCount - round.readyItemCount),
+                readyItemCount: String(round.readyItemCount),
+              },
+            );
       return round.startedItemCount === round.openItemCount
         ? t("{name}: {openItemCount}. Serve them, or mark them served on the Orders page.", {
             name: name,
@@ -238,6 +287,11 @@ export function guestsLeftRoundText(
       return t(
         "{name}: paid with the table, {openItemCount} not served yet. Serve them when they're ready, then close the table. If the guests left without them, a manager gives the money back from the table's payment.",
         { name: name, openItemCount: items(round.openItemCount) },
+      );
+    case "GiveBackCash":
+      return t(
+        "{name}: cancelled. Give back {value} in cash from the drawer and record it on the Orders page.",
+        { name, value },
       );
     case "RefundOnCardMachine":
       return t(
@@ -298,6 +352,7 @@ export async function loadBillClosePlan(
       cardMachineMinor: plans
         .reduce((sum, plan) => sum + BigInt(plan.totals.cardMachineMinor), 0n)
         .toString(),
+      cashMinor: plans.reduce((sum, plan) => sum + BigInt(plan.totals.cashMinor), 0n).toString(),
     }),
     // What stops this table's own Order closing; the merged Orders close with it.
     closeBlockers: host.closeBlockers,
@@ -516,6 +571,7 @@ export function TableGuestsLeft({
     BigInt(plan.totals.onlineMinor) +
     partly.reduce((sum, value) => sum + (value === null ? 0n : BigInt(value)), 0n);
   const machine = BigInt(plan.totals.cardMachineMinor);
+  const cashBack = BigInt(plan.totals.cashMinor);
   const unknownPartly = partly.some((value) => value === null);
 
   const confirm = async () => {
@@ -605,6 +661,7 @@ export function TableGuestsLeft({
               online: online > 0n || unknownPartly ? cad(online) : null,
               unknownPartly,
               machine: machine > 0n ? cad(machine) : null,
+              cash: cashBack > 0n ? cad(cashBack) : null,
             })}
           </p>
           {run === "Unknown" || run === "FullSignInRequired" ? null : (

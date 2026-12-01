@@ -185,7 +185,7 @@ async function racedFloor(
         orderVersion: 11,
         observedAt: "2026-11-22T04:56:00.000Z",
         rounds: [],
-        totals: { onlineMinor: "0", cardMachineMinor: "0" },
+        totals: { onlineMinor: "0", cardMachineMinor: "0", cashMinor: "0" },
         closeBlockers: [],
       }),
     }),

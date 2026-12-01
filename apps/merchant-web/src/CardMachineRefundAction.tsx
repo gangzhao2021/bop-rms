@@ -109,8 +109,10 @@ export function CardMachineRefundAction({
   if (amountMinor === null) return null;
   const amount = orderMoney({ amountMinor, currencyCode: "CAD" });
   // WP-2423 M52/M131: a counter order paid in cash is given back in cash (whole nickels; the
-  // server's amount), with no machine slip.
-  const inCash = order.counter?.paidOnCardMachine?.cash != null;
+  // server's amount), with no machine slip. Batch 73 (b72 review): so is a guest's round staff
+  // took in cash at the table (the server refuses a slip for cash).
+  const inCash =
+    order.counter?.paidOnCardMachine?.cash != null || batch.paidWithStaff?.method === "Cash";
   const titleId = "card-refund-" + batch.orderBatchReference;
   const submit = async () => {
     if (outcome === "Pending" || (!inCash && !validSlipReference(slip.trim()))) return;
@@ -171,15 +173,27 @@ export function CardMachineRefundAction({
             : t("Refund {amount} on the card machine", { amount: amount })}
         </h2>
         <p>
-          {inCash
-            ? t(
-                "Order {orderNumber} was paid in cash. Hand {amount} back to the guest from the drawer first (whole nickels, rounded to 5 cents), then record it here.",
-                { orderNumber: order.orderNumber, amount: amount },
-              )
-            : t(
-                "Order {orderNumber} was paid on the store's card machine. Refund {amount} to the customer's card on the machine first, then record it here.",
-                { orderNumber: order.orderNumber, amount: amount },
-              )}
+          {/* Batch 73: a round staff took at the table says which round, not the whole order
+              (the table's other rounds may have been paid another way). */}
+          {batch.paidWithStaff != null
+            ? batch.paidWithStaff.method === "Cash"
+              ? t(
+                  "Round {sequence} of order {orderNumber} was paid in cash at the table. Hand {amount} back to the guest from the drawer first (whole nickels, rounded to 5 cents), then record it here.",
+                  { sequence: String(batch.sequence), orderNumber: order.orderNumber, amount },
+                )
+              : t(
+                  "Round {sequence} of order {orderNumber} was paid on the store's card machine at the table. Refund {amount} to the guest's card on the machine first, then record it here.",
+                  { sequence: String(batch.sequence), orderNumber: order.orderNumber, amount },
+                )
+            : inCash
+              ? t(
+                  "Order {orderNumber} was paid in cash. Hand {amount} back to the guest from the drawer first (whole nickels, rounded to 5 cents), then record it here.",
+                  { orderNumber: order.orderNumber, amount: amount },
+                )
+              : t(
+                  "Order {orderNumber} was paid on the store's card machine. Refund {amount} to the customer's card on the machine first, then record it here.",
+                  { orderNumber: order.orderNumber, amount: amount },
+                )}
         </p>
         <form
           onSubmit={(event) => {

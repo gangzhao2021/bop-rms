@@ -6056,6 +6056,24 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "{name} · {length} 个分区，{value2} 项商品。批准后可以发布给顾客。",
   "{name}'s PIN is reset. They sign in with their account and set a new one.":
     "{name}的 PIN 已重置。对方需用账号登录并设置新的 PIN。",
+  // Batch 73 (v15 b72 live): a round paid in cash at the table goes back from the drawer.
+  ", {machine} to refund on the card machine and {cash} to give back in cash from the drawer":
+    "，需在刷卡机上退款 {machine}，并从钱箱退还现金 {cash}",
+  " and {cash} to give back in cash from the drawer": "，并需从钱箱退还现金 {cash}",
+  "Closing out {rounds} leaves {machine} to refund on the card machine and {cash} to give back in cash from the drawer.":
+    "结束{rounds}后，还需在刷卡机上退款 {machine}，并从钱箱退还现金 {cash}。",
+  "Closing out {rounds} leaves {cash} to give back in cash from the drawer.":
+    "结束{rounds}后，还需从钱箱退还现金 {cash}。",
+  "{name}: paid {value} in cash but never sent to the kitchen. It will be cancelled; then give {value} back in cash from the drawer and record that on the Orders page.":
+    "{name}：已付现金 {value}，但从未发送到厨房。它将被取消；之后请从钱箱退还现金 {value}，并在订单页记录。",
+  "{name}: {openItemCount} not marked started in the kitchen. It will be cancelled; then give back {value} in cash from the drawer and record that on the Orders page.":
+    "{name}：{openItemCount}厨房还没标记开始。它将被取消；之后请从钱箱退还现金 {value}，并在订单页记录。",
+  "{name}: {openItemCount} already being made or paid in cash at the table. Serve them, or mark them served on the Orders page.":
+    "{name}：{openItemCount}已在制作或已在桌边付现金。请上桌，或在订单页标记为已上桌。",
+  "{name}: {value} being made or paid in cash at the table and {readyItemCount} ready to serve. Serve them, or mark them served on the Orders page.":
+    "{name}：{value}在制作或已在桌边付现金，{readyItemCount} 项可上桌。请上桌，或在订单页标记为已上桌。",
+  "{name}: cancelled. Give back {value} in cash from the drawer and record it on the Orders page.":
+    "{name}：已取消。请从钱箱退还现金 {value}，并在订单页记录。",
   "{name}: cancelled. Refund {value} on the card machine and record it on the Orders page.":
     "{name}：已取消。请在刷卡机上退款 {value}，并在订单页记录。",
   "{name}: cancelled. The guest's online refund is still being made; check again in a few minutes.":
@@ -9674,6 +9692,10 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "{name} wasn't approved, or was withdrawn, so nobody can be given it yet. These roles send it for approval again.":
     "{name}没有被批准或已撤回，现在还不能分给员工；用这些角色会把它重新送审。",
   "Record cash given back": "记录已退还现金",
+  "Round {sequence} of order {orderNumber} was paid in cash at the table. Hand {amount} back to the guest from the drawer first (whole nickels, rounded to 5 cents), then record it here.":
+    "{orderNumber} 号单第 {sequence} 轮是在桌边付的现金。请先从钱箱把 {amount} 退给客人（按 5 分取整），再在这里记录。",
+  "Round {sequence} of order {orderNumber} was paid on the store's card machine at the table. Refund {amount} to the guest's card on the machine first, then record it here.":
+    "{orderNumber} 号单第 {sequence} 轮是在桌边用门店刷卡机付款的。请先在刷卡机上向客人的卡退回 {amount}，再在此记录。",
   "Order {orderNumber} was paid in cash. Hand {amount} back to the guest from the drawer first (whole nickels, rounded to 5 cents), then record it here.":
     "{orderNumber} 号单是现金付款。请先从钱箱把 {amount} 退给客人（按 5 分取整），再在这里记录。",
   "Gave back {amount} in cash": "已退还现金 {amount}",

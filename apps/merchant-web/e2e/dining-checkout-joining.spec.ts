@@ -320,7 +320,7 @@ async function checkoutFloor(
         orderVersion: 11,
         observedAt: "2026-11-22T19:00:00.000Z",
         rounds: [],
-        totals: { onlineMinor: "0", cardMachineMinor: "0" },
+        totals: { onlineMinor: "0", cardMachineMinor: "0", cashMinor: "0" },
         closeBlockers: [],
       }),
     }),

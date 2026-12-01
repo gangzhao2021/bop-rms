@@ -27,6 +27,7 @@ const round = (overrides: Partial<TableCloseRound>): TableCloseRound => ({
   readyItemCount: 0,
   cancellableItemReferences: [],
   refund: { method: "Online", amountMinor: "1130" },
+  paidAtTable: null,
   cancelsAt: null,
   kitchenReceivedAt: null,
   ...overrides,
