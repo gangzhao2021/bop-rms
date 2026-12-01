@@ -442,6 +442,11 @@ export function installMerchantRefundRoutes(
           ...("cashRoundingMinor" in result && typeof result.cashRoundingMinor === "string"
             ? { cashRoundingMinor: result.cashRoundingMinor }
             : {}),
+          // b76: a cash payment taken at the counter or at the table (sent only when known).
+          ...("cashTakenAt" in result &&
+          (result.cashTakenAt === "Counter" || result.cashTakenAt === "Table")
+            ? { cashTakenAt: result.cashTakenAt }
+            : {}),
           currencyCode: result.currencyCode,
           capturedAmountMinor: result.capturedAmountMinor,
           confirmedRefundMinor: result.confirmedRefundMinor,

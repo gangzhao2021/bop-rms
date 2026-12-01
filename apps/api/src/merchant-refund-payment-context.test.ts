@@ -19,6 +19,20 @@ const d = vi.hoisted(() => ({
     (...args: unknown[]) => Promise<{ readonly cashOnly: boolean; readonly leftMinor: bigint }>
   >(async () => ({ cashOnly: true, leftMinor: 0n })),
 }));
+// b76: the counter order entries read (none unless a test says so: taken at the table).
+const counterEntries = vi.hoisted(() => ({
+  orders: new Set<string>(),
+  fail: false,
+}));
+vi.mock("@rms/ordering", async (original) => ({
+  ...(await original<object>()),
+  createPostgresCounterOrderEntryStore: () => ({
+    listByOrders: async (_tx: unknown, orders: readonly string[]) => {
+      if (counterEntries.fail) throw new Error("connection lost");
+      return new Map(orders.filter((o) => counterEntries.orders.has(o)).map((o) => [o, {}]));
+    },
+  }),
+}));
 vi.mock("./merchant-card-machine-refund.js", () => ({
   cardMachineWholeRefundSource: d.whole,
 }));
@@ -423,6 +437,30 @@ describe("a counter cash payment", () => {
       pendingRefundMinor: "333",
       staffRefundOwedMinor: null,
     });
+  });
+  // b76 (v15 b75 live, DEMO Store 2 payment 3): a table cash round's page said "Paid in cash at
+  // the counter … recorded here". The context says where the cash was taken.
+  it("b76: says a cash payment was taken at the counter or at the table, never guessed", async () => {
+    cash(card(777n, -2n), []);
+    d.ordinary.mockResolvedValue({ confirmedMinor: 0n, pendingMinor: 0n });
+    const f = setup();
+    expect(await f.operation(f.input)).toMatchObject({ paidInCash: true, cashTakenAt: "Table" });
+    counterEntries.orders.add(id(9));
+    try {
+      expect(await setup().operation(f.input)).toMatchObject({ cashTakenAt: "Counter" });
+      counterEntries.fail = true;
+      expect(await setup().operation(f.input)).toMatchObject({ cashTakenAt: null });
+    } finally {
+      counterEntries.orders.clear();
+      counterEntries.fail = false;
+    }
+    // A card payment says nothing about it.
+    d.cards = () => ({
+      loadByIntent: async () => ({ ...card(890n, 0n), cash: undefined }),
+      loadByBatch: async () => null,
+      refunds: async () => [],
+    });
+    expect(await setup().operation(f.input)).toMatchObject({ cashTakenAt: null });
   });
   it("b75: a cancelled card-machine round owes its amount on the machine", async () => {
     d.cards = () => ({

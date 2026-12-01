@@ -118,3 +118,25 @@ it("b10: money taken back that could not be read says so, with nothing to record
   setLanguageForTest("zh-Hans");
   expect(status(await shown())).toBe("已收回的多退款暂时读不到，请刷新本页再试。");
 });
+
+// b76 (v15 b75 live, DEMO Store 2 payment 3): a $7.77 table cash round taken as $7.75, given back
+// in full. The order is not "paid only in cash at the counter", so both ways are offered, but the
+// most taken back was the order's $7.77 while the drawer gave back $7.75.
+it("b76: a cash payment takes back at most the cash the drawer gave back, not the order's amount", async () => {
+  const sent = vi.spyOn(globalThis, "fetch");
+  const container = await open({
+    ...cash,
+    cashLeftMinor: "0",
+    cashGivenBackMinor: "775",
+    capturedAmountMinor: "777",
+    confirmedRefundMinor: "777",
+    cashTakeBackLeftMinor: null,
+  });
+  expect(container.querySelector("label[for=recovery-amount]")?.textContent).toBe(
+    "Amount (up to $7.75)",
+  );
+  await typeInto(container.querySelector("#recovery-amount"), "7.77");
+  await click(buttonNamed(container, "Record money taken back"));
+  expect(status(container)).toBe("That is more than the $7.75 given back in cash.");
+  expect(sent).not.toHaveBeenCalled();
+});

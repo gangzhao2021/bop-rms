@@ -8682,7 +8682,8 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "This request does not show in the records, so its result is still unknown. Retry the same request.":
     "记录里还没有这笔申请，结果仍然未知。请重试同一笔申请。",
   "This request was already recorded; nothing repeated. ": "这笔申请之前已记录，没有重复。",
-  "To refund on the card machine": "待在刷卡机上退款",
+  // b76 (v15 b75 live, 390): short enough for the payment summary's column on a phone.
+  "To refund on the card machine": "待刷卡机退款",
   "Updating payment amounts…": "正在更新付款金额…",
   "Verify with your authenticator": "用验证器确认",
   "Waiting for an owner or finance member to approve this refund in person. It is sent once approved.":
@@ -10905,4 +10906,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "另需在刷卡机上退款 {machine}，并从钱箱退还现金 {cash}。",
   "Staff still refund {machine} on the card machine.": "另需在刷卡机上退款 {machine}。",
   "Staff still give back {cash} in cash from the drawer.": "另需从钱箱退还现金 {cash}。",
+  // b76 polish (payments, settlement, counter).
+  "Paid in cash at the table. Its refunds are given back in cash from the drawer, in whole nickels (rounded to 5 cents), and recorded on the order; they count on the day they are given back.":
+    "在餐桌边用现金付款。退款从钱箱以现金退还（按 5 分取整），并在订单上记录；按退还当天计入。",
 });

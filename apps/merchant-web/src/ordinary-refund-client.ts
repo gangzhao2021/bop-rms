@@ -492,6 +492,8 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
         // b69: what rounding a cash payment to 5 cents moved its amount by (absent from an older
         // server, and for a card payment: the page then says the amount paid alone).
         const withRounding = Object.hasOwn(reply, "cashRoundingMinor");
+        // b76: where a cash payment was taken (absent from an older server, or when not known).
+        const withTakenAt = Object.hasOwn(reply, "cashTakenAt");
         // b75: a cancelled round's refund staff still make on the card machine or from the drawer
         // (absent from an older server, and when staff owe none).
         const withStaffOwed = Object.hasOwn(reply, "staffRefundOwedMinor");
@@ -520,6 +522,7 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
           ...(withCashLeft ? ["cashLeftMinor"] : []),
           ...(withCashGiven ? ["cashGivenBackMinor"] : []),
           ...(withRounding ? ["cashRoundingMinor"] : []),
+          ...(withTakenAt ? ["cashTakenAt"] : []),
           ...(withStaffOwed ? ["staffRefundOwedMinor"] : []),
           ...(withCashTakeBack ? ["cashTakeBackLeftMinor"] : []),
           ...(withUnreadable ? ["recoveryUnreadable"] : []),
@@ -565,6 +568,12 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
           (!paidInCash ||
             typeof cashRoundingMinor !== "string" ||
             !/^(0|-?[12])$/u.test(cashRoundingMinor))
+        )
+          return fail();
+        const cashTakenAt = withTakenAt ? data.cashTakenAt : null;
+        if (
+          cashTakenAt !== null &&
+          (!paidInCash || (cashTakenAt !== "Counter" && cashTakenAt !== "Table"))
         )
           return fail();
         const cashTakeBackLeftMinor = withCashTakeBack ? data.cashTakeBackLeftMinor : null;
@@ -665,6 +674,11 @@ export function createOrdinaryRefundClient(fetcher: typeof fetch = fetch) {
            * taken as $29.40); absent for a card payment or from an older server.
            */
           ...(cashRoundingMinor === null ? {} : { cashRoundingMinor: cashRoundingMinor as string }),
+          /**
+           * b76: a cash payment taken at the counter (its refunds recorded on its page) or at the
+           * table (recorded on the order); absent when not known (an older server).
+           */
+          ...(cashTakenAt === null ? {} : { cashTakenAt: cashTakenAt as "Counter" | "Table" }),
           currencyCode: data.paymentState === "Captured" ? ("CAD" as const) : null,
           capturedAmountMinor,
           confirmedRefundMinor,

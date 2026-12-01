@@ -403,6 +403,37 @@ it("b75: reads a cancelled round's refund staff still make, on the machine or fr
   ])
     await expect(read(wrong)).rejects.toThrow();
 });
+it("b76: reads where a cash payment was taken, only for a cash payment", async () => {
+  const cash = {
+    ...context,
+    paymentMethod: "CardMachine",
+    paidInCash: true,
+    cashLeftMinor: "775",
+    cashGivenBackMinor: "0",
+    capturedAmountMinor: "775",
+    pendingRefundMinor: "0",
+  };
+  const read = (value: unknown) =>
+    createOrdinaryRefundClient(vi.fn<typeof fetch>().mockResolvedValue(response(value))).context(
+      id(6),
+      csrf,
+    );
+  await expect(read({ ...cash, cashTakenAt: "Table" })).resolves.toMatchObject({
+    cashTakenAt: "Table",
+  });
+  await expect(read({ ...cash, cashTakenAt: "Counter" })).resolves.toMatchObject({
+    cashTakenAt: "Counter",
+  });
+  // An older server, or not known: absent.
+  expect(await read(cash)).not.toHaveProperty("cashTakenAt");
+  expect(await read({ ...cash, cashTakenAt: null })).not.toHaveProperty("cashTakenAt");
+  for (const wrong of [
+    { ...context, cashTakenAt: "Table" },
+    { ...cash, cashTakenAt: "Kitchen" },
+    { ...cash, cashTakenAt: true },
+  ])
+    await expect(read(wrong)).rejects.toThrow();
+});
 it("payment context preserves separate capture, confirmed and pending amounts", async () => {
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response(context));
   await expect(createOrdinaryRefundClient(fetcher).context(id(6), csrf)).resolves.toEqual(context);

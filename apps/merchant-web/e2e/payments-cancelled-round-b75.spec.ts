@@ -88,7 +88,8 @@ const expected: Record<
         ["状态", "已付款，待在刷卡机上退款"],
         ["已付款", "$8.90"],
         ["已退款", "$0.00"],
-        ["待在刷卡机上退款", "$8.90"],
+        // b76 (v15 b75 live, 390): short enough to stay on one line on a phone.
+        ["待刷卡机退款", "$8.90"],
       ],
       waiting: "等待员工在刷卡机上退款 $8.90，并在订单上记录。",
     },
@@ -150,8 +151,17 @@ async function cells(page: Page) {
     rows.map((row) => {
       const term = row.querySelector("dt") as HTMLElement;
       const amount = row.querySelector("dd") as HTMLElement;
+      // b76: how many lines the words take (a label split across two lines reads badly).
+      const range = document.createRange();
+      range.selectNodeContents(term);
+      const tops = new Set(
+        [...range.getClientRects()]
+          .filter((rect) => rect.width > 0)
+          .map((rect) => Math.round(rect.top)),
+      );
       return {
         term: term.textContent ?? "",
+        termLines: tops.size,
         amount: amount.textContent ?? "",
         overflow: Math.max(
           term.scrollWidth - term.clientWidth,
@@ -184,6 +194,10 @@ for (const stage of ["CardWaiting", "CashWaiting", "CashGivenBack"] as const)
         const said = await cells(page);
         expect(said.map((cell) => [cell.term, cell.amount])).toEqual(want.cells);
         for (const cell of said) expect(cell.overflow, cell.term).toBeLessThanOrEqual(0);
+        // b76: in Chinese the card machine label stays on one line, a phone included.
+        if (language === "zh-Hans")
+          for (const cell of said.filter((cell) => cell.term.startsWith("待")))
+            expect(cell.termLines, cell.term).toBe(1);
         const blocked = main.locator(".refund-blocked");
         if (want.waiting === null) {
           await expect(main).not.toContainText(/being made|正在处理/u);

@@ -920,7 +920,10 @@ function RefundWizard({
   revision = 0,
   requestsRevision = 0,
   pageRefresh = 0,
+  requestsOnly = false,
 }: {
+  /** b76: only the order's refunds already recorded (the page offers Start a refund beside). */
+  readonly requestsOnly?: boolean;
   /** b13: changes when staff press the page's Refresh: requests and each request are read again. */
   readonly pageRefresh?: number;
   /** b11: the card-machine refunds the payment page lists above to record (one form each). */
@@ -1459,82 +1462,97 @@ function RefundWizard({
         );
   const showRequests =
     items !== null &&
-    (listedRequests.length > 0 || (!requestable && items.recentRequests.length === 0));
+    (listedRequests.length > 0 ||
+      (!requestsOnly && !requestable && items.recentRequests.length === 0));
+  const requestsList =
+    items !== null && showRequests ? (
+      <section
+        aria-label={t("Refunds on this order")}
+        aria-busy={state === "Busy"}
+        className="refund-requests"
+      >
+        <div className="refund-section-head">
+          <h2>{requestable ? t("Refunds on this order") : t("Refund requests")}</h2>
+          {refresh}
+        </div>
+        {items.recentRequests.length === 0 ? (
+          <p>{t("No refund requests on this order yet.")}</p>
+        ) : null}
+        {items.claimVersion > items.recentRequests.length ? (
+          <p className="refund-request__muted">
+            {t("Showing the latest {shown} of {total}.", {
+              shown: items.recentRequests.length,
+              total: items.claimVersion,
+            })}
+          </p>
+        ) : null}
+        <ol>
+          {listedRequests.map((entry) => (
+            <li key={entry.requestReference} className="refund-request">
+              {entry.decline !== null ? (
+                <RequestRow
+                  entry={entry}
+                  tone="quiet"
+                  state={
+                    entry.decline.declinedByYou
+                      ? t("Declined by you")
+                      : entry.decline.declinerName !== null
+                        ? t("Declined by {name}", { name: entry.decline.declinerName })
+                        : t("Declined by an owner")
+                  }
+                >
+                  <p className="refund-request__note">
+                    {t("{reason}. Nothing was refunded; you can request again.", {
+                      reason: declineReasonLabel[entry.decline.reasonCode] ?? t("Other reason"),
+                    })}
+                    {wordGap()}
+                    <SourceTime instant={entry.decline.declinedAt} />
+                  </p>
+                </RequestRow>
+              ) : (
+                <RecordedRequestStatus
+                  paidInCash={paidInCash}
+                  recordedAbove={recordedAbove}
+                  held={heldRequest === entry.requestReference}
+                  approval={approvals.get(entry.requestReference) ?? null}
+                  canSend={canSend}
+                  onFinancialChange={onFinancialChange}
+                  onRequestsChange={() => void reloadRequests()}
+                  orderReference={orderReference}
+                  entry={entry}
+                  csrf={csrf}
+                  refreshSignal={refreshSignal}
+                  onPending={(paymentReference, active) =>
+                    setPreparing((prior) => {
+                      const next = new Set(prior);
+                      const key = entry.requestReference + ":" + paymentReference;
+                      if (active) next.add(key);
+                      else next.delete(key);
+                      return next;
+                    })
+                  }
+                />
+              )}
+            </li>
+          ))}
+        </ol>
+      </section>
+    ) : null;
+  // b76 (v15 b69 live, TM2 counter order 1): a partly refunded payment still offers Start a
+  // refund; its page lists the refunds already made on the order, with no form of its own.
+  if (requestsOnly)
+    return requestsList === null ? null : (
+      <section
+        aria-label={t("Refund")}
+        data-screen-id="PAY-REFUND-WIZARD"
+        className="refund-wizard"
+      >
+        {requestsList}
+      </section>
+    );
   return (
     <section aria-label={t("Refund")} data-screen-id="PAY-REFUND-WIZARD" className="refund-wizard">
-      {items !== null && showRequests ? (
-        <section
-          aria-label={t("Refunds on this order")}
-          aria-busy={state === "Busy"}
-          className="refund-requests"
-        >
-          <div className="refund-section-head">
-            <h2>{requestable ? t("Refunds on this order") : t("Refund requests")}</h2>
-            {refresh}
-          </div>
-          {items.recentRequests.length === 0 ? (
-            <p>{t("No refund requests on this order yet.")}</p>
-          ) : null}
-          {items.claimVersion > items.recentRequests.length ? (
-            <p className="refund-request__muted">
-              {t("Showing the latest {shown} of {total}.", {
-                shown: items.recentRequests.length,
-                total: items.claimVersion,
-              })}
-            </p>
-          ) : null}
-          <ol>
-            {listedRequests.map((entry) => (
-              <li key={entry.requestReference} className="refund-request">
-                {entry.decline !== null ? (
-                  <RequestRow
-                    entry={entry}
-                    tone="quiet"
-                    state={
-                      entry.decline.declinedByYou
-                        ? t("Declined by you")
-                        : entry.decline.declinerName !== null
-                          ? t("Declined by {name}", { name: entry.decline.declinerName })
-                          : t("Declined by an owner")
-                    }
-                  >
-                    <p className="refund-request__note">
-                      {t("{reason}. Nothing was refunded; you can request again.", {
-                        reason: declineReasonLabel[entry.decline.reasonCode] ?? t("Other reason"),
-                      })}
-                      {wordGap()}
-                      <SourceTime instant={entry.decline.declinedAt} />
-                    </p>
-                  </RequestRow>
-                ) : (
-                  <RecordedRequestStatus
-                    paidInCash={paidInCash}
-                    recordedAbove={recordedAbove}
-                    held={heldRequest === entry.requestReference}
-                    approval={approvals.get(entry.requestReference) ?? null}
-                    canSend={canSend}
-                    onFinancialChange={onFinancialChange}
-                    onRequestsChange={() => void reloadRequests()}
-                    orderReference={orderReference}
-                    entry={entry}
-                    csrf={csrf}
-                    refreshSignal={refreshSignal}
-                    onPending={(paymentReference, active) =>
-                      setPreparing((prior) => {
-                        const next = new Set(prior);
-                        const key = entry.requestReference + ":" + paymentReference;
-                        if (active) next.add(key);
-                        else next.delete(key);
-                        return next;
-                      })
-                    }
-                  />
-                )}
-              </li>
-            ))}
-          </ol>
-        </section>
-      ) : null}
+      {requestsList}
       {requestable && state !== "Recorded" ? (
         <div className="refund-section-head">
           <h2>{t("Request a refund")}</h2>
@@ -2069,9 +2087,15 @@ export function PaymentFinancialSummary({
           {context.paymentMethod === "CardMachine" ? (
             <p className="refund-summary__note">
               {context.paidInCash
-                ? t(
-                    "Paid in cash at the counter. Its refunds are given back in cash from the drawer, in whole nickels (rounded to 5 cents), and recorded here; they count on the day they are given back.",
-                  )
+                ? context.cashTakenAt === "Table"
+                  ? // b76 (v15 b75 live): a table's cash round is given back and recorded on the
+                    // order (Orders), never on this page or at the counter.
+                    t(
+                      "Paid in cash at the table. Its refunds are given back in cash from the drawer, in whole nickels (rounded to 5 cents), and recorded on the order; they count on the day they are given back.",
+                    )
+                  : t(
+                      "Paid in cash at the counter. Its refunds are given back in cash from the drawer, in whole nickels (rounded to 5 cents), and recorded here; they count on the day they are given back.",
+                    )
                 : t(
                     "Paid on the store's card machine. Its refunds are made on that machine and recorded here; they count on the day they are made.",
                   )}
@@ -2508,7 +2532,29 @@ function PaymentContent({
                 {t("Start a refund")}
               </Link>
             </p>
-          ) : (
+          ) : null}
+          {context.paymentState === "Captured" &&
+          !wizard &&
+          context.canRequest &&
+          refundableMinor(context) > 0n ? (
+            // b76: the refunds already made are listed on load, as for a payment refunded in full.
+            <RefundWizard
+              requestsOnly
+              onFinancialChange={refreshFinancial}
+              key={context.orderReference}
+              orderReference={context.orderReference}
+              paymentIntentReference={paymentIntentReference}
+              csrf={csrf}
+              blockedMessage={requestBlockedMessage(context)}
+              canSend={context.canSend}
+              paidInCash={context.paidInCash}
+              cashLeftMinor={context.cashLeftMinor}
+              recordedAbove={{ paymentIntentReference, ...listedAbove }}
+              revision={financialRevision}
+              requestsRevision={requestsRevision}
+              pageRefresh={pageRefresh}
+            />
+          ) : context.paymentState !== "Captured" ? null : (
             <RefundWizard
               onFinancialChange={refreshFinancial}
               key={context.orderReference}
@@ -2644,7 +2690,12 @@ export function MoneyTakenBack({
   // drawer, so the guest hands back cash alone (whole nickels), up to what the server says is left
   // of the cash given back. Any other order: its confirmed refunds, in cash or on the card machine.
   const cashOnly = context.cashTakeBackLeftMinor !== null;
-  const refunded = BigInt(context.confirmedRefundMinor ?? "0");
+  // b76 (v15 b75 live): a cash payment's refunds took from the drawer what it gave back (whole
+  // nickels: $7.75 for a $7.77 round), never the Order's amount, as Refunded says above.
+  const cashGivenBack = context.paidInCash && context.cashGivenBackMinor !== null;
+  const refunded = BigInt(
+    (cashGivenBack ? context.cashGivenBackMinor : context.confirmedRefundMinor) ?? "0",
+  );
   const taken = context.recoveries.reduce((sum, entry) => sum + BigInt(entry.amountMinor), 0n);
   const left = cashOnly ? BigInt(context.cashTakeBackLeftMinor ?? "0") : refunded - taken;
   const how = cashOnly ? "Cash" : method;
@@ -2678,7 +2729,7 @@ export function MoneyTakenBack({
     }
     if (BigInt(amountMinor) > left) {
       setMessage(
-        cashOnly
+        cashOnly || cashGivenBack
           ? t("That is more than the {amount} given back in cash.", {
               amount: amount(left.toString()),
             })

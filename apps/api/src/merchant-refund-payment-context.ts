@@ -15,6 +15,7 @@ import {
   observeOrdinaryRefundOrderAfterFence,
   readRefundRecoveryAllowance,
 } from "@rms/payment";
+import { createPostgresCounterOrderEntryStore } from "@rms/ordering";
 import { createMerchantStoreScope } from "./merchant-store-scope.js";
 import {
   withMerchantTransactionAuthorization,
@@ -303,6 +304,26 @@ export function createMerchantRefundPaymentContext(options: {
           );
         }
         if (confirmed + pending > captured) return deny();
+        // b76 (v15 b75 live, DEMO Store 2 payment 3): where the cash was taken: a counter order's
+        // at the counter (its refunds recorded on this page), any other at the table (its refunds
+        // recorded on the order). Unreadable: not said (null), never guessed.
+        const cashTakenAt =
+          card.cash === undefined
+            ? null
+            : await withOptionalRead(
+                businessTransaction,
+                async () =>
+                  (
+                    await createPostgresCounterOrderEntryStore({
+                      brandReference: scope.brandReference,
+                      storeReference: scope.storeReference,
+                      authorize: async (tx) => allowed(tx),
+                    }).listByOrders(businessTransaction as never, [card.orderReference])
+                  ).has(card.orderReference)
+                    ? ("Counter" as const)
+                    : ("Table" as const),
+                null,
+              );
         return Object.freeze({
           paymentIntentReference: card.paymentIntentReference,
           paymentAttemptReference: card.paymentAttemptReference,
@@ -328,6 +349,8 @@ export function createMerchantRefundPaymentContext(options: {
           // b69: what rounding the cash to 5 cents moved the Order's amount by, as Payment
           // recorded it ($29.38 taken as $29.40: "2"), so the page says what the drawer took.
           cashRoundingMinor: card.cash === undefined ? null : card.cash.roundingMinor.toString(),
+          // b76: a cash payment taken at the counter or at the table (null: not cash, unread).
+          cashTakenAt,
           currencyCode: "CAD" as const,
           capturedAmountMinor: captured.toString(),
           confirmedRefundMinor: confirmed.toString(),
