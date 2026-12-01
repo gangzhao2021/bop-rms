@@ -2461,7 +2461,12 @@ async function scanUnsupported(root, module, diagnostics) {
           // WP-2423 Q7: payments and refunds staff record from the Store's own card machine.
           "src/infrastructure/persistence/card-machine-payment-store.ts": {
             owner: "payment",
-            tables: ["card_machine_payment", "card_machine_refund", "paper_slip_difference"],
+            tables: [
+              "card_machine_payment",
+              "card_machine_refund",
+              "paper_slip_difference",
+              "dining_table_paper_slip_difference",
+            ],
           },
           // WP-2423 DEC-DINE-IN-PAY-LATER: a table's one payment split by round, and write-offs.
           "src/infrastructure/persistence/dining-table-settlement-store.ts": {
@@ -2485,6 +2490,8 @@ async function scanUnsupported(root, module, diagnostics) {
               "dining_table_split_part_append",
               "dining_table_split_part_unit",
               "dining_table_split_part_withdrawal",
+              // WP-2423 batch 72: a table paid on paper whose slip took another amount.
+              "dining_table_paper_slip_difference",
             ],
           },
           // DEC-PAYMENT-START-FAILURE-ALERT: whether guests' phone payments are starting.

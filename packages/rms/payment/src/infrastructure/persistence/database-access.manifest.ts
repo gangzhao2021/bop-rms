@@ -167,6 +167,15 @@ const databaseAccessManifestInput = {
       piiClassification: ["indirect_identifier", "payment"],
     },
     {
+      // WP-2423 batch 72: a table paid on paper whose slip took another amount than the bill.
+      table: "dining_table_paper_slip_difference",
+      classification: "append-only-record",
+      writeOwner: { kind: "module", id: "@rms/payment" },
+      allowedReadPatterns: ["owner-repository"],
+      retentionCategory: "financial-compliance",
+      piiClassification: ["indirect_identifier", "payment"],
+    },
+    {
       table: "card_machine_refund",
       classification: "append-only-record",
       writeOwner: { kind: "module", id: "@rms/payment" },
@@ -941,6 +950,26 @@ const databaseAccessManifestInput = {
       target: { schema: "rms_payment", table: "paper_slip_difference" },
       principal: { kind: "module", id: "@rms/payment" },
       source: "packages/rms/payment/src/infrastructure/persistence/card-machine-payment-store.ts",
+    },
+    {
+      // WP-2423 batch 72: Settlement, Reports and order detail read table slips with counter ones.
+      id: "card-machine-payment-store.read.dining_table_paper_slip_difference",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "dining_table_paper_slip_difference" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source: "packages/rms/payment/src/infrastructure/persistence/card-machine-payment-store.ts",
+    },
+    {
+      id: "dining-table-paper-slip-difference.write",
+      operation: "write",
+      readPattern: null,
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "dining_table_paper_slip_difference" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/dining-table-settlement-store.ts",
     },
     {
       id: "card-machine-refund.read",

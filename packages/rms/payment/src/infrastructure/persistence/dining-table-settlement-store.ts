@@ -13,6 +13,7 @@ import type {
 } from "../../domain/dining-table-split.js";
 import { parsePaymentReference } from "../../application/payment-provider-adapter.js";
 import { parsePaymentInstant } from "../../application/payment-intent-creation.js";
+import type { PaperSlipDifference } from "../../application/card-machine-payment.js";
 
 export type DiningTableSettlementStoreErrorCode =
   | "DINING_TABLE_SETTLEMENT_UNAVAILABLE"
@@ -1735,6 +1736,16 @@ export function createPostgresDiningTableSettlementStore(options: {
         readonly part?: DiningTableSplitPartReference;
         /** WP-2423 item 8 ⑨: the Order each round belongs to (a merged table's); default `orderReference`. */
         readonly roundOrders?: ReadonlyMap<string, string>;
+        /**
+         * WP-2423 batch 72 (DEC-PAPER-SLIP-AMOUNT for table bills): a table paid on paper during an
+         * outage whose slip took another amount than the bill. The payment stays the bill's; this
+         * difference (planned with `planPaperSlipDifference` against the payment's total) is
+         * recorded beside it, in the same transaction, with its own audit.
+         */
+        readonly slipDifference?: {
+          readonly difference: PaperSlipDifference;
+          readonly auditReference: string;
+        };
       },
     ) {
       const order = ref(input.orderReference);
@@ -1749,6 +1760,18 @@ export function createPostgresDiningTableSettlementStore(options: {
         tipMinor: input.tipMinor,
         tenderedMinor: input.tenderedMinor,
       });
+      // Batch 72: only a card-machine or cash payment entered after an outage, against its total.
+      const slipDifference = input.slipDifference?.difference ?? null;
+      if (
+        slipDifference !== null &&
+        (plan.method === "Online" ||
+          input.recordingReason !== "RecordedAfterOutage" ||
+          slipDifference.systemTakenMinor !== plan.totalMinor ||
+          slipDifference.differenceMinor !==
+            slipDifference.slipTakenMinor - slipDifference.systemTakenMinor ||
+          slipDifference.differenceMinor === 0n)
+      )
+        return fail();
       await context(tx);
       await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
         "DiningTableSettlement:" + brand + ":" + store + ":" + order,
@@ -1861,6 +1884,54 @@ export function createPostgresDiningTableSettlementStore(options: {
         retentionPolicyCode: "FINANCIAL_COMPLIANCE",
         retentionPolicyVersion: 1,
       });
+      if (slipDifference !== null && input.slipDifference !== undefined) {
+        await tx.query(
+          `INSERT INTO rms_payment.dining_table_paper_slip_difference (tenant_id,brand_id,store_id,settlement_id,
+ order_id,tender,slip_taken_minor,system_taken_minor,difference_minor,currency_code,reason_code,approval,
+ actor_id,recorded_at,audit_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'CAD',$10,$11,$12,$13,$14)`,
+          [
+            tenant,
+            brand,
+            store,
+            ref(input.settlementReference),
+            order,
+            plan.method,
+            slipDifference.slipTakenMinor.toString(),
+            slipDifference.systemTakenMinor.toString(),
+            slipDifference.differenceMinor.toString(),
+            slipDifference.reason,
+            slipDifference.approval,
+            ref(input.actorReference),
+            recordedAt,
+            ref(input.slipDifference.auditReference),
+          ],
+        );
+        // Who recorded what the slip took, why, and whether a manager did (above the staff limit).
+        await appendAuditRecordInTransaction(tx, {
+          auditId: ref(input.slipDifference.auditReference),
+          brandId: brand,
+          storeId: store,
+          actor: { type: "User", reference: ref(input.actorReference) },
+          actionCode: "PAYMENT_PAPER_SLIP_DIFFERENCE_RECORDED",
+          targetType: "Order",
+          targetId: order,
+          beforeSummary: { systemTakenMinor: slipDifference.systemTakenMinor.toString() },
+          afterSummary: {
+            slipTakenMinor: slipDifference.slipTakenMinor.toString(),
+            differenceMinor: slipDifference.differenceMinor.toString(),
+            approval: slipDifference.approval,
+            tender: plan.method,
+          },
+          reasonCode:
+            slipDifference.reason === "PriceChanged" ? "PRICE_CHANGED" : "CHARGED_WRONG_AMOUNT",
+          correlationId: ref(input.correlationReference),
+          occurredAt: recordedAt,
+          sourceChannel: "MERCHANT_WEB",
+          dataClassification: "Restricted",
+          retentionPolicyCode: "FINANCIAL_COMPLIANCE",
+          retentionPolicyVersion: 1,
+        });
+      }
       const [saved] = await settlements(tx, "s.settlement_id=$3", [ref(input.settlementReference)]);
       if (saved === undefined) return fail();
       return Object.freeze({ status: "Recorded" as const, settlement: saved });

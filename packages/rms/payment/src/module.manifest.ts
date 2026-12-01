@@ -54,6 +54,8 @@ const moduleManifestInput =
         "card_machine_refund",
         // WP-2423 batch 70: a paper slip that took another amount than the order.
         "paper_slip_difference",
+        // WP-2423 batch 72: a table paid on paper whose slip took another amount than the bill.
+        "dining_table_paper_slip_difference",
         "dining_table_settlement",
         "dining_table_settlement_round",
         "order_unpaid_write_off",

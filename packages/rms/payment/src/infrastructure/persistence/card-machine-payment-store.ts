@@ -99,6 +99,24 @@ function samePayment(left: CardMachinePaymentRecord, right: CardMachinePaymentRe
   );
 }
 
+/**
+ * WP-2423 batch 70/72 (DEC-PAPER-SLIP-AMOUNT): every paper slip difference of the Store with the time
+ * its payment was taken (the business day it counts on) — a counter order's (beside its card machine
+ * or cash payment) and a pay-at-end table's (beside the table's one payment, batch 72). Both are the
+ * same record shape; RLS keeps each to the Store in scope.
+ */
+const paperSlipDifferences = `SELECT d.tenant_id,d.brand_id,d.store_id,d.card_machine_payment_id AS payment_id,d.order_id,
+ d.tender,d.slip_taken_minor,d.system_taken_minor,d.difference_minor,d.reason_code,d.approval,d.actor_id,
+ d.recorded_at,p.taken_at
+ FROM rms_payment.paper_slip_difference d JOIN rms_payment.card_machine_payment p
+ ON p.brand_id=d.brand_id AND p.store_id=d.store_id AND p.card_machine_payment_id=d.card_machine_payment_id
+ UNION ALL
+ SELECT d.tenant_id,d.brand_id,d.store_id,d.settlement_id,d.order_id,
+ d.tender,d.slip_taken_minor,d.system_taken_minor,d.difference_minor,d.reason_code,d.approval,d.actor_id,
+ d.recorded_at,s.taken_at
+ FROM rms_payment.dining_table_paper_slip_difference d JOIN rms_payment.dining_table_settlement s
+ ON s.settlement_id=d.settlement_id AND s.brand_id=d.brand_id AND s.store_id=d.store_id`;
+
 /** WP-2423 batch 70 review: a recorded paper slip difference, with its order, recorder and times. */
 export interface RecordedPaperSlipDifference extends PaperSlipDifference {
   readonly orderReference: string;
@@ -140,14 +158,13 @@ export async function listPaperSlipDifferences(
     await tx.query(
       `SELECT d.order_id::text AS order_id,d.tender,d.slip_taken_minor::text AS slip,
  d.system_taken_minor::text AS system,d.difference_minor::text AS difference,d.reason_code,d.approval,
- d.actor_id::text AS actor_id,${instant("p.taken_at")} AS taken_at,${instant("d.recorded_at")} AS recorded_at
- FROM rms_payment.paper_slip_difference d JOIN rms_payment.card_machine_payment p
- ON p.brand_id=d.brand_id AND p.store_id=d.store_id AND p.card_machine_payment_id=d.card_machine_payment_id
+ d.actor_id::text AS actor_id,${instant("d.taken_at")} AS taken_at,${instant("d.recorded_at")} AS recorded_at
+ FROM (${paperSlipDifferences}) d
  WHERE d.brand_id=$1 AND d.store_id=$2 AND ${
    byOrders
      ? "d.order_id=ANY($3::uuid[])"
-     : "p.taken_at>=$3::timestamptz AND p.taken_at<$4::timestamptz"
- } ORDER BY p.taken_at,d.card_machine_payment_id LIMIT 5001`,
+     : "d.taken_at>=$3::timestamptz AND d.taken_at<$4::timestamptz"
+ } ORDER BY d.taken_at,d.payment_id LIMIT 5001`,
       [brand, store, ...filter],
     ),
   );
@@ -927,10 +944,9 @@ export function createPostgresCardMachinePaymentStore(options: {
       const differences = rows(
         await tx.query(
           `SELECT d.tender,count(*)::text AS count,COALESCE(sum(d.difference_minor),0)::text AS total
- FROM rms_payment.paper_slip_difference d JOIN rms_payment.card_machine_payment p
- ON p.brand_id=d.brand_id AND p.store_id=d.store_id AND p.card_machine_payment_id=d.card_machine_payment_id
+ FROM (${paperSlipDifferences}) d
  WHERE d.brand_id=$1 AND d.store_id=$2 AND d.tenant_id=$3
- AND p.taken_at>=$4::timestamptz AND p.taken_at<$5::timestamptz GROUP BY d.tender`,
+ AND d.taken_at>=$4::timestamptz AND d.taken_at<$5::timestamptz GROUP BY d.tender`,
           [brand, store, tenant, from, to],
         ),
       );
