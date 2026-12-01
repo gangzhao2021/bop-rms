@@ -3,11 +3,15 @@ import {
   choiceRule,
   createOptionSetClient,
   offDefaultText,
+  optionSetHeading,
   optionSetProblemText,
   optionSetSaveEffectText,
   optionSetStateText,
   parseOptionSetListView,
+  shownOptionName,
+  type OptionRow,
 } from "./store-option-set-page.js";
+import { setLanguageForTest } from "./i18n/i18n.js";
 
 describe("WP-2423 option set page helpers", () => {
   it("states the rule customers see", () => {
@@ -87,5 +91,34 @@ describe("WP-2423 option set page helpers", () => {
       code: "OptionSet",
       problem: { reason: "DefaultChangeNeedsDishEditor", productNames: ["Soy milk"] },
     });
+  });
+  it("batch 76 (polish 52): names a choice in Chinese when it has a Chinese name, and heads the set with both names", () => {
+    const hot: OptionRow = {
+      optionReference: "h",
+      code: "HOT",
+      name: "Hot",
+      nameZh: "热",
+      offered: false,
+      defaultChoice: true,
+    };
+    const effect = {
+      defaultsCarried: [{ productName: "豆浆", startsWith: "Hot" }],
+      notOfferedDefaults: [{ optionName: "Hot", productNames: ["豆浆"] }],
+    };
+    try {
+      setLanguageForTest("zh-Hans");
+      expect(shownOptionName(hot)).toBe("热");
+      expect(shownOptionName({ ...hot, nameZh: " " })).toBe("Hot");
+      const lines = optionSetSaveEffectText(effect, [hot]);
+      expect(lines.join("\n")).toContain("“热”");
+      expect(lines.join("\n")).not.toContain("Hot");
+      setLanguageForTest("en");
+      expect(shownOptionName(hot)).toBe("Hot");
+      expect(optionSetSaveEffectText(effect, [hot]).join("\n")).not.toContain("热");
+    } finally {
+      setLanguageForTest("en");
+    }
+    expect(optionSetHeading({ name: "Serve", nameZh: "温度" })).toBe("Serve 温度");
+    expect(optionSetHeading({ name: "Serve", nameZh: "" })).toBe("Serve");
   });
 });

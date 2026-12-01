@@ -1,4 +1,4 @@
-import { t, listSeparator } from "./i18n/i18n.js";
+import { currentLanguage, t, listSeparator } from "./i18n/i18n.js";
 /** WP-2423 slice 4: CAT-OPTIONSET-LIST / CAT-OPTIONSET-EDIT view contract and same-origin client. */
 export type OptionSetErrorCode =
   | "PermissionDenied"
@@ -41,12 +41,38 @@ export function optionSetProblemText(problem: OptionSetProblem): string {
         { dishes },
       );
 }
-/** After a Save: which dishes now start with another choice, and which start with one now off. */
-export function optionSetSaveEffectText(effect: OptionSetSaveEffect): string[] {
+/**
+ * Batch 76 (polish 52): a choice named in a sentence, in the staff member's language: its saved
+ * Chinese name while Chinese is chosen, else its name.
+ */
+export function shownOptionName(option: {
+  readonly name: string;
+  readonly nameZh?: string;
+}): string {
+  const chinese = option.nameZh?.trim() ?? "";
+  return currentLanguage() === "zh-Hans" && chinese !== "" ? chinese : option.name;
+}
+/** Batch 76 (polish 52): a set's page heading shows both its names, as the dish editor does. */
+export function optionSetHeading(set: { readonly name: string; readonly nameZh?: string }): string {
+  const chinese = set.nameZh?.trim() ?? "";
+  return chinese !== "" && chinese !== set.name ? `${set.name} ${chinese}` : set.name;
+}
+/**
+ * After a Save: which dishes now start with another choice, and which start with one now off.
+ * `options` (the saved choices) turn the names the server reports into the staff member's language.
+ */
+export function optionSetSaveEffectText(
+  effect: OptionSetSaveEffect,
+  options: readonly OptionRow[] = [],
+): string[] {
+  const shown = (name: string) => {
+    const option = options.find((candidate) => candidate.name === name);
+    return option === undefined ? name : shownOptionName(option);
+  };
   const lines: string[] = [];
   const byChoice = new Map<string, string[]>();
   for (const carried of effect.defaultsCarried ?? []) {
-    const key = carried.startsWith ?? "";
+    const key = carried.startsWith === null ? "" : shown(carried.startsWith);
     byChoice.set(key, [...(byChoice.get(key) ?? []), carried.productName]);
   }
   for (const [choice, dishes] of byChoice)
@@ -61,7 +87,7 @@ export function optionSetSaveEffectText(effect: OptionSetSaveEffect): string[] {
           }),
     );
   for (const off of effect.notOfferedDefaults ?? [])
-    lines.push(offDefaultText(off.optionName, off.productNames));
+    lines.push(offDefaultText(shown(off.optionName), off.productNames));
   return lines;
 }
 /**

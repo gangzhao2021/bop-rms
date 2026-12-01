@@ -11,6 +11,8 @@ import type { MenuApplyIntent } from "./OneStoreMenuPage.js";
 import {
   OptionSetPageError,
   offDefaultText,
+  optionSetHeading,
+  shownOptionName,
   optionSetProblemText,
   optionSetSaveEffectText,
   type OptionSetSaveEffect,
@@ -280,12 +282,12 @@ function OptionSetEditor({
     const saved = set?.options.find((option) => option.optionReference === row.optionReference);
     const dishes = saved?.startsOn ?? [];
     if (saved === undefined || dishes.length === 0) continue;
-    if (saved.offered && !row.offered) effects.push(offDefaultText(saved.name, dishes));
+    if (saved.offered && !row.offered) effects.push(offDefaultText(shownOptionName(saved), dishes));
     if (saved.defaultChoice && !row.defaultChoice)
       effects.push(
         t(
           "{dishes} will no longer start with {option}. Guests see the change after you list the menu.",
-          { dishes: dishes.join(listSeparator()), option: saved.name },
+          { dishes: dishes.join(listSeparator()), option: shownOptionName(saved) },
         ),
       );
   }
@@ -325,7 +327,10 @@ function OptionSetEditor({
       }
       setMessage({
         tone: "neutral",
-        text: [t("Saved."), ...optionSetSaveEffectText(result)].join(wordGap()),
+        text: [
+          t("Saved."),
+          ...optionSetSaveEffectText(result, result.optionSet?.options ?? set?.options ?? []),
+        ].join(wordGap()),
       });
       if (result.optionSet) setLatest(result.optionSet);
       // The choices this save made: the ones it did not send a reference for (whatever language
@@ -408,7 +413,7 @@ function OptionSetEditor({
       if (row) next.splice(index + by, 0, row);
       return next;
     });
-  const title = set ? set.name : t("New option set");
+  const title = set ? optionSetHeading(set) : t("New option set");
   return (
     <AppFrame title={title} description={set ? t("Edit option set") : t("New option set")}>
       <header className="screen-heading">
@@ -440,6 +445,7 @@ function OptionSetEditor({
         </StatePanel>
       ) : null}
       <form
+        className="option-set-form"
         onSubmit={(event) => {
           event.preventDefault();
           if (problems.length === 0 && !busy && mayEdit) save();

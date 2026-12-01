@@ -1239,3 +1239,8 @@ fieldset.store-features__modules {
     flex: 1 1 140px;
   }
 }
+/* Batch 76 (polish 53): what a change does to the dishes stands apart from Save at every width;
+   it explains the change, it is not the button's label. */
+.option-set-form > button[type="submit"] {
+  margin-top: var(--bop-space-6);
+}
