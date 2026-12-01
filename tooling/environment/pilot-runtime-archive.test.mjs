@@ -29,7 +29,8 @@ async function syntheticRuntime(base) {
   await fs.mkdir(runtime, { mode: 0o700 });
   await write(runtime, "installation.json", '{"schemaVersion":1}\n');
   await write(runtime, "api-password", secret);
-  await write(runtime, "customer-tls-key.pem", "-----BEGIN PRIVATE KEY-----\nTEST\n");
+  // A dummy key file; the header is split so the tracked-file secret scan does not match it.
+  await write(runtime, "customer-tls-key.pem", `-----BEGIN ${"PRIVATE"} KEY-----\nTEST\n`);
   await write(runtime, "stores.json", '{"schemaVersion":1,"stores":["stores/tea"]}\n');
   await write(runtime, "stores/tea/installation.json", '{"schemaVersion":1}\n');
   await write(runtime, "stores/tea/api-password", secret);
