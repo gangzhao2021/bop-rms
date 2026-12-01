@@ -1,4 +1,4 @@
-import { roundCashTotal } from "@rms/payment";
+import { paperSlipDifferenceReasons, roundCashTotal } from "@rms/payment";
 import {
   CardMachinePaymentCommandError,
   parseCardMachinePaymentCommand,
@@ -24,6 +24,14 @@ export interface PaperOrderPayment {
    * another order, also paid this one or is another slip with the same reference. Null otherwise.
    */
   readonly slipConfirmation: "SameSlipAlsoPaysThisOrder" | "DifferentSlipSameReference" | null;
+  /**
+   * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): what the paper slip took (from the slip) and, when it
+   * differs from the order, why. Null when staff did not enter the slip's amount.
+   */
+  readonly slip?: {
+    readonly takenMinor: string;
+    readonly reason: (typeof paperSlipDifferenceReasons)[number] | null;
+  } | null;
 }
 
 /** The HTTP error code of each card-machine payment refusal (shared with its own route). */
@@ -44,6 +52,8 @@ export const cardMachinePaymentHttpErrors: Readonly<
   // WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): a guest's round and their phone payment.
   CARD_MACHINE_PAID_ONLINE: [409, "paid_online"],
   CARD_MACHINE_PHONE_PAYMENT_OPEN: [409, "phone_payment_open"],
+  CARD_MACHINE_SLIP_AMOUNT_DIFFERS: [409, "slip_amount_differs"],
+  CARD_MACHINE_SLIP_DIFFERENCE_NEEDS_MANAGER: [409, "slip_difference_needs_manager"],
   CARD_MACHINE_UNAVAILABLE: [503, "card_machine_payment_unavailable"],
 } as const);
 
@@ -69,7 +79,18 @@ export function splitPaperOrderPayment(
   if (!paper) return null;
   if (paperPayment === null || typeof paperPayment !== "object" || Array.isArray(paperPayment))
     return null;
-  const raw = paperPayment as Record<string, unknown>;
+  const { slipAmountMinor, slipDifferenceReason, ...raw } = paperPayment as Record<string, unknown>;
+  // Batch 70: the slip's amount comes with its reason (null until staff know it differs).
+  const withSlip = slipAmountMinor !== undefined || slipDifferenceReason !== undefined;
+  if (
+    withSlip &&
+    (typeof slipAmountMinor !== "string" ||
+      !/^[1-9][0-9]{0,8}$/u.test(slipAmountMinor) ||
+      slipDifferenceReason === undefined ||
+      (slipDifferenceReason !== null &&
+        !(paperSlipDifferenceReasons as readonly unknown[]).includes(slipDifferenceReason)))
+  )
+    return null;
   const keys = Object.keys(raw).sort().join(",");
   const confirmed = keys === "operationReference,slipConfirmation,slipReference,takenAt,tender";
   if (keys !== "operationReference,slipReference,takenAt,tender" && !confirmed) return null;
@@ -104,6 +125,12 @@ export function splitPaperOrderPayment(
       slipConfirmation: confirmed
         ? (raw.slipConfirmation as NonNullable<PaperOrderPayment["slipConfirmation"]>)
         : null,
+      slip: withSlip
+        ? Object.freeze({
+            takenMinor: slipAmountMinor as string,
+            reason: slipDifferenceReason as NonNullable<PaperOrderPayment["slip"]>["reason"],
+          })
+        : null,
     }),
   };
 }
@@ -132,6 +159,13 @@ export function paperOrderPaymentCommand(
     ...(payment.tender === "Cash"
       ? { tenderedMinor: roundCashTotal(BigInt(placed.totalMinor)).roundedMinor.toString() }
       : {}),
+    // Batch 70: what the slip took (only a payment that says so sends the fields).
+    ...((payment.slip ?? null) === null
+      ? {}
+      : {
+          slipAmountMinor: payment.slip?.takenMinor,
+          slipDifferenceReason: payment.slip?.reason ?? null,
+        }),
   };
 }
 
@@ -144,6 +178,7 @@ export type PaperOrderPaymentAnswer =
         readonly takenAt: string;
         readonly recordedAt: string;
         readonly cash?: NonNullable<CardMachinePaymentResult["cash"]>;
+        readonly slipDifference?: NonNullable<CardMachinePaymentResult["slipDifference"]>;
         readonly acceptance: "Accepted" | "NotAccepted";
       };
     }
@@ -211,6 +246,7 @@ export async function recordPaperOrderPayment(
         takenAt: result.takenAt,
         recordedAt: result.recordedAt,
         ...(result.cash == null ? {} : { cash: result.cash }),
+        ...(result.slipDifference == null ? {} : { slipDifference: result.slipDifference }),
         acceptance: result.acceptance ?? "NotAccepted",
       },
     };
@@ -219,7 +255,11 @@ export async function recordPaperOrderPayment(
       const [, code] = cardMachinePaymentHttpErrors[error.code];
       if (error.code === "CARD_MACHINE_SLIP_ALREADY_RECORDED" && error.slipOrderNumber !== null)
         return { paymentError: code, paymentSlipOrderNumber: error.slipOrderNumber };
-      return error.code === "CARD_MACHINE_AMOUNT_CHANGED" && error.totalMinor !== null
+      // Batch 70: a slip that differs names the order's amount, so the page can show both.
+      return (error.code === "CARD_MACHINE_AMOUNT_CHANGED" ||
+        error.code === "CARD_MACHINE_SLIP_AMOUNT_DIFFERS" ||
+        error.code === "CARD_MACHINE_SLIP_DIFFERENCE_NEEDS_MANAGER") &&
+        error.totalMinor !== null
         ? { paymentError: code, paymentTotalMinor: error.totalMinor }
         : { paymentError: code };
     }

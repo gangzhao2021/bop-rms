@@ -81,6 +81,12 @@ export interface MerchantSettlementCardMachine {
    * total is taken less refunded plus this.
    */
   readonly takenBack: MerchantSettlementAmount;
+  /**
+   * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): paper orders whose slip took another amount than the
+   * order (signed, slip less order); the machine's batch total is taken less refunded plus taken
+   * back plus this.
+   */
+  readonly paperSlipDifference: MerchantSettlementAmount;
 }
 /**
  * DEC-DINE-IN-PAY-LATER (cash): what the Store took in cash for tables in the day (rounding to 5
@@ -94,7 +100,12 @@ export interface MerchantSettlementCash {
   readonly refunded: MerchantSettlementAmount;
   /** WP-2423 M163: cash taken back after a refund made by mistake (in the drawer). */
   readonly takenBack: MerchantSettlementAmount;
-  /** Received less refunded plus taken back: what the drawer should hold from tables. */
+  /** WP-2423 batch 70: paper cash slips that took another amount than the order (signed). */
+  readonly paperSlipDifference: MerchantSettlementAmount;
+  /**
+   * Received less refunded plus taken back plus paper slip differences: what the drawer should
+   * hold from tables and the counter.
+   */
   readonly netMinor: string;
   /** Cash payments entered afterwards from paper during an outage. */
   readonly recordedAfterOutageCount: number;

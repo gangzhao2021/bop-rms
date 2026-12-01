@@ -423,6 +423,7 @@ it("b66: says what Reports lists apart only when there is some, from the day's o
       recordedAfterOutageCount: 0,
       refunded: zero,
       takenBack: zero,
+      paperSlipDifference: zero,
     }),
     cash: async () => ({
       received: zero,
@@ -430,6 +431,7 @@ it("b66: says what Reports lists apart only when there is some, from the day's o
       roundingMinor: "0",
       refunded: zero,
       takenBack: zero,
+      paperSlipDifference: zero,
       netMinor: "0",
       recordedAfterOutageCount: 0,
     }),

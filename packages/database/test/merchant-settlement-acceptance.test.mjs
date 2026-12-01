@@ -191,6 +191,23 @@ it("loads the open business day's settlement with card-machine payments, also wh
           ],
         );
       }
+      // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): the paper order's slip took $1.50 more than the
+      // order (a price changed since the slip was written); the difference is recorded beside the
+      // payment (as the payment command writes it), so the machine's net matches its batch.
+      await admin.query(
+        `INSERT INTO rms_payment.paper_slip_difference VALUES
+         ($1,$2,$3,$4,$5,'CardMachine',1150,1000,150,'CAD','PriceChanged','WithinStaffLimit',$6,$7,$8)`,
+        [
+          ownerScope.tenantReference,
+          scope.brandReference,
+          scope.storeReference,
+          id(204),
+          id(201),
+          id(10),
+          takenAt,
+          id(250),
+        ],
+      );
       await admin.query(
         `INSERT INTO rms_payment.card_machine_refund VALUES
          ($1,$2,$3,$4,$5,$6,$7,$8,'StaffCancellation',$9,1280,'CAD',NULL,$10,$10,$11,$12)`,
@@ -238,6 +255,8 @@ it("loads the open business day's settlement with card-machine payments, also wh
         refunded: { count: 1, amountMinor: "1280", currencyCode: "CAD" },
         // WP-2423 M163: nothing charged back on the machine after a refund made by mistake.
         takenBack: { count: 0, amountMinor: "0", currencyCode: "CAD" },
+        // WP-2423 batch 70: the paper slip that took $1.50 more than its order.
+        paperSlipDifference: { count: 1, amountMinor: "150", currencyCode: "CAD" },
       };
 
       // The open day so far, with the counter's card-machine takings apart from online ones.

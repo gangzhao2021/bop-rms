@@ -25,7 +25,11 @@ import {
   cardMachinePaymentTakenMinor,
   parsePaymentInstant,
   roundCashTotal,
+  paperSlipDifferenceReasons,
+  planPaperSlipDifference,
   type CardMachinePaymentRecord,
+  type PaperSlipDifference,
+  type PaperSlipDifferenceReason,
   type CardMachineSlipConfirmation,
   type PaymentIntentClaimAdmission,
 } from "@rms/payment";
@@ -75,6 +79,16 @@ export const cardMachinePaymentCommandErrorCodes = [
    * provider has not answered, or the guest is confirming it). Nothing was recorded.
    */
   "CARD_MACHINE_PHONE_PAYMENT_OPEN",
+  /**
+   * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): the paper slip took another amount than the order
+   * (the order's amount in `totalMinor`) and staff did not say why. Nothing was recorded.
+   */
+  "CARD_MACHINE_SLIP_AMOUNT_DIFFERS",
+  /**
+   * WP-2423 batch 70: the slip differs from the order by more than 5 dollars; a manager records it
+   * (`payment.refund.approve`). Nothing was recorded; the order's amount is in `totalMinor`.
+   */
+  "CARD_MACHINE_SLIP_DIFFERENCE_NEEDS_MANAGER",
   "CARD_MACHINE_UNAVAILABLE",
 ] as const;
 export type CardMachinePaymentCommandErrorCode =
@@ -119,7 +133,20 @@ export interface CardMachinePaymentResult {
     readonly tenderedMinor: string;
     readonly changeMinor: string;
   } | null;
+  /**
+   * WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): a paper payment whose slip took another amount: what
+   * the slip took, the difference against the order (signed) and why. Null otherwise.
+   */
+  readonly slipDifference?: {
+    readonly slipTakenMinor: string;
+    readonly differenceMinor: string;
+    readonly reason: PaperSlipDifferenceReason;
+    readonly approval: PaperSlipDifference["approval"];
+  } | null;
 }
+
+/** WP-2423 batch 70: who may record a paper slip difference above the staff limit. */
+export const paperSlipDifferenceManagerPermission = "payment.refund.approve" as const;
 
 export function parseCardMachinePaymentCommand(value: unknown) {
   try {
@@ -134,7 +161,14 @@ export function parseCardMachinePaymentCommand(value: unknown) {
       value !== null &&
       typeof value === "object" &&
       Object.prototype.hasOwnProperty.call(value, "slipConfirmation");
+    // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): a paper payment may say what its slip took, and why
+    // that differs from the order (null until staff know it differs).
+    const slipAmount =
+      value !== null &&
+      typeof value === "object" &&
+      Object.prototype.hasOwnProperty.call(value, "slipAmountMinor");
     const raw = readClosedRecord(value, [
+      ...(slipAmount ? ["slipAmountMinor", "slipDifferenceReason"] : []),
       "operationReference",
       "orderReference",
       "orderBatchReference",
@@ -155,6 +189,15 @@ export function parseCardMachinePaymentCommand(value: unknown) {
     if (
       typeof raw.expectedTotalMinor !== "string" ||
       !/^[1-9][0-9]{0,15}$/u.test(raw.expectedTotalMinor)
+    )
+      return fail("CARD_MACHINE_INPUT_INVALID");
+    if (
+      slipAmount &&
+      (typeof raw.slipAmountMinor !== "string" ||
+        !/^[1-9][0-9]{0,8}$/u.test(raw.slipAmountMinor) ||
+        raw.takenAt === null ||
+        (raw.slipDifferenceReason !== null &&
+          !(paperSlipDifferenceReasons as readonly unknown[]).includes(raw.slipDifferenceReason)))
     )
       return fail("CARD_MACHINE_INPUT_INVALID");
     const tendered = inCash ? raw.tenderedMinor : null;
@@ -181,6 +224,13 @@ export function parseCardMachinePaymentCommand(value: unknown) {
        * of the payment's identity: a refused try recorded nothing).
        */
       slipConfirmation,
+      /** WP-2423 batch 70: what the paper slip took and why it differs; null when not said. */
+      slip: slipAmount
+        ? Object.freeze({
+            takenMinor: raw.slipAmountMinor as string,
+            reason: raw.slipDifferenceReason as PaperSlipDifferenceReason | null,
+          })
+        : null,
     });
   } catch (error) {
     if (error instanceof CardMachinePaymentCommandError) throw error;
@@ -212,6 +262,18 @@ export function isOnlinePaymentRefusal(error: unknown): boolean {
     current = value.cause;
   }
   return false;
+}
+
+/** The answer's view of a recorded paper slip difference. */
+function slipDifferenceView(difference: PaperSlipDifference | null) {
+  return difference === null
+    ? null
+    : Object.freeze({
+        slipTakenMinor: difference.slipTakenMinor.toString(),
+        differenceMinor: difference.differenceMinor.toString(),
+        reason: difference.reason,
+        approval: difference.approval,
+      });
 }
 
 export type StaffCardMachineOrderKind = "CounterPickup" | "DiningInitial" | "DiningAdditional";
@@ -487,10 +549,18 @@ export function createMerchantCardMachinePayment(options: {
             takenAt: command.takenAt,
             // A cash payment is a different intent (the card one's digest is unchanged).
             ...(command.tenderedMinor === null ? {} : { tenderedMinor: command.tenderedMinor }),
+            // Batch 70: what the slip took is part of the payment (a payment without it is unchanged).
+            ...(command.slip === null
+              ? {}
+              : { slipTakenMinor: command.slip.takenMinor, slipReason: command.slip.reason }),
           }),
         ),
     );
-    const reply = (status: CardMachinePaymentResult["status"], record: CardMachinePaymentRecord) =>
+    const reply = (
+      status: CardMachinePaymentResult["status"],
+      record: CardMachinePaymentRecord,
+      slipDifference: PaperSlipDifference | null,
+    ) =>
       Object.freeze({
         status,
         orderReference: record.orderReference,
@@ -508,8 +578,11 @@ export function createMerchantCardMachinePayment(options: {
                 tenderedMinor: record.cash.tenderedMinor.toString(),
                 changeMinor: record.cash.changeMinor.toString(),
               }),
+        slipDifference: slipDifferenceView(slipDifference),
       });
     try {
+      // Batch 70: whether this staff member may record a paper slip difference above the limit.
+      let manager = false;
       // WP-2423: one authorized run. The staff member and the counter-order permission are
       // resolved in full once at the start and once more before the commit (inside this
       // transaction, so a permission withdrawn or Session ended meanwhile records nothing). The
@@ -527,6 +600,12 @@ export function createMerchantCardMachinePayment(options: {
                 session.sessionReference,
               ).catch(onlyRefusal(() => fail("CARD_MACHINE_PERMISSION_DENIED")));
               if ((await current.allowed()) !== true) return fail("CARD_MACHINE_PERMISSION_DENIED");
+              // Batch 70: a paper slip's amount above the staff limit is a manager's to record;
+              // asked only when the payment says what its slip took.
+              manager =
+                command.slip !== null &&
+                (await current.authorizeAction(paperSlipDifferenceManagerPermission))?.effect ===
+                  "Allow";
               return current;
             },
             recheck: async (current) => (await current.allowed()) === true,
@@ -555,7 +634,11 @@ export function createMerchantCardMachinePayment(options: {
                 prior.orderBatchReference !== command.orderBatchReference
               )
                 return fail("CARD_MACHINE_IDEMPOTENCY_CONFLICT");
-              return reply("AlreadyRecorded", prior);
+              return reply(
+                "AlreadyRecorded",
+                prior,
+                await payments.slipDifference(tx, prior.cardMachinePaymentReference),
+              );
             }
             const recordedAt = parsePaymentInstant(now());
             const takenAt =
@@ -640,6 +723,31 @@ export function createMerchantCardMachinePayment(options: {
               command.tenderedMinor === null
                 ? null
                 : planCounterCashTender(preparation, BigInt(command.tenderedMinor));
+            // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): what the paper slip took against what the
+            // order takes (the card charge, or the cash total); the payment stays the order's.
+            const systemTakenMinor = preparation.total.amountMinor + (cash?.roundingMinor ?? 0n);
+            let slipDifference: PaperSlipDifference | null = null;
+            if (command.slip !== null)
+              try {
+                slipDifference = planPaperSlipDifference({
+                  slipTakenMinor: BigInt(command.slip.takenMinor),
+                  systemTakenMinor,
+                  reason: command.slip.reason,
+                  tender: cash === null ? "CardMachine" : "Cash",
+                  manager,
+                });
+              } catch (error) {
+                if (error instanceof CardMachinePaymentError) {
+                  if (error.code === "CARD_MACHINE_SLIP_AMOUNT_DIFFERS")
+                    return fail("CARD_MACHINE_SLIP_AMOUNT_DIFFERS", systemTakenMinor.toString());
+                  if (error.code === "CARD_MACHINE_SLIP_DIFFERENCE_NEEDS_MANAGER")
+                    return fail(
+                      "CARD_MACHINE_SLIP_DIFFERENCE_NEEDS_MANAGER",
+                      systemTakenMinor.toString(),
+                    );
+                }
+                throw error;
+              }
             const record = parseCardMachinePaymentRecord({
               tenantReference: scope.tenantReference,
               brandReference: scope.brandReference,
@@ -671,8 +779,18 @@ export function createMerchantCardMachinePayment(options: {
               return fail("CARD_MACHINE_NOT_PAYABLE");
             const saved = await payments.record(tx, record, {
               slipConfirmation: command.slipConfirmation,
+              slipDifference:
+                slipDifference === null
+                  ? null
+                  : { difference: slipDifference, auditReference: options.nextReference() },
             });
-            return reply(saved.status === "Created" ? "Recorded" : "AlreadyRecorded", saved.record);
+            return reply(
+              saved.status === "Created" ? "Recorded" : "AlreadyRecorded",
+              saved.record,
+              saved.status === "Created"
+                ? slipDifference
+                : await payments.slipDifference(tx, saved.record.cardMachinePaymentReference),
+            );
           },
         ),
       );

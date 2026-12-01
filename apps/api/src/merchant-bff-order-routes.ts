@@ -814,6 +814,8 @@ export function installMerchantOrderRoutes(
           recordedAt: result.recordedAt,
           // WP-2423 M52: a cash payment's cash total, what was handed over and the change.
           ...(result.cash == null ? {} : { cash: result.cash }),
+          // Batch 70: a paper slip that took another amount, as recorded with the payment.
+          ...(result.slipDifference == null ? {} : { slipDifference: result.slipDifference }),
           // D1: whether the server accepted it with the payment (it is then in the kitchen).
           acceptance: result.acceptance ?? "NotAccepted",
         });
@@ -829,7 +831,9 @@ export function installMerchantOrderRoutes(
           .status(status)
           .set("Cache-Control", NO_STORE)
           .json(
-            error.code === "CARD_MACHINE_AMOUNT_CHANGED"
+            error.code === "CARD_MACHINE_AMOUNT_CHANGED" ||
+              error.code === "CARD_MACHINE_SLIP_AMOUNT_DIFFERS" ||
+              error.code === "CARD_MACHINE_SLIP_DIFFERENCE_NEEDS_MANAGER"
               ? { error: code, totalMinor: error.totalMinor }
               : error.code === "CARD_MACHINE_SLIP_ALREADY_RECORDED" &&
                   error.slipOrderNumber !== null

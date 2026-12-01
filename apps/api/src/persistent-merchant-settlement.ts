@@ -509,6 +509,12 @@ export function createPersistentMerchantSettlement(options: {
               amountMinor: back.amountMinor.toString(),
               currencyCode: "CAD" as const,
             },
+            // WP-2423 batch 70 (DEC-PAPER-SLIP-AMOUNT): paper slips that took another amount.
+            paperSlipDifference: {
+              count: summary.slipDifferenceCount,
+              amountMinor: summary.slipDifferenceMinor.toString(),
+              currencyCode: "CAD" as const,
+            },
           };
         }),
       // DEC-DINE-IN-PAY-LATER (decision 4): bills written off when the guests left unpaid.
@@ -644,7 +650,18 @@ export function createPersistentMerchantSettlement(options: {
               amountMinor: back.amountMinor.toString(),
               currencyCode: "CAD" as const,
             },
-            netMinor: (cash.amountMinor - cash.refundedMinor + back.amountMinor).toString(),
+            // Batch 70: a paper cash slip that took another amount is in the drawer as taken.
+            paperSlipDifference: {
+              count: counter.slipDifferenceCount,
+              amountMinor: counter.slipDifferenceMinor.toString(),
+              currencyCode: "CAD" as const,
+            },
+            netMinor: (
+              cash.amountMinor -
+              cash.refundedMinor +
+              back.amountMinor +
+              counter.slipDifferenceMinor
+            ).toString(),
             recordedAfterOutageCount: cash.backEntered,
           };
         }),
