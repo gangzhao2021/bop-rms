@@ -2733,10 +2733,97 @@ describe("batch 74 (v15 b73 live, DEMO Store 2 order 10): a table paid three way
     expect(paidSide).toBe(orderedSide);
   });
 
+  // Batch 75 (v15 b74 live, B74G A order 12): the same three rounds; the guest was told the cash
+  // round "is being refunded to the card that paid". Each round now says how it was taken, and the
+  // table what staff still give back in cash and refund on the card machine.
+  const tenders = new Map([
+    [id(70), "CardMachine" as const],
+    [id(80), "Cash" as const],
+  ]);
+  it("batch 75: each round says how staff took it, and the cash round its rounding", () => {
+    const view = composeCustomerDiningSession(
+      facts({
+        ...tableRounds,
+        roundTenders: tenders,
+        delivery: new Map([
+          [id(61), { phase: "Submitted" as const, deliveredQuantity: 0 }],
+          [id(71), { phase: "Submitted" as const, deliveredQuantity: 0 }],
+          [id(81), { phase: "Submitted" as const, deliveredQuantity: 0 }],
+        ]),
+      }),
+    );
+    expect(view.rounds.map((round) => [round.paidWith, round.cashRounding])).toEqual([
+      [undefined, undefined],
+      ["CardMachine", undefined],
+      ["Cash", cad(-2n)],
+    ]);
+    // What the drawer took: $7.77 − $0.02.
+    expect(view.rounds[2]?.itemsTotal.amountMinor).toBe(777n);
+    expect(view.summary).not.toHaveProperty("cashToGiveBack");
+    expect(view.summary).not.toHaveProperty("cardMachineToRefund");
+  });
+
+  it("batch 75: cancelled, the cash and card-machine refunds still to make are said apart", () => {
+    const step = (cashBack: boolean, cardBack: boolean) =>
+      composeCustomerDiningSession(
+        facts({
+          ...tableRounds,
+          roundTenders: tenders,
+          delivery: cancelled,
+          staffCancellations: new Map([
+            [id(60), { reason: "GuestLeft" as const, refundedMinor: 537n, pendingMinor: 0n }],
+            [
+              id(70),
+              {
+                reason: "GuestLeft" as const,
+                refundedMinor: cardBack ? 890n : 0n,
+                pendingMinor: cardBack ? 0n : 890n,
+              },
+            ],
+            [
+              id(80),
+              {
+                reason: "GuestLeft" as const,
+                refundedMinor: cashBack ? 775n : 0n,
+                pendingMinor: cashBack ? 0n : 775n,
+              },
+            ],
+          ]),
+          refunds: {
+            confirmedMinor: 537n + (cardBack ? 890n : 0n) + (cashBack ? 775n : 0n),
+            pendingMinor: (cardBack ? 0n : 890n) + (cashBack ? 0n : 775n),
+          },
+        }),
+      );
+    const cancelledView = step(false, false);
+    expect(cancelledView.summary?.cashToGiveBack).toEqual(cad(775n));
+    expect(cancelledView.summary?.cardMachineToRefund).toEqual(cad(890n));
+    expect(cancelledView.summary?.refundPending).toEqual(cad(1665n));
+    expect(cancelledView.rounds.map((round) => [round.payment, round.paidWith])).toEqual([
+      ["Refunded", undefined],
+      ["RefundPending", "CardMachine"],
+      ["RefundPending", "Cash"],
+    ]);
+    expect(cancelledView.rounds[2]?.cashRounding).toEqual(cad(-2n));
+    const cashBack = step(true, false);
+    expect(cashBack.summary).not.toHaveProperty("cashToGiveBack");
+    expect(cashBack.summary?.cardMachineToRefund).toEqual(cad(890n));
+    expect(cashBack.rounds[2]?.payment).toBe("Refunded");
+    const allBack = step(true, true);
+    expect(allBack.summary).not.toHaveProperty("cashToGiveBack");
+    expect(allBack.summary).not.toHaveProperty("cardMachineToRefund");
+  });
+
   it("a merged table keeps each round's cash rounding", () => {
     const own = facts({ ...tableRounds, roundCashRounding: new Map() }).order;
     const merged = facts({ roundCashRounding: new Map([[id(80), -2n]]) }).order;
     if (own === null || merged === null) throw new Error("no order");
     expect(mergeBillOrderFacts(own, [merged]).roundCashRounding).toEqual(new Map([[id(80), -2n]]));
+    const ownTender = facts({ ...tableRounds }).order;
+    const mergedTender = facts({ roundTenders: new Map([[id(80), "Cash" as const]]) }).order;
+    if (ownTender === null || mergedTender === null) throw new Error("no order");
+    expect(mergeBillOrderFacts(ownTender, [mergedTender]).roundTenders).toEqual(
+      new Map([[id(80), "Cash"]]),
+    );
   });
 });

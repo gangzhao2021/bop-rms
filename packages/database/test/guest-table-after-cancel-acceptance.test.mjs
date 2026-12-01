@@ -393,6 +393,11 @@ it("the guest's table page after staff cancelled and gave back a card-machine an
         const minor = (value) => (value === undefined ? null : value.amountMinor);
         return {
           rounds: rounds.map((round) => [round.roundNumber, round.status, round.payment]),
+          // Batch 75 (v15 b74 live, B74G A): how staff took each round, a cash round's rounding,
+          // and what staff still give back in cash or refund on the card machine.
+          tenders: rounds.map((round) => [round.paidWith ?? null, minor(round.cashRounding)]),
+          cashToGiveBack: minor(summary.cashToGiveBack),
+          cardMachineToRefund: minor(summary.cardMachineToRefund),
           ordered: minor(summary.ordered?.total),
           cashRounding: minor(summary.cashRounding),
           paid: minor(summary.paid),
@@ -408,6 +413,12 @@ it("the guest's table page after staff cancelled and gave back a card-machine an
           [1, "Queued", "Paid"],
           [2, "Queued", "Paid"],
         ],
+        tenders: [
+          ["CardMachine", null],
+          ["Cash", "-2"],
+        ],
+        cashToGiveBack: null,
+        cardMachineToRefund: null,
         ordered: "1470",
         cashRounding: "-2",
         paid: "1665",
@@ -470,6 +481,14 @@ it("the guest's table page after staff cancelled and gave back a card-machine an
           [1, "StoreCancelled", "RefundPending"],
           [2, "StoreCancelled", "RefundPending"],
         ],
+        // The guest is told staff give the cash back and refund on the machine, never that it
+        // is on its way to "the card that paid".
+        tenders: [
+          ["CardMachine", null],
+          ["Cash", "-2"],
+        ],
+        cashToGiveBack: "775",
+        cardMachineToRefund: "890",
         ordered: "0",
         cashRounding: null,
         paid: "1665",
@@ -490,16 +509,39 @@ it("the guest's table page after staff cancelled and gave back a card-machine an
             refundedAt: null,
           },
         });
-      assert.deepEqual(
-        [(await refund(first, "REF 890")).amountMinor, (await refund(second, null)).amountMinor],
-        ["890", "775"],
-      );
+      // Batch 75: the cash first, as staff did on v15 order 12; the card machine's still to make.
+      assert.equal((await refund(second, null)).amountMinor, "775");
+      assert.deepEqual(await guestTable(), {
+        rounds: [
+          [1, "StoreCancelled", "RefundPending"],
+          [2, "StoreCancelled", "Refunded"],
+        ],
+        tenders: [
+          ["CardMachine", null],
+          ["Cash", "-2"],
+        ],
+        cashToGiveBack: null,
+        cardMachineToRefund: "890",
+        ordered: "0",
+        cashRounding: null,
+        paid: "1665",
+        refunded: "775",
+        refundPending: "890",
+        due: "0",
+      });
+      assert.equal((await refund(first, "REF 890")).amountMinor, "890");
       // Paid, given back, nothing on order and nothing owed: 1665 − 1665 = 0, to the cent.
       assert.deepEqual(await guestTable(), {
         rounds: [
           [1, "StoreCancelled", "Refunded"],
           [2, "StoreCancelled", "Refunded"],
         ],
+        tenders: [
+          ["CardMachine", null],
+          ["Cash", "-2"],
+        ],
+        cashToGiveBack: null,
+        cardMachineToRefund: null,
         ordered: "0",
         cashRounding: null,
         paid: "1665",

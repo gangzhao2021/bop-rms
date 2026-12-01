@@ -15,8 +15,12 @@ import {
   type CustomerDiningSessionFacts,
 } from "../src/customer-dining-session-read.js";
 
-/** Before the cancel, after it (card and cash still to give back), and once all went back. */
-export type GuestTableAfterCancelStage = "taken" | "cancelled" | "given-back";
+/**
+ * Before the cancel, after it (card and cash still to give back), once staff gave the cash back
+ * (batch 75: the card machine's refund still to make, as v15 order 12 went), and once all went
+ * back.
+ */
+export type GuestTableAfterCancelStage = "taken" | "cancelled" | "cash-back" | "given-back";
 
 const ref = (n: number) => "0198b074-0000-7000-8000-" + n.toString(16).padStart(12, "0");
 const cad = (amountMinor: bigint) => ({ amountMinor, currencyCode: "CAD" });
@@ -34,7 +38,11 @@ export function guestTableAfterCancelFacts(
   // What Payment gave back so far: the phone's online refund once confirmed; the card machine's
   // and the drawer's once staff record them (until then, to give back).
   const back = (round: 0 | 1 | 2) =>
-    !cancelled ? null : round === 0 || stage === "given-back" ? "Refunded" : "Pending";
+    !cancelled
+      ? null
+      : round === 0 || stage === "given-back" || (round === 2 && stage === "cash-back")
+        ? "Refunded"
+        : "Pending";
   const taken = [537n, 890n, 775n] as const;
   const staffCancellations = new Map(
     cancelled
@@ -100,6 +108,11 @@ export function guestTableAfterCancelFacts(
       ),
       // Payment's card-machine record of round 3: $7.77, the drawer took $7.75.
       roundCashRounding: new Map([[ref(0x80), -2n]]),
+      // Batch 75: Payment's card-machine records say how staff took rounds 2 and 3.
+      roundTenders: new Map([
+        [ref(0x70), "CardMachine" as const],
+        [ref(0x80), "Cash" as const],
+      ]),
       payments: taken.map((amount) => ({ status: "Succeeded" as const, amount: cad(amount) })),
       refunds: { confirmedMinor: refunded, pendingMinor: pending },
     },

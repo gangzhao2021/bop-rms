@@ -226,6 +226,12 @@ export class CustomerDiningSessionHandler {
                 }),
             // Batch 61: a round on a closed bill that guests paying by dish paid some of.
             ...(round.partlyPaid === true ? { partlyPaid: true } : {}),
+            // Batch 75 (v15 b74 live): staff took it at the table on the card machine or in
+            // cash, and a cash round's rounding, so a cancelled one says how it goes back.
+            ...(round.paidWith === undefined ? {} : { paidWith: round.paidWith }),
+            ...(round.cashRounding === undefined
+              ? {}
+              : { cashRounding: money(round.cashRounding) }),
           })),
           summary:
             view.summary === null
@@ -239,6 +245,13 @@ export class CustomerDiningSessionHandler {
                     : { paidAfterRefunds: money(view.summary.paidAfterRefunds) }),
                   refunded: money(view.summary.refunded),
                   refundPending: money(view.summary.refundPending),
+                  // Batch 75: of it, the cash to give back and the card-machine refunds to make.
+                  ...(view.summary.cashToGiveBack === undefined
+                    ? {}
+                    : { cashToGiveBack: money(view.summary.cashToGiveBack) }),
+                  ...(view.summary.cardMachineToRefund === undefined
+                    ? {}
+                    : { cardMachineToRefund: money(view.summary.cardMachineToRefund) }),
                   due: money(view.summary.due),
                   // Batch 54 (v15 b53 live): staff closed the bill (the guests left and the rest
                   // was written off). Without it every guest phone said the table paid in full.

@@ -166,12 +166,16 @@ const everyRound: Every<Round> = {
   refundPending: cad(1n),
   paymentRefund: { state: "Partly", yourPaidAfterRefunds: cad(613n) },
   partlyPaid: true,
+  paidWith: "Cash",
+  cashRounding: cad(-2n),
 };
 const everySummary: Every<Summary> = {
   paid: cad(1413n),
   paidAfterRefunds: cad(613n),
   refunded: cad(0n),
   refundPending: cad(0n),
+  cashToGiveBack: cad(1n),
+  cardMachineToRefund: cad(1n),
   due: cad(0n),
   closedByStaff: true,
   splitParts: { count: null, paid: 1 },
@@ -461,6 +465,7 @@ describe("batch 74: a round taken in cash at a pay-first table sends its cash ro
           ],
         ]),
         roundCashRounding: new Map([["b3", -2n]]),
+        roundTenders: new Map([["b3", "Cash"]]),
         payments: [{ status: "Succeeded", amount: { amountMinor: 775n, currencyCode: "CAD" } }],
         refunds: { confirmedMinor: cancelled ? 775n : 0n, pendingMinor: 0n },
       },
@@ -479,5 +484,11 @@ describe("batch 74: a round taken in cash at a pay-first table sends its cash ro
     expect(Object.hasOwn(summary, "cashRounding")).toBe(false);
     expect([summary.paid, summary.refunded]).toEqual([cash("775"), cash("775")]);
     expect((summary.ordered as Record<string, unknown>).total).toEqual(cash("0"));
+  });
+  // Batch 75 (v15 b74 live, B74G A): the round says it was taken in cash, with its rounding.
+  it("batch 75: the cash round sends how it was taken and its rounding", async () => {
+    const reply = await serve(() => read(false));
+    const [round] = reply.rounds as Record<string, unknown>[];
+    expect([round?.paidWith, round?.cashRounding]).toEqual(["Cash", cash("-2")]);
   });
 });

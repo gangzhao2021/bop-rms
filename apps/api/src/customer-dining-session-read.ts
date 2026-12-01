@@ -168,6 +168,12 @@ export interface CustomerDiningSessionFacts {
      */
     readonly roundCashRounding?: ReadonlyMap<string, bigint>;
     /**
+     * Batch 75 (v15 b74 live, B74G A): the rounds staff took at the table on the card machine or
+     * in cash (a round's own payment, never the table's one payment at the end), by round. A round
+     * staff cancel goes back the same way: on the machine, or from the drawer.
+     */
+    readonly roundTenders?: ReadonlyMap<string, CustomerRoundTender>;
+    /**
      * v15 2026-11-02: a table paying at the end, from the table's bill (what the pay panel and staff
      * read), so the summary can never owe a different amount from them: still owed, what points and
      * what staff (comps, discounts) took off, tax included, and the bill's tax rounding.
@@ -296,6 +302,8 @@ export type DiningRoundStatus =
   | "Served"
   /** WP-2423 item 8 ⑤: waits for staff before it goes to the kitchen (not owed yet). */
   | "WaitingForStaff";
+/** Batch 75: how staff took a round at the table (absent: paid on a phone, or not yet paid). */
+export type CustomerRoundTender = "CardMachine" | "Cash";
 export type DiningRoundPayment =
   | "Paid"
   | "Awaiting"
@@ -402,6 +410,17 @@ export interface CustomerDiningSessionView {
      * nobody paid any of it (it is not charged at all).
      */
     readonly partlyPaid?: true;
+    /**
+     * Batch 75 (v15 b74 live, B74G A): staff took this round at the table on the card machine or
+     * in cash. A cancelled one is refunded on the machine or given back in cash, never to "the
+     * card that paid" online. Absent: paid on a phone (or not paid).
+     */
+    readonly paidWith?: CustomerRoundTender;
+    /**
+     * Batch 75: a round taken in cash, what rounding to the nickel moved it by (never zero), so
+     * the round says what the drawer took and gave back ($7.77 − $0.02 = $7.75).
+     */
+    readonly cashRounding?: CustomerMoney;
   }[];
   /** Null until the table has ordered. Due is the item total of rounds still waiting for payment. */
   readonly summary: null | {
@@ -414,6 +433,13 @@ export interface CustomerDiningSessionView {
     readonly paidAfterRefunds?: CustomerMoney;
     readonly refunded: CustomerMoney;
     readonly refundPending: CustomerMoney;
+    /**
+     * Batch 75 (v15 b74 live, B74G A): of `refundPending`, what staff still give back in cash and
+     * still refund on the card machine for rounds they cancelled (each absent while nothing). The
+     * rest is on its way to a card online.
+     */
+    readonly cashToGiveBack?: CustomerMoney;
+    readonly cardMachineToRefund?: CustomerMoney;
     readonly due: CustomerMoney;
     readonly closedByStaff?: true;
     /** WP-2423 item 8 ④: the table pays in parts (count, how many are paid). */
@@ -889,12 +915,17 @@ export function composeCustomerDiningSession(
   const ordered = { subtotal: 0n, tax: 0n, total: 0n };
   // Batch 74: the cash rounding of the rounds still on order (a cancelled one went back whole).
   let roundsCashRounding = 0n;
+  // Batch 75: what staff still give back from the drawer or refund on the machine.
+  const atTablePending = { Cash: 0n, CardMachine: 0n };
   const rounds = order.batches.map((batch, index) => {
     const reference = batch.orderBatchReference;
     const mine = order.authorship.get(reference);
     if (mine === undefined || batch.items.length === 0) return unavailable();
     const unpaidCancelled = order.unpaidCancellations.has(reference);
     const staff = order.staffCancellations.get(reference);
+    const tender = order.roundTenders?.get(reference);
+    if (staff !== undefined && tender !== undefined) atTablePending[tender] += staff.pendingMinor;
+    const tenderRounding = tender === "Cash" ? (order.roundCashRounding?.get(reference) ?? 0n) : 0n;
     const roundRefunded = staff !== undefined && staff.refundedMinor + staff.pendingMinor > 0n;
     // A round staff cancelled on a table paying at the end, before it paid, was never charged.
     const roundNotCharged =
@@ -1196,6 +1227,9 @@ export function composeCustomerDiningSession(
       order.dishPaidRounds?.has(reference) === true
         ? { partlyPaid: true as const }
         : {}),
+      // Batch 75: how staff took it at the table, and the cash rounding of a cash round.
+      ...(tender === undefined ? {} : { paidWith: tender }),
+      ...(tenderRounding === 0n ? {} : { cashRounding: money(tenderRounding) }),
     });
   });
   // b22 (DEC-TAX-WHOLE-RECEIPT): a table paying at the end ordered what its one receipt says — the
@@ -1222,6 +1256,7 @@ export function composeCustomerDiningSession(
   // amount after all of it went back to the card; the table now says what it paid after refunds.
   const tableRefunded = order.tableSettlement?.refundedMinor ?? 0n;
   if (tableRefunded < 0n || refunded + refundPending + tableRefunded > paid) return unavailable();
+  if (atTablePending.Cash + atTablePending.CardMachine > refundPending) return unavailable();
   return Object.freeze({
     tableLabel: facts.tableLabel,
     orderNumber: order.orderNumber,
@@ -1254,6 +1289,10 @@ export function composeCustomerDiningSession(
       ...(tableRefunded === 0n ? {} : { paidAfterRefunds: money(paid - tableRefunded) }),
       refunded: money(refunded),
       refundPending: money(refundPending),
+      ...(atTablePending.Cash === 0n ? {} : { cashToGiveBack: money(atTablePending.Cash) }),
+      ...(atTablePending.CardMachine === 0n
+        ? {}
+        : { cardMachineToRefund: money(atTablePending.CardMachine) }),
       due: money(due + (order.tableBill?.owedMinor ?? 0n)),
       ...(order.tableBill?.closedByStaff === true ? { closedByStaff: true } : {}),
       // v15 b12: a split with nothing paid on a bill that now owes nothing (every dish comped)
@@ -2012,6 +2051,17 @@ function postgresDependencies(
             );
             return roundCashRounding.size === 0 ? {} : { roundCashRounding };
           })(),
+          // Batch 75 (v15 b74 live): how staff took each round at the table.
+          ...(cardMachinePayments.length === 0
+            ? {}
+            : {
+                roundTenders: new Map(
+                  cardMachinePayments.map((entry) => [
+                    String(entry.payment.orderBatchReference),
+                    entry.payment.cash === undefined ? ("CardMachine" as const) : ("Cash" as const),
+                  ]),
+                ),
+              }),
           unpaidCancellations,
           guestStoppedRounds,
           staffCancellations,
@@ -2224,7 +2274,8 @@ export function mergeBillOrderFacts(
     orderAgain = maps((facts) => facts.orderAgain),
     itemPrices = maps((facts) => facts.itemPrices),
     roundPaymentRefunds = maps((facts) => facts.roundPaymentRefunds),
-    roundCashRounding = maps((facts) => facts.roundCashRounding);
+    roundCashRounding = maps((facts) => facts.roundCashRounding),
+    roundTenders = maps((facts) => facts.roundTenders);
   return {
     ...own,
     batches: all
@@ -2250,6 +2301,7 @@ export function mergeBillOrderFacts(
     ...(own.itemPrices === undefined ? {} : { itemPrices }),
     ...(roundPaymentRefunds.size === 0 ? {} : { roundPaymentRefunds }),
     ...(roundCashRounding.size === 0 ? {} : { roundCashRounding }),
+    ...(roundTenders.size === 0 ? {} : { roundTenders }),
     payments: all.flatMap((facts) => facts.payments),
     refunds: {
       confirmedMinor: all.reduce((sum, facts) => sum + facts.refunds.confirmedMinor, 0n),
