@@ -8,6 +8,7 @@ import {
   CounterOrderClientError,
   createCounterOrderClient,
   type RecordedCardPayment,
+  type RoundPaymentDue,
   type SlipConfirmation,
 } from "./staff-order-entry.js";
 import { PaperSlipConfirm } from "./PaperSlipConfirm.js";
@@ -80,6 +81,7 @@ export function StaffRoundPaymentAction({
   label,
   counterStyle = false,
   onOpenChange,
+  loadRoundDue,
 }: {
   readonly csrf: string;
   readonly fetcher?: typeof fetch | undefined;
@@ -110,6 +112,13 @@ export function StaffRoundPaymentAction({
    * counter page puts the menu away while a resumed order is charged, as after a first send.
    */
   readonly onOpenChange?: ((open: boolean) => void) | undefined;
+  /**
+   * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): a guest's unpaid round (or a staff round)
+   * read with what the server says about it on opening: the amount, the tip the guest chose,
+   * whether cash may be taken here and whether the guest started paying on their phone. Used in
+   * place of `loadAmountDue`.
+   */
+  readonly loadRoundDue?: ((signal: AbortSignal) => Promise<RoundPaymentDue | null>) | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const openChange = useRef(onOpenChange);
@@ -129,6 +138,8 @@ export function StaffRoundPaymentAction({
   const [paidAt, setPaidAt] = useState("");
   const [amount, setAmount] = useState(amountDueMinor);
   const [reading, setReading] = useState<"Idle" | "Reading" | "Failed" | "NotDue">("Idle");
+  // Batch 70: what the server said about the round when the form opened (guest rounds).
+  const [roundDue, setRoundDue] = useState<RoundPaymentDue | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   // WP-2423 (v15 fabf0261): the server refused the paid-at itself; staff correct it in its field.
@@ -153,6 +164,29 @@ export function StaffRoundPaymentAction({
   }, [focusPaidAt]);
   const paperInstant = recordedAfterOutage ? paidAtInstant(paidAt, Date.now(), timeZone) : null;
   const readAmount = () => {
+    if (loadRoundDue !== undefined) {
+      read.current?.abort();
+      const controller = new AbortController();
+      read.current = controller;
+      setReading("Reading");
+      loadRoundDue(controller.signal)
+        .then((due) => {
+          if (controller.signal.aborted) return;
+          // Paid on the phone meanwhile: nothing to charge here.
+          if (due === null || due.phonePayment === "Paid") {
+            setRoundDue(due);
+            setReading("NotDue");
+          } else {
+            setRoundDue(due);
+            setAmount(due.totalMinor);
+            setReading("Idle");
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setReading("Failed");
+        });
+      return;
+    }
     if (loadAmountDue === undefined) return;
     read.current?.abort();
     const controller = new AbortController();
@@ -194,22 +228,26 @@ export function StaffRoundPaymentAction({
     return (
       <div className="staff-round-payment" role="status">
         <p>
-          {reading === "NotDue"
-            ? recordedAfterOutage
-              ? // DEC-PAPER-ORDER-PAID-AT-SEND: a paper order is recorded or taken off, never charged.
-                t(
-                  "This paper order's payment is no longer waiting to be recorded (already recorded, or it was entered again). The list will update.",
-                )
-              : subject === "order"
-                ? t(
-                    "This order is no longer waiting for a card-machine payment (paid or released). The list will update.",
+          {reading === "NotDue" && roundDue?.phonePayment === "Paid"
+            ? t(
+                "The guest already paid for this round on their phone. Don't charge it. The order list will update.",
+              )
+            : reading === "NotDue"
+              ? recordedAfterOutage
+                ? // DEC-PAPER-ORDER-PAID-AT-SEND: a paper order is recorded or taken off, never charged.
+                  t(
+                    "This paper order's payment is no longer waiting to be recorded (already recorded, or it was entered again). The list will update.",
                   )
-                : t(
-                    "This round is no longer waiting for a card-machine payment. The order list will update.",
-                  )
-            : reading === "Failed" || loadAmountDue === undefined
-              ? t("Couldn't read the amount to charge. Try again.")
-              : t("Reading the amount to charge…")}
+                : subject === "order"
+                  ? t(
+                      "This order is no longer waiting for a card-machine payment (paid or released). The list will update.",
+                    )
+                  : t(
+                      "This round is no longer waiting for a card-machine payment. The order list will update.",
+                    )
+              : reading === "Failed" || (loadAmountDue === undefined && loadRoundDue === undefined)
+                ? t("Couldn't read the amount to charge. Try again.")
+                : t("Reading the amount to charge…")}
         </p>
         <div className="card-actions">
           {reading === "Failed" ? (
@@ -237,7 +275,9 @@ export function StaffRoundPaymentAction({
         </div>
       </div>
     );
-  const inCash = subject === "order" && tender === "Cash";
+  // Batch 70: a guest's round of a pay-first table may be paid in cash at the table too.
+  const cashHere = subject === "order" || roundDue?.cashAllowed === true;
+  const inCash = cashHere && tender === "Cash";
   // DEC-PAPER-ORDER-PAID-AT-SEND decision 2: a paper order's cash was taken, and its change given,
   // during the outage. Its cash total is what is recorded (no cash received to type, no change),
   // the same as when it is recorded with the send or on the counter's own step.
@@ -378,13 +418,32 @@ export function StaffRoundPaymentAction({
       ) : (
         <p>
           {cash !== null && !recordedAfterOutage
-            ? t(
-                "Take {amount} in cash (rounded to 5 cents), count it, then record it here. The kitchen starts this order once it is recorded.",
-                { amount: cad(cash.cashDueMinor.toString()) },
-              )
+            ? subject === "round"
+              ? t(
+                  "Take {amount} in cash (rounded to 5 cents), count it, then record it here. The kitchen starts this round once it is recorded.",
+                  { amount: cad(cash.cashDueMinor.toString()) },
+                )
+              : t(
+                  "Take {amount} in cash (rounded to 5 cents), count it, then record it here. The kitchen starts this order once it is recorded.",
+                  { amount: cad(cash.cashDueMinor.toString()) },
+                )
             : chargeFirstText(amount, subject, recordedAfterOutage)}
         </p>
       )}
+      {roundDue !== null && !roundDue.enteredByStaff && BigInt(roundDue.tipMinor) > 0n ? (
+        <p className="field-hint">
+          {t("Includes the {tip} tip the guest chose on their phone.", {
+            tip: cad(roundDue.tipMinor),
+          })}
+        </p>
+      ) : null}
+      {roundDue?.phonePayment === "Started" ? (
+        <p className="order-accept-by" data-tier="warning" role="note">
+          {t(
+            "The guest started paying on their phone. Ask them first. Recording it here stops their phone payment, so they can't pay twice.",
+          )}
+        </p>
+      ) : null}
       {/* Batch 63 (CK-03): the counter row already says the time, once. */}
       {payBy !== null && !counterStyle
         ? (() => {
@@ -406,7 +465,7 @@ export function StaffRoundPaymentAction({
             );
           })()
         : null}
-      {subject === "order" ? (
+      {cashHere ? (
         <fieldset className="counter-order__tender" disabled={busy || cashUnanswered}>
           <legend>
             {recordedAfterOutage ? t("How it was paid during the outage") : t("How the guest pays")}

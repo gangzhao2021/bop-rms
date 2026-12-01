@@ -1474,7 +1474,10 @@ it("WP-2423: warns staff before an unpaid dine-in round is cancelled and says so
   expect(failed).toMatch(
     /<p class="order-workbench-closed" role="note"><span class="order-accept-by" data-tier="urgent">Payment failed · will be cancelled automatically at 20:30<\/span>/u,
   );
-  expect(failed).toContain("Don&#x27;t prepare it; it will not be charged.");
+  // Batch 70 (gap G13): staff who take payments are told they can still take it here.
+  expect(failed).toContain(
+    "Don&#x27;t prepare it yet: the guest&#x27;s card was declined on their phone. They can try another card, or take it below on the card machine or in cash.",
+  );
   expect(failed).not.toContain("Acceptance: Not accepted");
   // Plain words, never internal codes.
   // Owner 2026-10-26: the type and channel are said once (row and panel header), not repeated.
@@ -2556,16 +2559,16 @@ describe("v15 M176: a table merged into another on the Orders list", () => {
 });
 
 it("WP-2423 item 2: staff are told what to do when a guest's phone can't start the payment", () => {
-  const canCancel = unpaidGuestRoundGuidance(true);
+  // Batch 70 (gap G13): the round is taken on the card machine or in cash on the order; it is no
+  // longer cancelled and entered again.
+  const canCancel = unpaidGuestRoundGuidance(true, true);
   expect(canCancel).toContain("cancel it below");
   expect(canCancel).toContain(
-    "If their phone can't start the payment, cancel this round, take the order for the table and charge it on the card machine.",
+    "If they'd rather pay you, or their phone can't start the payment, take it below on the card machine or in cash; nothing is entered again.",
   );
-  const cannot = unpaidGuestRoundGuidance(false);
+  const cannot = unpaidGuestRoundGuidance(false, true);
   expect(cannot).toContain("ask a manager to cancel it");
-  expect(cannot).toContain(
-    "If their phone can't start the payment, ask a manager to cancel this round, then take the order for the table and charge it on the card machine.",
-  );
+  expect(cannot).not.toContain("take the order for the table");
 });
 
 it("M108: staff remove a guest's contact at the guest's request, after a confirm that names it", () => {

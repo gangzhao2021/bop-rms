@@ -368,14 +368,14 @@ export function guestRoundPaymentNotice(
     ? {
         tier: "urgent",
         text: t(
-          "{minutes} min left: {names} {verb} paid. Ask the guest to finish paying on their phone by {at}, or it is cancelled.",
+          "{minutes} min left: {names} {verb} paid. Ask the guest to finish paying on their phone, or take it on the card machine or in cash on the table's order, by {at}, or it is cancelled.",
           { minutes: String(minutes), names: names, verb: verb, at: at },
         ),
       }
     : {
         tier: "warning",
         text: t(
-          "{names} {verb} paid yet. The guest pays on their phone (their table page has a pay button); unpaid at {at}, it is cancelled and nobody is charged. If their phone can't start the payment, cancel this round, take the order for the table and charge it on the card machine.",
+          "{names} {verb} paid yet. The guest pays on their phone (their table page has a pay button); unpaid at {at}, it is cancelled and nobody is charged. If they'd rather pay you, or their phone can't start the payment, take it on the card machine or in cash on the table's order; nothing is entered again.",
           { names: names, verb: verb, at: at },
         ),
       };
@@ -2426,6 +2426,15 @@ function TablePanel({
         <p className="table-panel__notice-action">
           <Link to={`/operations/orders/${table.session.orderReference}`}>
             {t("Open the order to accept it")}
+          </Link>
+        </p>
+      ) : null}
+      {table.guestRoundsAwaitingPayment.length > 0 && table.session?.orderReference ? (
+        // WP-2423 batch 70 (gap G13): the round is taken on the card machine or in cash on the
+        // table's order, where its amount and payment form are.
+        <p className="table-panel__notice-action">
+          <Link to={`/operations/orders/${table.session.orderReference}`}>
+            {t("Take payment on the table's order")}
           </Link>
         </p>
       ) : null}

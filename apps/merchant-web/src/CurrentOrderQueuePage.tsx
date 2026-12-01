@@ -103,6 +103,7 @@ import { useStaffSessionLive } from "./staff-session-reads.js";
 import { browserOffline, useStaleRetry } from "./stale-read.js";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { StaffRoundPaymentAction } from "./StaffRoundPaymentAction.js";
+import { createCounterOrderClient } from "./staff-order-entry.js";
 import { CounterCancelAction, counterCancelReasonText } from "./CounterCancelAction.js";
 import {
   orderChannel,
@@ -2424,14 +2425,25 @@ export function acceptanceCloseControl(
       ? "RefuseAndRefund"
       : null;
 }
-export function unpaidGuestRoundGuidance(canCancel: boolean): string {
-  return canCancel
+/**
+ * WP-2423 item 2, batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT, gap G13): what staff do with a guest's
+ * round nobody paid for. Staff who take orders take its payment here on the card machine or in
+ * cash (nothing is cancelled or entered again); a manager cancels a round the guest won't pay.
+ */
+export function unpaidGuestRoundGuidance(canCancel: boolean, canTakePayment = false): string {
+  const pay = canTakePayment
     ? t(
-        " Not accepted yet: the guest has not paid for this round. Ask them to finish paying on their phone (their table page has a pay button), or cancel it below. If their phone can't start the payment, cancel this round, take the order for the table and charge it on the card machine.",
+        " Not accepted yet: the guest has not paid for this round. Ask them to finish paying on their phone (their table page has a pay button). If they'd rather pay you, or their phone can't start the payment, take it below on the card machine or in cash; nothing is entered again.",
       )
     : t(
-        " Not accepted yet: the guest has not paid for this round. Ask them to finish paying on their phone (their table page has a pay button), or ask a manager to cancel it. If their phone can't start the payment, ask a manager to cancel this round, then take the order for the table and charge it on the card machine.",
+        " Not accepted yet: the guest has not paid for this round. Ask them to finish paying on their phone (their table page has a pay button). If they'd rather pay staff, a staff member who takes orders can take it on this order, on the card machine or in cash.",
       );
+  return (
+    pay +
+    (canCancel
+      ? t(" If they won't pay, cancel it below.")
+      : t(" If they won't pay, ask a manager to cancel it."))
+  );
 }
 
 /**
@@ -3691,14 +3703,21 @@ function OrderDetailBody({
             {paymentDueText(batch.paymentDue, timeZone, now, batch.staffRound !== null)}
           </span>
           {batch.paymentDue.status === "Failed"
-            ? t(
-                " Don't prepare it; it will not be charged. If the guest still wants these items, they can order them again.",
-              )
+            ? order.canRecordCardMachinePayment &&
+              batch.staffRound === null &&
+              batch.paymentDue.cancelsAt !== null &&
+              (now === undefined || Date.parse(batch.paymentDue.cancelsAt) > now)
+              ? t(
+                  " Don't prepare it yet: the guest's card was declined on their phone. They can try another card, or take it below on the card machine or in cash. Unpaid, it is cancelled automatically and nobody is charged.",
+                )
+              : t(
+                  " Don't prepare it; it will not be charged. If the guest still wants these items, they can order them again.",
+                )
             : batch.staffRound !== null
               ? t(
                   " Charge it on the card machine and record it below; the kitchen starts it once recorded. If it isn't recorded in time, it is cancelled and its items go back to stock.",
                 )
-              : unpaidGuestRoundGuidance(batch.canCancelUnpaid)}
+              : unpaidGuestRoundGuidance(batch.canCancelUnpaid, order.canRecordCardMachinePayment)}
         </p>
       ) : batch.kitchenRelease !== null ? (
         // WP-2423 M04: accepted and paid, on its way to the kitchen (or late).
@@ -4935,6 +4954,18 @@ export function CurrentOrderQueuePage({
     batch.paymentDue !== null &&
     batch.paymentDue.status === "Awaiting" &&
     (batch.paymentDue.cancelsAt === null || Date.parse(batch.paymentDue.cancelsAt) > Date.now());
+  // WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT, gap G13): a guest's unpaid round of a
+  // pay-first table (phone payment never started, declined, or the guest would rather pay staff)
+  // is taken on the card machine or in cash here: no cancelling, no retyping.
+  const guestRoundPaymentStep = (order: QueuedOrder, batch: QueuedOrder["batches"][number]) =>
+    order.canRecordCardMachinePayment &&
+    order.orderType === "DineIn" &&
+    batch.staffRound == null &&
+    batch.waitingForStaff === null &&
+    batch.acceptanceStatus === "NotAccepted" &&
+    batch.paymentDue !== null &&
+    batch.paymentDue.cancelsAt !== null &&
+    Date.parse(batch.paymentDue.cancelsAt) > Date.now();
   const cardMachineRefundStep = (order: QueuedOrder, batch: QueuedOrder["batches"][number]) =>
     (batch.staffCancellation?.refundMethod === "CardMachine" &&
       batch.staffCancellation.refundStatus === "Pending") ||
@@ -4948,6 +4979,7 @@ export function CurrentOrderQueuePage({
     !heldStockStep(order, batch) &&
     !counterPaymentStep(order, batch) &&
     !staffRoundPaymentStep(order, batch) &&
+    !guestRoundPaymentStep(order, batch) &&
     !cardMachineRefundStep(order, batch) &&
     (removeRefusals[batch.orderBatchReference] !== undefined ||
       batch.unpaidRemovableItems.length > 0);
@@ -6336,6 +6368,29 @@ export function CurrentOrderQueuePage({
                             )
                         }
                         recordedAfterOutage={batch.staffRound.recordedAfterOutage}
+                        timeZone={timeZone}
+                        onRecorded={() => reload(after)}
+                      />
+                    </fieldset>
+                  ) : guestRoundPaymentStep(order, batch) ? (
+                    <fieldset disabled={servingBusy}>
+                      <StaffRoundPaymentAction
+                        key={"guest-round-pay-" + batch.orderBatchReference}
+                        label={t("Take payment at the table")}
+                        csrf={csrf}
+                        fetcher={fetcher}
+                        orderReference={order.orderReference}
+                        orderBatchReference={batch.orderBatchReference}
+                        amountDueMinor={null}
+                        loadRoundDue={(signal) =>
+                          createCounterOrderClient(csrf, fetcher ?? fetch).previewRoundPayment(
+                            order.orderReference,
+                            batch.orderBatchReference,
+                            signal,
+                          )
+                        }
+                        payBy={batch.paymentDue?.cancelsAt ?? null}
+                        recordedAfterOutage={false}
                         timeZone={timeZone}
                         onRecorded={() => reload(after)}
                       />

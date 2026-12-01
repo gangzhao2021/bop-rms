@@ -221,10 +221,6 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   " It is the Brand default now, so the Brand will have no default until you choose another.":
     " 它目前是品牌默认税类，因此在你选择其他税类之前，品牌将没有默认税类。",
   " Its dishes are listed under Recently finished.": ' 它的菜品列在"最近完成"中。',
-  " Not accepted yet: the guest has not paid for this round. Ask them to finish paying on their phone (their table page has a pay button), or ask a manager to cancel it. If their phone can't start the payment, ask a manager to cancel this round, then take the order for the table and charge it on the card machine.":
-    " 尚未接单：顾客还没有为这一轮付款。请顾客在手机上完成付款（其桌台页面有付款按钮），或请店长取消。如果顾客手机无法开始付款，请店长取消这一轮，再为桌台点单并用刷卡机收款。",
-  " Not accepted yet: the guest has not paid for this round. Ask them to finish paying on their phone (their table page has a pay button), or cancel it below. If their phone can't start the payment, cancel this round, take the order for the table and charge it on the card machine.":
-    " 尚未接单：顾客还没有为这一轮付款。请顾客在手机上完成付款（其桌台页面有付款按钮），或在下方取消。如果顾客手机无法开始付款，请取消这一轮，为桌台点单并用刷卡机收款。",
   " Publication remains separate.": " 发布仍需另行进行。",
   " Recorded after an outage from a paper order: it may already have been made and handed over.":
     " 停电/断网后根据纸质订单补录：可能已经做好并交付。",
@@ -3742,6 +3738,31 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Round {batchSequence} · Item {itemOrdinal}": "第 {batchSequence} 轮 · 第 {itemOrdinal} 项",
   "Round {roundNumber}": "第 {roundNumber} 轮",
   "Open the order to accept it": "打开订单去接单",
+  " Not accepted yet: the guest has not paid for this round. Ask them to finish paying on their phone (their table page has a pay button). If they'd rather pay you, or their phone can't start the payment, take it below on the card machine or in cash; nothing is entered again.":
+    " 尚未接单：顾客还没有为这一轮付款。请顾客在手机上完成付款（其桌台页面有付款按钮）。如果顾客想直接付给你，或手机无法开始付款，请在下方用刷卡机或现金收款，不用重新录入。",
+  " Not accepted yet: the guest has not paid for this round. Ask them to finish paying on their phone (their table page has a pay button). If they'd rather pay staff, a staff member who takes orders can take it on this order, on the card machine or in cash.":
+    " 尚未接单：顾客还没有为这一轮付款。请顾客在手机上完成付款（其桌台页面有付款按钮）。如果顾客想付给店员，能点单的店员可以在这张订单上用刷卡机或现金收款。",
+  " If they won't pay, cancel it below.": " 如果顾客不付款，请在下方取消。",
+  " If they won't pay, ask a manager to cancel it.": " 如果顾客不付款，请店长取消。",
+  " Don't prepare it yet: the guest's card was declined on their phone. They can try another card, or take it below on the card machine or in cash. Unpaid, it is cancelled automatically and nobody is charged.":
+    " 先不要制作：顾客手机上的卡被拒。顾客可以换一张卡，也可以在下方用刷卡机或现金收款。一直不付款的话会自动取消，不向任何人收费。",
+  "Take payment at the table": "在桌边收款",
+  "Take {amount} in cash (rounded to 5 cents), count it, then record it here. The kitchen starts this round once it is recorded.":
+    "收现金 {amount}（按 5 分取整），点清后在这里记录。记录后厨房才开始做这一轮。",
+  "Includes the {tip} tip the guest chose on their phone.": "含顾客在手机上选的小费 {tip}。",
+  "The guest started paying on their phone. Ask them first. Recording it here stops their phone payment, so they can't pay twice.":
+    "顾客已在手机上开始付款，请先问一下顾客。在这里记录后，手机付款会被停止，顾客不会付两次。",
+  "The guest already paid for this round on their phone. Don't charge it. The order list will update.":
+    "顾客已在手机上为这一轮付款，不要再收款。订单列表会自动更新。",
+  "The guest just paid for this round on their phone, so nothing was recorded here. If you charged the card machine for it, refund that charge on the machine.":
+    "顾客刚在手机上为这一轮付了款，这里没有记录收款。如果刷卡机已为这一轮收款，请在刷卡机上退回这笔款。",
+  "The guest's phone payment for this round is still going through, so nothing was recorded. Ask the guest and try again in a minute. If their phone payment goes through, refund any card machine charge on the machine.":
+    "顾客这一轮的手机付款还在处理中，这里没有记录收款。请问一下顾客，一分钟后再试。如果顾客的手机付款成功了，请在刷卡机上退回刷卡机收的款。",
+  "{minutes} min left: {names} {verb} paid. Ask the guest to finish paying on their phone, or take it on the card machine or in cash on the table's order, by {at}, or it is cancelled.":
+    "还剩 {minutes} 分钟：{names}尚未付款。请在 {at} 前让顾客在手机上完成付款，或在本桌订单上用刷卡机或现金收款，否则会被取消。",
+  "{names} {verb} paid yet. The guest pays on their phone (their table page has a pay button); unpaid at {at}, it is cancelled and nobody is charged. If they'd rather pay you, or their phone can't start the payment, take it on the card machine or in cash on the table's order; nothing is entered again.":
+    "{names}尚未付款。顾客在手机上付款（其桌台页面有付款按钮）；到 {at} 仍未付款会被取消，不会向任何人收费。如果顾客想直接付给你，或手机无法开始付款，请在本桌订单上用刷卡机或现金收款，不用重新录入。",
+  "Take payment on the table's order": "在本桌订单上收款",
   "Round {roundNumber} paid {waited} · accept it on the Orders page to send it to the kitchen":
     "第 {roundNumber} 轮 {waited}已付款 · 请在订单页接单以发送到厨房",
   "Round {roundNumber} paid just now · accept it on the Orders page to send it to the kitchen":
@@ -6004,8 +6025,6 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "还剩 {minutes} 分钟：请在 {at} 前记录付款，否则订单会被释放，商品退回库存。",
   "{minutes} min left: record the payment by {at} or this round is cancelled and its items go back to stock.":
     "还剩 {minutes} 分钟：请在 {at} 前记录付款，否则这一轮会被取消，商品退回库存。",
-  "{minutes} min left: {names} {verb} paid. Ask the guest to finish paying on their phone by {at}, or it is cancelled.":
-    "还剩 {minutes} 分钟：{names}尚未付款。请顾客在 {at} 前在手机上完成付款，否则会被取消。",
   "{minutes} minutes": "{minutes} 分钟",
   "{missing} of {length} active ingredients need a declaration.":
     "{length} 种在用配料中有 {missing} 种需要申报。",
@@ -6013,8 +6032,6 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "{names}未在 {at} 前付款，正在取消；不会发送到厨房，也不会向任何人收费。",
   "{names} weren't paid by {at} and are being cancelled; they won't go to the kitchen and nobody is charged.":
     "{names}未在 {at} 前付款，正在取消；不会发送到厨房，也不会向任何人收费。",
-  "{names} {verb} paid yet. The guest pays on their phone (their table page has a pay button); unpaid at {at}, it is cancelled and nobody is charged. If their phone can't start the payment, cancel this round, take the order for the table and charge it on the card machine.":
-    "{names}尚未付款。顾客在手机上付款（其桌台页面有付款按钮）；到 {at} 仍未付款会被取消，不会向任何人收费。如果顾客手机无法开始付款，请取消这一轮，为桌台点单并用刷卡机收款。",
   "{name} ({code}) — {value} review{value2}.{value3}":
     "{name}（{code}）— {value}审核{value2}。{value3}",
   "{name} can't be sold right now (sold out or off the menu). Remove it and send again. Nothing was sent or charged.":

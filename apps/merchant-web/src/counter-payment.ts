@@ -38,6 +38,15 @@ export function payErrorText(
         : t("Check the slip reference and the paid-at time.");
     case "CashShort":
       return t("The cash received is less than the cash total.");
+    // WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): a guest's round and their phone payment.
+    case "PaidOnline":
+      return t(
+        "The guest just paid for this round on their phone, so nothing was recorded here. If you charged the card machine for it, refund that charge on the machine.",
+      );
+    case "PhonePaymentOpen":
+      return t(
+        "The guest's phone payment for this round is still going through, so nothing was recorded. Ask the guest and try again in a minute. If their phone payment goes through, refund any card machine charge on the machine.",
+      );
     // DEC-PAPER-SEND-IDEMPOTENT (b11): a paper slip is recorded once, on one order.
     case "SlipAlreadyRecorded":
       return error.placedOrderNumber !== null

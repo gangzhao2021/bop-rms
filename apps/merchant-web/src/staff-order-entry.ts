@@ -78,6 +78,13 @@ export class CounterOrderClientError extends Error {
       /** WP-2423 M52: less cash handed over than the cash total. Nothing was recorded. */
       | "CashShort"
       /**
+       * WP-2423 batch 70: the guest paid this round on their phone. Nothing was recorded; a
+       * card-machine charge for it is reversed on the machine.
+       */
+      | "PaidOnline"
+      /** WP-2423 batch 70: the guest's phone payment may still go through. Nothing recorded. */
+      | "PhonePaymentOpen"
+      /**
        * DEC-PAPER-SEND-IDEMPOTENT (b11): this paper slip is already recorded with another paper
        * order (`placedOrderNumber` when known). Nothing was recorded (or, before a send, placed).
        */
@@ -634,12 +641,63 @@ function paymentErrorOf(status: number | null, body: Record<string, unknown>) {
   if (code === "card_machine_conflict") return new CounterOrderClientError("Conflict");
   if (code === "taken_before_records") return new CounterOrderClientError("TakenBeforeRecords");
   if (code === "cash_tender_short") return new CounterOrderClientError("CashShort");
+  if (code === "paid_online") return new CounterOrderClientError("PaidOnline");
+  if (code === "phone_payment_open") return new CounterOrderClientError("PhonePaymentOpen");
   if (code === "slip_already_recorded") return slipAlreadyRecorded(body);
   if (status === 400 || code === "card_machine_input_invalid")
     return new CounterOrderClientError("Invalid");
   // The server's own answer that it could not record it (nothing was recorded): record again.
   if (status === null) return new CounterOrderClientError("Unavailable");
   return new CounterOrderClientError(status >= 500 ? "OutcomeUnknown" : "Unavailable");
+}
+
+/** WP-2423 batch 70: what staff charge for an unpaid table round, as the server reads it. */
+export interface RoundPaymentDue {
+  readonly totalMinor: string;
+  readonly tipMinor: string;
+  /** In cash: the total rounded to 5 cents. */
+  readonly cashTotalMinor: string;
+  readonly payBy: string;
+  readonly enteredByStaff: boolean;
+  readonly cashAllowed: boolean;
+  /** The guest's phone payment: never started, started (ended or maybe still going), or paid. */
+  readonly phonePayment: "None" | "Started" | "Paid";
+}
+export function parseRoundPaymentDue(value: unknown): RoundPaymentDue {
+  const raw = record(value, [
+    "orderReference",
+    "orderBatchReference",
+    "orderMinor",
+    "tipMinor",
+    "totalMinor",
+    "cashTotalMinor",
+    "payBy",
+    "enteredByStaff",
+    "cashAllowed",
+    "phonePayment",
+  ]);
+  const minor = (field: unknown) => {
+    if (typeof field !== "string" || !minorPattern.test(field))
+      throw new CounterOrderClientError("Unavailable");
+    return field;
+  };
+  if (
+    typeof raw.payBy !== "string" ||
+    !Number.isFinite(Date.parse(raw.payBy)) ||
+    typeof raw.enteredByStaff !== "boolean" ||
+    typeof raw.cashAllowed !== "boolean" ||
+    (raw.phonePayment !== "None" && raw.phonePayment !== "Started" && raw.phonePayment !== "Paid")
+  )
+    throw new CounterOrderClientError("Unavailable");
+  return Object.freeze({
+    totalMinor: minor(raw.totalMinor),
+    tipMinor: minor(raw.tipMinor),
+    cashTotalMinor: minor(raw.cashTotalMinor),
+    payBy: raw.payBy,
+    enteredByStaff: raw.enteredByStaff,
+    cashAllowed: raw.cashAllowed,
+    phonePayment: raw.phonePayment,
+  });
 }
 
 export function parsePlacedCounterOrder(value: unknown, table = false): PlacedCounterOrder {
@@ -952,6 +1010,32 @@ export function createCounterOrderClient(
         throw new CounterOrderClientError("PaidAtOutOfRange");
       if (response.status === 400) throw new CounterOrderClientError("Invalid");
       throw new CounterOrderClientError(response.status >= 500 ? "OutcomeUnknown" : "Unavailable");
+    },
+    /**
+     * WP-2423 batch 70 (DEC-UNPAID-ROUND-STAFF-PAYMENT): what to charge for an unpaid table round
+     * (a guest's or a staff-entered one), read when staff open its payment form. Null when the
+     * round no longer waits for a payment here (paid, cancelled, its time ended).
+     */
+    async previewRoundPayment(
+      orderReference: string,
+      orderBatchReference: string,
+      signal?: AbortSignal,
+    ): Promise<RoundPaymentDue | null> {
+      const response = await post(
+        "/merchant/orders/round-payment/preview",
+        { orderReference, orderBatchReference },
+        signal,
+      );
+      if (response.ok) return parseRoundPaymentDue(await response.json());
+      const body = await errorOf(response);
+      if (
+        response.status === 404 ||
+        body.error === "already_paid" ||
+        body.error === "order_not_payable" ||
+        body.error === "payment_window_closed"
+      )
+        return null;
+      throw paymentErrorOf(response.status, body);
     },
     async recordPayment(command: {
       readonly operationReference: string;

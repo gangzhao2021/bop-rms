@@ -162,13 +162,14 @@ it("WP-2423 abandoned payment: warns staff before an unpaid guest round is cance
   expect(guestRoundPaymentNotice(table, now, "America/Toronto")).toBeNull();
   expect(guestRoundPaymentNotice(waiting, now, "America/Toronto")).toEqual({
     tier: "warning",
-    text: "Round 1 isn't paid yet. The guest pays on their phone (their table page has a pay button); unpaid at 08:30, it is cancelled and nobody is charged. If their phone can't start the payment, cancel this round, take the order for the table and charge it on the card machine.",
+    // Batch 70 (gap G13): taken on the table's order, never cancelled and entered again.
+    text: "Round 1 isn't paid yet. The guest pays on their phone (their table page has a pay button); unpaid at 08:30, it is cancelled and nobody is charged. If they'd rather pay you, or their phone can't start the payment, take it on the card machine or in cash on the table's order; nothing is entered again.",
   });
   expect(
     guestRoundPaymentNotice(waiting, Date.parse(payBy) - 4 * 60_000 - 1, "America/Toronto"),
   ).toEqual({
     tier: "urgent",
-    text: "5 min left: Round 1 isn't paid. Ask the guest to finish paying on their phone by 08:30, or it is cancelled.",
+    text: "5 min left: Round 1 isn't paid. Ask the guest to finish paying on their phone, or take it on the card machine or in cash on the table's order, by 08:30, or it is cancelled.",
   });
   const ended = guestRoundPaymentNotice(waiting, Date.parse(payBy), "America/Toronto");
   expect(ended?.text).toContain("wasn't paid by 08:30 and is being cancelled");
