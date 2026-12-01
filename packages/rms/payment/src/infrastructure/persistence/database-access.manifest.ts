@@ -92,7 +92,7 @@ const databaseAccessManifestInput = {
       piiClassification: ["indirect_identifier", "payment"],
     },
     // DEC-PAYMENT-START-FAILURE-ALERT: when a table bill payment start failed and the provider's
-    // normalized answer, nothing else (2000_999).
+    // normalized answer, nothing else (2001_002).
     {
       table: "dining_table_online_payment_start_failure",
       classification: "append-only-record",

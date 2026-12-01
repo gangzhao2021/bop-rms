@@ -6595,7 +6595,7 @@
       "column": null,
       "privilege": "INSERT",
       "principal": "api",
-      "approval": "Owner standing approval 2026-10-14 (\"我都批准，之后不需要问我\"); DEC-PAYMENT-START-FAILURE-ALERT (runbook gap G14): a table bill payment start the payment provider did not create is recorded (when and the provider's normalized answer only), so the Store's alert board tells staff when guests' phone payments keep failing to start (2000_999)"
+      "approval": "Owner standing approval 2026-10-14 (\"我都批准，之后不需要问我\"); DEC-PAYMENT-START-FAILURE-ALERT (runbook gap G14): a table bill payment start the payment provider did not create is recorded (when and the provider's normalized answer only), so the Store's alert board tells staff when guests' phone payments keep failing to start (2001_002)"
     },
     {
       "type": "table",
@@ -6604,7 +6604,7 @@
       "column": null,
       "privilege": "SELECT",
       "principal": "api",
-      "approval": "Owner standing approval 2026-10-14 (\"我都批准，之后不需要问我\"); DEC-PAYMENT-START-FAILURE-ALERT (runbook gap G14): a table bill payment start the payment provider did not create is recorded (when and the provider's normalized answer only), so the Store's alert board tells staff when guests' phone payments keep failing to start (2000_999)"
+      "approval": "Owner standing approval 2026-10-14 (\"我都批准，之后不需要问我\"); DEC-PAYMENT-START-FAILURE-ALERT (runbook gap G14): a table bill payment start the payment provider did not create is recorded (when and the provider's normalized answer only), so the Store's alert board tells staff when guests' phone payments keep failing to start (2001_002)"
     }
   ]
 }

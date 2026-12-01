@@ -856,8 +856,8 @@ describe("migration catalog", () => {
       "2000_996_alter_order_price_reduction_bill_tax_share",
       "2000_997_alter_dining_staff_call_closure_paid",
       "2000_998_alter_order_price_reduction_comp_quantity",
-      "2000_999_create_online_payment_start_failure",
       "2001_001_create_order_header_dining_session_index",
+      "2001_002_create_online_payment_start_failure",
     ]);
     expect(
       first.migrations.every((migration) => /^[0-9a-f]{64}$/u.test(migration.checksumSha256)),
@@ -2554,7 +2554,7 @@ $unsafe$;
     );
     // Release 001 is closed at 2000_998, the last migration applied on the v15 pilot (2026-12-01).
     await writeFile(
-      path.join(root, "migrations/2000-release-001/2000_985_create_permission_catalog_probe.sql"),
+      path.join(root, "migrations/2000-release-001/2000_999_create_permission_catalog_probe.sql"),
       sql,
     );
     expect(
@@ -2576,7 +2576,6 @@ $unsafe$;
       "2001_999_create_permission_catalog_probe",
     );
     expect(catalog.migrations.at(-1)?.id).toBe("2001_999_create_permission_catalog_probe");
-      "2000_985_create_permission_catalog_probe",
   });
 
   it("rejects a symbolic namespace registry", async () => {
