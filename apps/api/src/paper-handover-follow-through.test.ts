@@ -33,10 +33,24 @@ vi.mock("@rms/kitchen", async (original) => ({
 }));
 vi.mock("@rms/ordering", async (original) => ({
   ...(await original<typeof import("@rms/ordering")>()),
+  // As Ordering's read: oldest first (recordedAt, then round), at most `limit`, after `after`.
   listPaperOrderHandovers: vi.fn(
-    async (_tx: unknown, _scope: unknown, query: { recordedSince: string }) => {
+    async (
+      _tx: unknown,
+      _scope: unknown,
+      query: {
+        recordedSince: string;
+        limit: number;
+        after?: { recordedAt: string; orderBatchReference: string };
+      },
+    ) => {
       ordering.since.push(query.recordedSince);
-      return ordering.marks;
+      const key = (value: { recordedAt: string; orderBatchReference: string }) =>
+        value.recordedAt + "|" + value.orderBatchReference;
+      return (ordering.marks as { recordedAt: string; orderBatchReference: string }[])
+        .filter((value) => query.after === undefined || key(value) > key(query.after))
+        .sort((a, b) => (key(a) < key(b) ? -1 : 1))
+        .slice(0, query.limit);
     },
   ),
 }));
@@ -164,6 +178,26 @@ describe("paper orders already handed over are finished from Ordering's fact (WP
     const ended = follow({ allowed: false, handOver });
     expect(await ended.follow.runOnce({ limit: 50 })).toEqual({ followed: 0, done: 0 });
     expect(ended.transactions.run).not.toHaveBeenCalled();
+  });
+
+  it("follows every mark of a busy outage: finished ones never keep a newer one waiting (batch 70 final check)", async () => {
+    // 60 marks already finished (handed over), then one more entered: more than a page.
+    const finishedMarks = Array.from({ length: 60 }, (_, n) => ({
+      ...mark("Pickup", 1000 + n * 2),
+      recordedAt: new Date(Date.parse("2026-11-30T19:00:00.000Z") + n * 1000).toISOString(),
+    }));
+    const newest = { ...mark("Pickup", 5000), recordedAt: "2026-11-30T19:59:00.000Z" };
+    ordering.marks = finishedMarks;
+    const handOver = vi.fn(async () => "Done");
+    const { follow: run } = follow({ handOver });
+    // The first cycle finishes all 60, a page of 50 and then the rest.
+    expect(await run.runOnce({ limit: 50 })).toEqual({ followed: 60, done: 60 });
+    expect(ordering.since).toHaveLength(2);
+    ordering.marks = [...finishedMarks, newest];
+    handOver.mockClear();
+    // The next cycle reaches the newest mark, and the finished ones are not followed again.
+    expect(await run.runOnce({ limit: 50 })).toEqual({ followed: 1, done: 1 });
+    expect(handOver.mock.calls.map((call) => (call as unknown[])[1])).toEqual([newest]);
   });
 
   it("a failure is reported, the next order is still followed, and the cycle fails with the first", async () => {

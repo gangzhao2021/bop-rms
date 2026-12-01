@@ -161,43 +161,71 @@ export function createPaperHandoverFollowThrough(options: PaperHandoverFollowThr
     }
     return "Waiting";
   }
+  /**
+   * Rounds whose follow-through finished (Done), by round, with when their mark was recorded: they
+   * are not followed again while their mark is in the window, so finished marks never cost a cycle
+   * its work. Held by this process; after a restart one cycle finds them Done again.
+   */
+  const finished = new Map<string, string>();
+  async function follow(handover: PaperOrderHandover): Promise<PaperHandoverStepOutcome> {
+    const kitchen = await finishKitchen(handover);
+    if (kitchen !== "Done") return kitchen;
+    const last = handover.orderType === "Pickup" ? options.handOver : options.serve;
+    let outcome: PaperHandoverStepOutcome | "Progress" = "Waiting";
+    // One dish (or one handover) per transaction, until nothing is left to do now.
+    for (let step = 0; step < 50; step++) {
+      outcome =
+        last === undefined
+          ? "Waiting"
+          : await options.transactions.run((transaction) => last(transaction, handover));
+      if (outcome !== "Progress") break;
+    }
+    return outcome === "Progress" ? "Waiting" : outcome;
+  }
   return Object.freeze({
     finishKitchen,
     /**
-     * One cycle: the marks of the last day, oldest first (at most `limit`), each finished as far as
-     * its owners' facts allow now. A failure is reported and the next mark is followed; the cycle
+     * One cycle: every mark of the last day, oldest first, read a page (`limit`) at a time, each
+     * not yet finished followed as far as its owners' facts allow now. A busy outage's marks past
+     * the first page are followed in the same cycle (WP-2423 batch 70 final check: they waited for
+     * the older ones to age out). A failure is reported and the next mark is followed; the cycle
      * then fails with the first, so the workload's health says marks are not being followed.
      */
     async runOnce(input: { readonly limit: number; onFailure?(error: unknown): void }) {
       if ((await options.authorize()) !== true) return Object.freeze({ followed: 0, done: 0 });
       const since = new Date(Date.parse(options.now()) - paperHandoverFollowWindowMs).toISOString();
-      const marks = await options.transactions.run((transaction) =>
-        listPaperOrderHandovers(transaction, owners, { recordedSince: since, limit: input.limit }),
-      );
+      for (const [round, recordedAt] of finished) if (recordedAt < since) finished.delete(round);
       let first: unknown = null;
+      let followed = 0;
       let done = 0;
-      for (const handover of marks) {
-        try {
-          const kitchen = await finishKitchen(handover);
-          if (kitchen !== "Done") continue;
-          const last = handover.orderType === "Pickup" ? options.handOver : options.serve;
-          let outcome: PaperHandoverStepOutcome | "Progress" = "Waiting";
-          // One dish (or one handover) per transaction, until nothing is left to do now.
-          for (let step = 0; step < 50; step++) {
-            outcome =
-              last === undefined
-                ? "Waiting"
-                : await options.transactions.run((transaction) => last(transaction, handover));
-            if (outcome !== "Progress") break;
+      let after: { recordedAt: string; orderBatchReference: string } | undefined;
+      for (;;) {
+        const page: readonly PaperOrderHandover[] = await options.transactions.run((transaction) =>
+          listPaperOrderHandovers(transaction, owners, {
+            recordedSince: since,
+            limit: input.limit,
+            ...(after === undefined ? {} : { after }),
+          }),
+        );
+        for (const handover of page) {
+          if (finished.has(handover.orderBatchReference)) continue;
+          followed++;
+          try {
+            if ((await follow(handover)) === "Done") {
+              done++;
+              finished.set(handover.orderBatchReference, handover.recordedAt);
+            }
+          } catch (error) {
+            input.onFailure?.(error);
+            first ??= error;
           }
-          if (outcome === "Done") done++;
-        } catch (error) {
-          input.onFailure?.(error);
-          first ??= error;
         }
+        const last = page.at(-1);
+        if (page.length < input.limit || last === undefined) break;
+        after = { recordedAt: last.recordedAt, orderBatchReference: last.orderBatchReference };
       }
       if (first !== null) throw first;
-      return Object.freeze({ followed: marks.length, done });
+      return Object.freeze({ followed, done });
     },
   });
 }

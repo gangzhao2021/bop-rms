@@ -131,8 +131,8 @@ export function createPilotPaperHandover(
 }
 
 /**
- * Every 15 seconds, up to 50 paper orders marked handed over in the last day are followed as far as
- * their owners allow now (one transaction per step). A failure is logged and the next order is
+ * Every 15 seconds, every paper order marked handed over in the last day and not yet finished is
+ * followed as far as its owners allow now (read 50 marks a page, one transaction per step). A failure is logged and the next order is
  * followed; the cycle then fails with the first, so the workload's health says paper orders are
  * not being finished. Staff can always finish one by hand (Kitchen, Pickup, Tables) as before.
  */

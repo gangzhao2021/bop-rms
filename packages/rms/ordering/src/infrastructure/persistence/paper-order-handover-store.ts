@@ -202,15 +202,21 @@ export async function recordPaperOrderHandover(
 
 /**
  * The paper order handovers of a Store: of some Orders, or recorded since an instant (oldest first,
- * at most `limit`). Ordering's public read: Kitchen, Fulfillment and Dining finish their work from
- * it. Runs in the caller's authorized transaction, under its Store scope.
+ * at most `limit`, after the `after` mark when given, so a reader pages through every mark of a
+ * busy outage). Ordering's public read: Kitchen, Fulfillment and Dining finish their work from it.
+ * Runs in the caller's authorized transaction, under its Store scope.
  */
 export async function listPaperOrderHandovers(
   tx: Query,
   scope: Scope,
   query:
     | { readonly orderReferences: readonly string[] }
-    | { readonly recordedSince: string; readonly limit: number },
+    | {
+        readonly recordedSince: string;
+        readonly limit: number;
+        /** The last mark of the page before (its recordedAt and round): marks after it. */
+        readonly after?: { readonly recordedAt: string; readonly orderBatchReference: string };
+      },
 ): Promise<readonly PaperOrderHandover[]> {
   const byOrders = "orderReferences" in query;
   let filter: unknown[];
@@ -222,7 +228,14 @@ export async function listPaperOrderHandovers(
     } else {
       if (!Number.isSafeInteger(query.limit) || query.limit < 1 || query.limit > 200)
         return fail("PAPER_ORDER_HANDOVER_INPUT_INVALID");
-      filter = [String(parseOrderingInstant(query.recordedSince)), query.limit];
+      filter = [
+        String(parseOrderingInstant(query.recordedSince)),
+        query.limit,
+        query.after === undefined ? null : String(parseOrderingInstant(query.after.recordedAt)),
+        query.after === undefined
+          ? null
+          : String(parseOrderingReference(query.after.orderBatchReference)),
+      ];
     }
   } catch (error) {
     if (error instanceof PaperOrderHandoverError) throw error;
@@ -234,7 +247,7 @@ export async function listPaperOrderHandovers(
       `SELECT ${columns} FROM rms_ordering.paper_order_handover WHERE brand_id=$1 AND store_id=$2 AND ${
         byOrders
           ? "order_id=ANY($3::uuid[]) ORDER BY recorded_at,order_batch_id LIMIT 1001"
-          : "recorded_at>=$3::timestamptz ORDER BY recorded_at,order_batch_id LIMIT $4"
+          : "recorded_at>=$3::timestamptz AND ($5::timestamptz IS NULL OR (recorded_at,order_batch_id)>($5::timestamptz,$6::uuid)) ORDER BY recorded_at,order_batch_id LIMIT $4"
       }`,
       [brand, store, ...filter],
     ),
