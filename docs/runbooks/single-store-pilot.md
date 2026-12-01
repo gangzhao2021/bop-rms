@@ -3661,10 +3661,13 @@ through reads "The automatic refund didn't go through" (自动退款没有完成
   try. This holds for a guest who was already on the payment page, and at a pay-later table
   (table-move-send, 2026-11-06): if a guest says payment didn't start right after you moved them,
   nothing was charged; ask them to tap `Back to checkout` (返回结账) on the same phone. Other guests
-  at the new table can check out straight away. Not handled yet (WP-2423 remaining item 17): if the
-  move lands in the second between a first round being placed and its payment starting, the phone
-  keeps saying payment can't start and the order has no payment (check it on `Orders`); ask the
-  guest to order the round again at the new table and have a manager cancel the unpaid round. A
+  at the new table can check out straight away. If the move lands in the second between a round
+  being placed and its payment starting (WP-2423 item 17, first-round-table-move, 2026-11-30), the
+  phone says the table was changed and nothing was charged, and offers to put the dishes back
+  (先不付，把菜放回购物车): the round is cancelled unpaid (recorded, nothing charged), its dishes go
+  back into the table's cart and the guest checks out again at the new table. If the guest leaves
+  it, `Orders` shows that round as not paid and it is cancelled automatically when its time to pay
+  ends; a manager can cancel it sooner as usual. A
   payment confirm that lands while a move is being recorded asks the phone to try again by itself;
   it is never told the payment is not theirs.
 - Pilot operator: the business worker's health is `paymentWait` `attention_required` while any paid
