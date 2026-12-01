@@ -1158,7 +1158,8 @@ Do these in order, before resuming online ordering.
      recorded together ([DEC-PAPER-ORDER-PAID-AT-SEND](../spec/design/paper-order-paid-at-send.md)).
      Ticked, the page says "Recorded after the outage as already handed over. The kitchen and Pickup
      finish it by themselves within a minute; nothing to tap": the kitchen marks it made and Pickup
-     hands it over in your name, at the slip's time ([DEC-PAPER-SLIP-AMOUNT](../spec/design/paper-slip-amount.md),
+     records it handed over in your name, when it catches up; the slip's time stays on the paper
+     order's record ([DEC-PAPER-SLIP-AMOUNT](../spec/design/paper-slip-amount.md),
      G5). If it says "It could not be marked as already handed over", or it is still on the Kitchen
      board after 2 minutes (the business worker is down), mark it ready in Kitchen and, in Pickup,
      `Called and handed over · Order N` (one tap). Unticked, the page says to do that yourself
