@@ -2606,3 +2606,137 @@ describe("batch 60: refunds of a round's own payment", () => {
     });
   });
 });
+describe("batch 74 (v15 b73 live, DEMO Store 2 order 10): a table paid three ways, then cancelled", () => {
+  // Round 1 Lemon tea paid on the phone ($5.37), round 2 Har gow on the card machine ($8.90),
+  // round 3 BBQ pork buns in cash ($7.77; the drawer took $7.75). Prices as v15 printed them.
+  const tableRounds = {
+    batches: [
+      { orderBatchReference: id(60), submittedAt: at, items: [item(61, "Lemon tea", 1, 537n)] },
+      { orderBatchReference: id(70), submittedAt: at, items: [item(71, "Har gow", 1, 890n)] },
+      { orderBatchReference: id(80), submittedAt: at, items: [item(81, "BBQ pork buns", 1, 777n)] },
+    ],
+    authorship: new Map([
+      [id(60), true],
+      [id(70), true],
+      [id(80), true],
+    ]),
+    itemPrices: new Map([
+      [id(61), { subtotal: cad(475n), tax: cad(62n) }],
+      [id(71), { subtotal: cad(788n), tax: cad(102n) }],
+      [id(81), { subtotal: cad(688n), tax: cad(89n) }],
+    ]),
+    paymentOutcomes: new Map([
+      [id(60), "Succeeded" as const],
+      [id(70), "Succeeded" as const],
+      [id(80), "Succeeded" as const],
+    ]),
+    paymentDeadlines: new Map(),
+    // What the phone, the card machine and the drawer took (the cash round after rounding).
+    payments: [
+      { status: "Succeeded" as const, amount: cad(537n) },
+      { status: "Succeeded" as const, amount: cad(890n) },
+      { status: "Succeeded" as const, amount: cad(775n) },
+    ],
+    roundCashRounding: new Map([[id(80), -2n]]),
+  };
+  const cancelled = new Map([
+    [id(61), { phase: "Cancelled" as const, deliveredQuantity: 0 }],
+    [id(71), { phase: "Cancelled" as const, deliveredQuantity: 0 }],
+    [id(81), { phase: "Cancelled" as const, deliveredQuantity: 0 }],
+  ]);
+  const adds = (view: ReturnType<typeof composeCustomerDiningSession>) => {
+    const summary = view.summary;
+    return [
+      (summary?.paid.amountMinor ?? 0n) -
+        (summary?.refunded.amountMinor ?? 0n) -
+        (summary?.refundPending.amountMinor ?? 0n) +
+        (summary?.due.amountMinor ?? 0n),
+      (summary?.ordered?.total.amountMinor ?? 0n) + (summary?.cashRounding?.amountMinor ?? 0n),
+    ];
+  };
+
+  it("before anything went back: Total ordered $22.04, cash rounding −$0.02, paid $22.02", () => {
+    const view = composeCustomerDiningSession(
+      facts({
+        ...tableRounds,
+        delivery: new Map([
+          [id(61), { phase: "Submitted" as const, deliveredQuantity: 0 }],
+          [id(71), { phase: "Submitted" as const, deliveredQuantity: 0 }],
+          [id(81), { phase: "Submitted" as const, deliveredQuantity: 0 }],
+        ]),
+      }),
+    );
+    expect(view.summary?.ordered).toEqual({
+      subtotal: cad(1951n),
+      tax: cad(253n),
+      total: cad(2204n),
+    });
+    expect(view.summary?.cashRounding).toEqual(cad(-2n));
+    expect(view.summary?.paid).toEqual(cad(2202n));
+    expect(view.summary).not.toHaveProperty("tableTip");
+    const [paidSide, orderedSide] = adds(view);
+    expect(paidSide).toBe(orderedSide);
+  });
+
+  it("once staff cancelled it all: nothing on order, the card and cash still to give back", () => {
+    const view = composeCustomerDiningSession(
+      facts({
+        ...tableRounds,
+        delivery: cancelled,
+        staffCancellations: new Map([
+          [id(60), { reason: "GuestLeft" as const, refundedMinor: 537n, pendingMinor: 0n }],
+          [id(70), { reason: "GuestLeft" as const, refundedMinor: 0n, pendingMinor: 890n }],
+          [id(80), { reason: "GuestLeft" as const, refundedMinor: 0n, pendingMinor: 775n }],
+        ]),
+        refunds: { confirmedMinor: 537n, pendingMinor: 1665n },
+      }),
+    );
+    expect(view.rounds.map((round) => [round.status, round.payment])).toEqual([
+      ["StoreCancelled", "Refunded"],
+      ["StoreCancelled", "RefundPending"],
+      ["StoreCancelled", "RefundPending"],
+    ]);
+    expect(view.summary?.ordered?.total).toEqual(cad(0n));
+    expect(view.summary).not.toHaveProperty("cashRounding");
+    expect([view.summary?.paid, view.summary?.refunded, view.summary?.refundPending]).toEqual([
+      cad(2202n),
+      cad(537n),
+      cad(1665n),
+    ]);
+    const [paidSide, orderedSide] = adds(view);
+    expect(paidSide).toBe(orderedSide);
+  });
+
+  it("once every round went back: ordered nothing, paid $22.02, refunded $22.02", () => {
+    const view = composeCustomerDiningSession(
+      facts({
+        ...tableRounds,
+        delivery: cancelled,
+        staffCancellations: new Map([
+          [id(60), { reason: "GuestLeft" as const, refundedMinor: 537n, pendingMinor: 0n }],
+          [id(70), { reason: "GuestLeft" as const, refundedMinor: 890n, pendingMinor: 0n }],
+          [id(80), { reason: "GuestLeft" as const, refundedMinor: 775n, pendingMinor: 0n }],
+        ]),
+        refunds: { confirmedMinor: 2202n, pendingMinor: 0n },
+      }),
+    );
+    expect(view.rounds.map((round) => round.payment)).toEqual(["Refunded", "Refunded", "Refunded"]);
+    // v15 read "Total ordered $16.67 / Paid so far $22.04 / Refunded $22.02".
+    expect(view.summary?.ordered).toEqual({ subtotal: cad(0n), tax: cad(0n), total: cad(0n) });
+    expect(view.summary).not.toHaveProperty("cashRounding");
+    expect([view.summary?.paid, view.summary?.refunded, view.summary?.due]).toEqual([
+      cad(2202n),
+      cad(2202n),
+      cad(0n),
+    ]);
+    const [paidSide, orderedSide] = adds(view);
+    expect(paidSide).toBe(orderedSide);
+  });
+
+  it("a merged table keeps each round's cash rounding", () => {
+    const own = facts({ ...tableRounds, roundCashRounding: new Map() }).order;
+    const merged = facts({ roundCashRounding: new Map([[id(80), -2n]]) }).order;
+    if (own === null || merged === null) throw new Error("no order");
+    expect(mergeBillOrderFacts(own, [merged]).roundCashRounding).toEqual(new Map([[id(80), -2n]]));
+  });
+});

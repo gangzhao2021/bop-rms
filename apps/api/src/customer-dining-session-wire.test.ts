@@ -413,3 +413,71 @@ describe("batch 61: a round on a closed by-dish bill says whether anyone paid so
     ).toBe(0);
   });
 });
+
+// Batch 74 (v15 b73 live, DEMO Store 2 order 10): a table paying round by round whose round staff
+// took in cash ($7.77, the drawer took $7.75). Through the real composition and HTTP reply, the
+// table sends the cash rounding (with no table tip) so its page can add up to what was taken.
+describe("batch 74: a round taken in cash at a pay-first table sends its cash rounding", () => {
+  const cash = (amountMinor: string) => ({ amountMinor, currencyCode: "CAD" });
+  const read = (cancelled: boolean) =>
+    composeCustomerDiningSession({
+      diningSessionReference: "0198b001-0000-7000-8000-000000000020",
+      tableLabel: "B73C A (TEST)",
+      checkedAt: "2026-12-01T15:20:00.000Z",
+      order: {
+        orderNumber: "10",
+        batches: [
+          {
+            orderBatchReference: "b3",
+            submittedAt: "2026-12-01T15:15:00.000Z",
+            items: [
+              {
+                orderItemReference: "i3",
+                displayName: "BBQ pork buns",
+                quantity: 1,
+                lineTotal: { amountMinor: 777n, currencyCode: "CAD" },
+              },
+            ],
+          },
+        ],
+        authorship: new Map([["b3", true]]),
+        delivery: new Map([
+          ["i3", { phase: cancelled ? "Cancelled" : "Submitted", deliveredQuantity: 0 }],
+        ]),
+        paymentOutcomes: new Map([["b3", "Succeeded"]]),
+        paymentDeadlines: new Map(),
+        unpaidCancellations: new Set(),
+        staffCancellations: cancelled
+          ? new Map([["b3", { reason: "GuestLeft", refundedMinor: 775n, pendingMinor: 0n }]])
+          : new Map(),
+        itemCancellations: [],
+        itemPrices: new Map([
+          [
+            "i3",
+            {
+              subtotal: { amountMinor: 688n, currencyCode: "CAD" },
+              tax: { amountMinor: 89n, currencyCode: "CAD" },
+            },
+          ],
+        ]),
+        roundCashRounding: new Map([["b3", -2n]]),
+        payments: [{ status: "Succeeded", amount: { amountMinor: 775n, currencyCode: "CAD" } }],
+        refunds: { confirmedMinor: cancelled ? 775n : 0n, pendingMinor: 0n },
+      },
+    });
+  it("on order: Total ordered $7.77, cash rounding −$0.02, paid $7.75", async () => {
+    const summary = (await serve(() => read(false))).summary as Record<string, unknown>;
+    expect([summary.cashRounding, summary.tableTip, summary.paid]).toEqual([
+      cash("-2"),
+      cash("0"),
+      cash("775"),
+    ]);
+    expect((summary.ordered as Record<string, unknown>).total).toEqual(cash("777"));
+  });
+  it("cancelled and given back: nothing on order, no rounding, paid and refunded $7.75", async () => {
+    const summary = (await serve(() => read(true))).summary as Record<string, unknown>;
+    expect(Object.hasOwn(summary, "cashRounding")).toBe(false);
+    expect([summary.paid, summary.refunded]).toEqual([cash("775"), cash("775")]);
+    expect((summary.ordered as Record<string, unknown>).total).toEqual(cash("0"));
+  });
+});

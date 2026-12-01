@@ -43,6 +43,7 @@ import {
   createPostgresPayLaterItemCancellationStore,
 } from "@rms/ordering";
 import {
+  cardMachinePaymentTakenMinor,
   createPostgresDiningTableSettlementStore,
   diningTableSplitPaidInFull,
   createPostgresCardMachinePaymentStore,
@@ -59,7 +60,10 @@ import type { createCustomerOrderStatusRead } from "./customer-order-status-read
 import { createDiningOrderDeliveryProgress } from "./dining-order-delivery-progress.js";
 import { readItemCancellationRefundStatus } from "./merchant-order-item-staff-cancellation.js";
 import { readDiningTableBill } from "./merchant-dining-table-checkout.js";
-import { readStaffCancellationRefundPosition } from "./merchant-order-staff-cancellation.js";
+import {
+  readCardMachineCancellationRefund,
+  readStaffCancellationRefundPosition,
+} from "./merchant-order-staff-cancellation.js";
 
 /**
  * WP-2423 Q8 (Section 88 CUST-DINE-IN-SESSION): the table's shared, read-only view for a guest who
@@ -156,6 +160,13 @@ export interface CustomerDiningSessionFacts {
       readonly roundingMinor: bigint;
       readonly refundedMinor?: bigint;
     } | null;
+    /**
+     * Batch 74 (v15 b73 live, DEMO Store 2 order 10): what rounding the cash to the nickel moved
+     * each round staff took in cash at the table by (a round's own payment, never the table's one
+     * payment at the end), by round. Paid counts what the drawer took, so a round still on order
+     * says its rounding and the table's figures add up.
+     */
+    readonly roundCashRounding?: ReadonlyMap<string, bigint>;
     /**
      * v15 2026-11-02: a table paying at the end, from the table's bill (what the pay panel and staff
      * read), so the summary can never owe a different amount from them: still owed, what points and
@@ -876,6 +887,8 @@ export function composeCustomerDiningSession(
       ? order.itemPrices
       : undefined;
   const ordered = { subtotal: 0n, tax: 0n, total: 0n };
+  // Batch 74: the cash rounding of the rounds still on order (a cancelled one went back whole).
+  let roundsCashRounding = 0n;
   const rounds = order.batches.map((batch, index) => {
     const reference = batch.orderBatchReference;
     const mine = order.authorship.get(reference);
@@ -989,6 +1002,7 @@ export function composeCustomerDiningSession(
       );
       ordered.tax += charged.reduce((sum, item) => sum + (item.price?.tax.amountMinor ?? 0n), 0n);
       ordered.total += charged.reduce((sum, item) => sum + item.lineTotal.amountMinor, 0n);
+      roundsCashRounding += order.roundCashRounding?.get(reference) ?? 0n;
     }
     const outcome = order.paymentOutcomes.get(reference);
     const kitchenPending = order.kitchenPending?.has(reference) === true;
@@ -1219,11 +1233,13 @@ export function composeCustomerDiningSession(
     summary: Object.freeze({
       // DEC-DINE-IN-PAY-LATER: what the table's one payment added to its dishes, so the guest's
       // total and what was paid agree line by line.
-      ...(order.tableSettlement == null
+      ...(order.tableSettlement == null ? {} : { tableTip: money(order.tableSettlement.tipMinor) }),
+      // Batch 74 (v15 b73 live): with the rounding of rounds staff took in cash at the table, so
+      // Total ordered and cash rounding are what was paid (never "Paid so far" a few cents over).
+      ...(order.tableSettlement == null && roundsCashRounding === 0n
         ? {}
         : {
-            tableTip: money(order.tableSettlement.tipMinor),
-            cashRounding: money(order.tableSettlement.roundingMinor),
+            cashRounding: money((order.tableSettlement?.roundingMinor ?? 0n) + roundsCashRounding),
           }),
       ...((order.tableBill?.pointsUsedMinor ?? 0n) > 0n
         ? { pointsUsed: money(order.tableBill?.pointsUsedMinor as bigint) }
@@ -1651,16 +1667,34 @@ function postgresDependencies(
           string,
           { reason: DiningStoreCancellationReason; refundedMinor: bigint; pendingMinor: bigint }
         >();
+        // Batch 74 (v15 b73 live, DEMO Store 2 order 10): a cancelled round staff took on the
+        // card machine or in cash goes back on the machine or from the drawer — refunded once
+        // staff record it, to give back until then (Payment's card-machine records, as Orders
+        // and the Tables close plan read them). Its online position is always nothing, so it
+        // read as on order and "refund on its way" for good.
+        let tableRoundRefundPendingMinor = 0n;
         for (const record of await createPostgresStaffOrderCancellationReader(scope).listByOrders(
           transaction,
           [orderReference],
         )) {
-          const position = await readStaffCancellationRefundPosition(
+          const atTable = await readCardMachineCancellationRefund(
             transaction,
             scope,
             record,
             stillAuthorized,
           );
+          const position =
+            atTable === null
+              ? await readStaffCancellationRefundPosition(
+                  transaction,
+                  scope,
+                  record,
+                  stillAuthorized,
+                )
+              : atTable.status === "Refunded"
+                ? { confirmedMinor: BigInt(atTable.amountMinor), pendingMinor: 0n }
+                : { confirmedMinor: 0n, pendingMinor: BigInt(atTable.amountMinor) };
+          if (atTable !== null) tableRoundRefundPendingMinor += position.pendingMinor;
           staffCancellations.set(String(record.orderBatchReference), {
             reason: customerCancellationReasons[record.reasonCode],
             refundedMinor: position.confirmedMinor,
@@ -1779,8 +1813,9 @@ function postgresDependencies(
           }
         }
         // Refund positions per captured payment, as the receipt reads them (Payment owner sources).
-        const refunds = { confirmedMinor: 0n, pendingMinor: 0n };
-        // A card-machine payment is refunded on the machine and recorded (only confirmed refunds).
+        const refunds = { confirmedMinor: 0n, pendingMinor: tableRoundRefundPendingMinor };
+        // A card-machine payment is refunded on the machine and recorded (only confirmed refunds;
+        // batch 74: a cancelled round's still to give back is pending, above).
         for (const entry of cardMachinePayments)
           for (const refund of entry.refunds) refunds.confirmedMinor += refund.amountMinor;
         for (const projection of payments) {
@@ -1966,6 +2001,17 @@ function postgresDependencies(
                   ),
                   ...(refundedMinor === 0n ? {} : { refundedMinor }),
                 },
+          ...(() => {
+            const roundCashRounding = new Map(
+              cardMachinePayments
+                .filter((entry) => (entry.payment.cash?.roundingMinor ?? 0n) !== 0n)
+                .map((entry) => [
+                  String(entry.payment.orderBatchReference),
+                  entry.payment.cash?.roundingMinor ?? 0n,
+                ]),
+            );
+            return roundCashRounding.size === 0 ? {} : { roundCashRounding };
+          })(),
           unpaidCancellations,
           guestStoppedRounds,
           staffCancellations,
@@ -1982,10 +2028,12 @@ function postgresDependencies(
               status: "Succeeded" as const,
               amount: { amountMinor: settlement.totalMinor, currencyCode: "CAD" },
             })),
+            // Batch 74 (v15 b73 live: "Paid so far $22.04", $22.02 taken): what the card machine
+            // or the drawer took, cash rounding included (roundCashRounding says it).
             ...cardMachinePayments.map((entry) => ({
               status: "Succeeded" as const,
               amount: {
-                amountMinor: entry.payment.preparation.total.amountMinor,
+                amountMinor: cardMachinePaymentTakenMinor(entry.payment),
                 currencyCode: "CAD",
               },
             })),
@@ -2175,7 +2223,8 @@ export function mergeBillOrderFacts(
     chargeLines = sets((facts) => facts.chargeLines),
     orderAgain = maps((facts) => facts.orderAgain),
     itemPrices = maps((facts) => facts.itemPrices),
-    roundPaymentRefunds = maps((facts) => facts.roundPaymentRefunds);
+    roundPaymentRefunds = maps((facts) => facts.roundPaymentRefunds),
+    roundCashRounding = maps((facts) => facts.roundCashRounding);
   return {
     ...own,
     batches: all
@@ -2200,6 +2249,7 @@ export function mergeBillOrderFacts(
     ...(orderAgain.size === 0 ? {} : { orderAgain }),
     ...(own.itemPrices === undefined ? {} : { itemPrices }),
     ...(roundPaymentRefunds.size === 0 ? {} : { roundPaymentRefunds }),
+    ...(roundCashRounding.size === 0 ? {} : { roundCashRounding }),
     payments: all.flatMap((facts) => facts.payments),
     refunds: {
       confirmedMinor: all.reduce((sum, facts) => sum + facts.refunds.confirmedMinor, 0n),

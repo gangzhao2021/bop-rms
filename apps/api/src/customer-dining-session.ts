@@ -270,11 +270,18 @@ export class CustomerDiningSessionHandler {
                   ...(view.summary.bill === undefined
                     ? {}
                     : { bill: billLines(view.summary.bill) }),
-                  // DEC-DINE-IN-PAY-LATER: the table's one payment's tip and cash rounding.
-                  ...(view.summary.cashRounding === undefined || view.summary.tableTip === undefined
+                  // DEC-DINE-IN-PAY-LATER: the table's one payment's tip and cash rounding. Batch
+                  // 74: a table paying round by round says the cash rounding of the rounds staff
+                  // took in cash, with no table tip (zero, which the page never prints).
+                  ...(view.summary.cashRounding === undefined
                     ? {}
                     : {
-                        tableTip: money(view.summary.tableTip),
+                        tableTip: money(
+                          view.summary.tableTip ?? {
+                            amountMinor: 0n,
+                            currencyCode: view.summary.cashRounding.currencyCode,
+                          },
+                        ),
                         cashRounding: money(view.summary.cashRounding),
                       }),
                   ...(view.summary.ordered === undefined
