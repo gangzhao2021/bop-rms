@@ -643,6 +643,20 @@ export function createPersistentMerchantOrderQueue(options: {
             }
           >();
           /**
+           * Batch 72 (v15 b70 live, DEC-UNPAID-ROUND-STAFF-PAYMENT): a guest's round of a pay-first
+           * table that staff took at the table on the card machine or in cash, by batch: how, what
+           * it took (cash rounding included, as the drawer holds it) and what went back since.
+           */
+          const tableRoundPayments = new Map<
+            string,
+            {
+              method: "CardMachine" | "Cash";
+              amountMinor: string;
+              takenAt: string;
+              refundedMinor: string;
+            }
+          >();
+          /**
            * WP-2423 (3cd0f8dd M1): the tip each Order's card-machine payments took (staff keyed it),
            * so the order detail's total is what was paid.
            */
@@ -1028,21 +1042,31 @@ export function createPersistentMerchantOrderQueue(options: {
               authorize: stillAllowed,
             });
             const rounds = await roundEntries.listByOrders(businessTransaction, orderReferences);
-            // One Payment read (payments and their refunds) for every staff round on the page.
+            // One Payment read (payments and their refunds) for every table round on the page:
+            // rounds staff entered, and (batch 72, v15 b70 live) guest rounds staff took at the
+            // table on the card machine or in cash (DEC-UNPAID-ROUND-STAFF-PAYMENT), so the row
+            // counts every payment of the order.
             const roundPayments = new Map<
               string,
               { payment: CardMachinePaymentRecord; refundedMinor: bigint }
             >();
             for (const recorded of (
               await cardPayments.listByOrders(businessTransaction, [
-                ...new Set([...rounds.values()].map((round) => String(round.orderReference))),
+                ...new Set([
+                  ...[...rounds.values()].map((round) => String(round.orderReference)),
+                  ...result.items
+                    .filter(
+                      (item) => item.orderType === "DineIn" && !entries.has(item.orderReference),
+                    )
+                    .map((item) => item.orderReference),
+                ]),
               ])
             ).values())
               for (const { payment, refunds } of recorded) {
                 addCardMachineTip(payment);
                 if (recordFacts !== null) {
                   recordFacts.payments.push({
-                    method: "CardMachine",
+                    method: payment.cash === undefined ? "CardMachine" : "Cash",
                     part: null,
                     batch: String(payment.orderBatchReference),
                     actor: String(payment.actorReference),
@@ -1050,7 +1074,7 @@ export function createPersistentMerchantOrderQueue(options: {
                   });
                   for (const refund of refunds)
                     recordFacts.refunds.push({
-                      method: "CardMachine",
+                      method: payment.cash === undefined ? "CardMachine" : "Cash",
                       amountMinor: refund.amountMinor.toString(),
                       actor: String(refund.actorReference),
                       approver: null,
@@ -1108,6 +1132,14 @@ export function createPersistentMerchantOrderQueue(options: {
                       },
               });
             }
+            for (const [batch, { payment, refundedMinor }] of roundPayments)
+              if (!rounds.has(batch))
+                tableRoundPayments.set(batch, {
+                  method: payment.cash === undefined ? "CardMachine" : "Cash",
+                  amountMinor: cardMachinePaymentTakenMinor(payment).toString(),
+                  takenAt: String(payment.takenAt),
+                  refundedMinor: refundedMinor.toString(),
+                });
             if (cancelAllowed) {
               confirmed = await listStoreConfirmedOrderBatches(
                 businessTransaction,
@@ -2384,6 +2416,8 @@ export function createPersistentMerchantOrderQueue(options: {
                         staffCancellation: cancellations.get(batch.orderBatchReference) ?? null,
                         // WP-2423 Q7 slice 2: a round staff entered for the table (or null).
                         staffRound: staffRounds.get(batch.orderBatchReference) ?? null,
+                        // Batch 72: a guest's round staff took at the table (or null).
+                        paidWithStaff: tableRoundPayments.get(batch.orderBatchReference) ?? null,
                         paymentDue,
                         // WP-2423 abandoned payment: a manager may cancel a round nobody paid for
                         // (the command proves from Payment that nothing was charged).

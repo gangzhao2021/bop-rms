@@ -171,6 +171,9 @@ function orderQueueRow(item: MerchantOrderQueueItem) {
             },
       // WP-2423 Q7 slice 2: a round staff entered for the table and its card-machine payment.
       staffRound: batch.staffRound,
+      // Batch 72 (DEC-UNPAID-ROUND-STAFF-PAYMENT): a guest's round staff took at the table on the
+      // card machine or in cash, so Orders counts it with the order's other payments.
+      paidWithStaff: batch.paidWithStaff,
       // WP-2423 (v15 2026-10-16): when this paid dine-in round, still waiting for staff, was
       // paid; Orders, Home and Tables warn at 5 and 10 minutes (it is never refunded on its own).
       awaitingAcceptanceSince: batch.awaitingAcceptanceSince,
