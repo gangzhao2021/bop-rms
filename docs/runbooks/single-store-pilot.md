@@ -999,7 +999,10 @@ system (staff cannot open this document offline).
 - **Serving**: tick each dish on its slip when it is served.
 - **Comps and discounts**: only the incident lead (a manager) decides. Write on the slip which dish,
   comp / percent off / amount off, the reason and the manager's name. Never just leave a dish off the
-  bill (AGENTS.md: no sales suppression); it is recorded in recovery step 5 before the payment.
+  bill (AGENTS.md: no sales suppression); it is recorded in recovery step 5 before the payment. A
+  comp written by mistake is crossed out on the slip and signed by the manager (never torn off). If
+  the guests then refuse a comped dish, write "refused" beside it and tell the kitchen not to make
+  it; the manager takes it off the bill in recovery step 5 (gap G15, handled).
 - **Guests and tea** (WP-2423 item 8 ⑦, when the store asks for the party size and has a tea
   charge): write the number of guests on the table's first slip and add the tea by hand, one per
   guest at the menu's tea price (fewer only where staff agreed, for example a child not charged:
@@ -1183,7 +1186,10 @@ Do these in order, before resuming online ordering.
         after an outage (taken on paper)");
      2. mark the dishes served (`Serve all` on the table, or `Served` per dish);
      3. the manager records each comp or discount written on the slips (`Comp or discount` on the
-        table: the dishes, how much and the reason; on a shared tablet the manager signs in);
+        table: the dishes, how much and the reason; on a shared tablet the manager signs in). A comp
+        recorded by mistake is undone on the order's page (`Undo comp` beside it, with the reason);
+        a comped dish marked "refused" is taken off with `Take dishes off round …` on the order's page (a
+        manager: its comp is undone with it). Both stay on the record ([DEC-COMP-REVERSAL](../spec/design/comp-reversal-b70.md));
      4. `Start checkout` if it was not started; check the bill matches the paper total; choose the tip
         the guests paid; tick "Paid while the system was down (enter it from paper now)" with the time
         from the incident sheet (within 3 days); choose card machine (slip reference) or cash (amount
@@ -1383,7 +1389,7 @@ Overall: [ ] pass  [ ] fail      Owner sign-off: ________
 | G12 | Backup network, backup device, card machine connectivity and contacts are not yet provided                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Owner inputs (external)     |
 | G13 | Taking a guest's unpaid round on the card machine with no retyping: today a manager cancels it and staff enter it again (see "When guests can't start a phone payment"). It touches payment. Trigger: before the first store on a real Provider                                                                                                                                                                                                                                                                                                                    | WP-2423 item 2              |
 | G14 | Handled 2026-11-30 (DEC-PAYMENT-START-FAILURE-ALERT, batch 70): Home raises **Guests' phone payments are not starting** after 3 failed starts within 10 minutes (urgent at 6), none started since; it clears once one starts. Not yet seen live on a real Provider                                                                                                                                                                                                                                                                                                 | WP-2423 item 2              |
-| G15 | A comped or discounted dish on a pay-later bill can't come off the bill (DEC-KITCHEN-ONE-TAP). If the guests then refuse it: it stays on the bill at its reduced price (a full comp costs them nothing) and its ticket stays on the kitchen board. Tell the cook not to make it; clearing it with Finished records it as made and uses its stock, so the manager writes the dish on the incident sheet for the stock count. For a discount, refund the dish from the table's payment after checkout. Fixing it needs a recorded reversal of the comp (a migration) | Item 4a follow-up (money)   |
+| G15 | Handled 2026-11-30 ([DEC-COMP-REVERSAL](../spec/design/comp-reversal-b70.md)): before the table pays, a manager undoes a comp or discount made by mistake on the order's page (`Undo comp`, reason required; the comp stays on the record marked undone and its money goes back on the bill), and takes a comped dish the guests refused off the bill with `Take dishes off round …` (its comp is undone with it; its kitchen ticket is cancelled through the usual cancellation and its stock returns). Bills, reports and the day-end comps line count comps net of those undone. Remaining: a dish the kitchen marked started still can't come off (undo a discount and comp it in full instead); points used on a dish are not undone here | Item 4a follow-up (money)   |
 
 ## Current demo handover snapshot (2026-09-22)
 
