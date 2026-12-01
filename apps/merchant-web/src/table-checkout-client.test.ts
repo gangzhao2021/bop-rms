@@ -235,3 +235,40 @@ describe("b63 review (T15): a dish's options at checkout", () => {
       expect(() => parseTableBill(bill(dish(broken)))).toThrow();
   });
 });
+
+describe("WP-2423 batch 72: a table paid on paper says what its slip took", () => {
+  const ref = (n: number) => "01909969-0000-7000-8000-" + n.toString(16).padStart(12, "0");
+  it.each([
+    ["slip_amount_differs", "SlipAmountDiffers"],
+    ["slip_difference_needs_manager", "SlipDifferenceNeedsManager"],
+    ["slip_amount_invalid", "SlipAmountInvalid"],
+  ] as const)(
+    "sends the slip's amount and reads %s with the bill's amount",
+    async (error, code) => {
+      const calls: unknown[] = [];
+      const fetcher = (async (_url: string, init: RequestInit) => {
+        calls.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ error, totalMinor: "3393" }), { status: 409 });
+      }) as unknown as typeof fetch;
+      await expect(
+        createTableCheckoutClient(fetcher).settle("A".repeat(43), {
+          operationReference: ref(40),
+          diningSessionReference: ref(2),
+          method: "CardMachine",
+          tip: { kind: "None" },
+          tenderedMinor: null,
+          slipReference: null,
+          takenAt: "2026-10-15T18:30:00.000Z",
+          owedMinor: "3393",
+          slipAmountMinor: "2693",
+          slipDifferenceReason: "ChargedWrongAmount",
+        }),
+      ).rejects.toMatchObject({ code, totalMinor: "3393" });
+      expect(calls[0]).toMatchObject({
+        recordedAfterOutage: true,
+        slipAmountMinor: "2693",
+        slipDifferenceReason: "ChargedWrongAmount",
+      });
+    },
+  );
+});

@@ -10818,4 +10818,21 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "没能记为已上桌。请手动收尾：在厨房标记做好，在桌台标记已上菜。",
   "It could not be marked as already handed over. Finish it by hand: mark it done in Kitchen and handed over in Pickup.":
     "没能记为已交给客人。请手动收尾：在厨房标记做好，在取餐页标记已交付。",
+  // WP-2423 batch 72 (DEC-PAPER-SLIP-AMOUNT for table bills): a table paid on paper whose slip
+  // took another amount than the bill.
+  "Copy the total from the slip. If it differs from the bill, the difference is recorded in your name so the day's totals match; more than $5.00 is recorded by a manager. Don't change the dishes.":
+    "照纸单抄总额。和账单不一样时，差额以你的名字记下，当天的合计才对得上；差额超过 $5.00 由经理录入。不要改菜品。",
+  "If the slip differs from the bill, why": "纸单和账单不一样的原因",
+  "The bill comes to {totalMinor}, and the slip says a different amount. Choose why under the slip's amount, then record it. Don't change the dishes.":
+    "账单是 {totalMinor}，纸单上的金额不一样。请在纸单金额下面选原因，再录入。不要改菜品。",
+  "The bill comes to {totalMinor}; the slip differs by more than $5.00, so a manager records it. Give the slip to a manager: they record it here, at this table's checkout. Don't charge the guests again.":
+    "账单是 {totalMinor}，纸单相差超过 $5.00，要由经理录入。请把纸单交给经理，经理在这张桌的结账里录入。不要再向客人收款。",
+  "Check the amount copied from the slip: it can't be more than twice the bill, and cash is in 5 cents. Nothing was recorded.":
+    "请核对从纸单抄的金额：不能超过账单的两倍，现金要以 5 分为单位。这次没有记下任何内容。",
+  "The paper slip took": "纸单实收",
+  "Difference, recorded with why": "差额（连同原因记下）",
+  "Table {table}: paid on paper, recorded at the bill's {amount}. The slip took {slip}; the difference is recorded with why.":
+    "{table} 号桌：纸单付款已按账单 {amount} 记下。纸单实收 {slip}，差额已连同原因记下。",
+  "Table {table}: {amount} cash received.": "{table} 号桌：已收现金 {amount}。",
+  "Recorded as paid (the bill)": "按账单记为已付",
 });

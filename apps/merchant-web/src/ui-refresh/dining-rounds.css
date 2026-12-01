@@ -327,6 +327,35 @@
   color: var(--bop-color-text-muted);
   font-size: 14px;
 }
+/* WP-2423 batch 72: what a paper slip took and, when it differs from the bill, why. One field per
+   line under the paid-at; the hint wraps and the reasons stack, so a phone never scrolls sideways. */
+.table-checkout__slip-amount {
+  display: grid;
+  gap: 4px;
+  flex-basis: 100%;
+  min-width: 0;
+}
+.table-checkout .table-checkout__slip-amount > label {
+  display: grid;
+  gap: 4px;
+  align-items: start;
+  min-height: 0;
+}
+.table-checkout__slip-amount input:not([type="radio"]) {
+  min-height: 44px;
+  max-width: 240px;
+  font: inherit;
+}
+.table-checkout__slip-amount .field-hint {
+  margin: 0;
+  color: var(--bop-color-text-muted);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.table-checkout__slip-amount fieldset {
+  display: grid;
+  gap: 0;
+}
 .table-checkout__change {
   font-size: 20px;
   font-weight: 600;

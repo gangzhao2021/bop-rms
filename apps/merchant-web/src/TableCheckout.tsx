@@ -9,7 +9,9 @@ import {
   DiningSessionCloseClientError,
 } from "./dining-session-close-client.js";
 import { createDiningProgressClient } from "./dining-progress-client.js";
-import { paidAtDayNote, paidAtInstant } from "./counter-payment.js";
+import { paidAtDayNote, paidAtInstant, slipAmountMinor } from "./counter-payment.js";
+import { PaperSlipAmount, paperSlipFields } from "./PaperSlipAmount.js";
+import type { PaperSlipDifferenceReason } from "./staff-order-entry.js";
 import { storeWhen } from "./StoreTime.js";
 import {
   cashTotalMinor,
@@ -125,6 +127,21 @@ function errorText(error: unknown): string {
     case "TakenBeforeOrdered":
       return t(
         "That paid-at time is more than 30 minutes before this table's last round was ordered in the system. A table pays after it orders: check the time on the paper slip and enter it again.",
+      );
+    // WP-2423 batch 72 (DEC-PAPER-SLIP-AMOUNT for table bills): nothing was recorded.
+    case "SlipAmountDiffers":
+      return t(
+        "The bill comes to {totalMinor}, and the slip says a different amount. Choose why under the slip's amount, then record it. Don't change the dishes.",
+        { totalMinor: cad(error instanceof TableCheckoutError ? (error.totalMinor ?? "0") : "0") },
+      );
+    case "SlipDifferenceNeedsManager":
+      return t(
+        "The bill comes to {totalMinor}; the slip differs by more than $5.00, so a manager records it. Give the slip to a manager: they record it here, at this table's checkout. Don't charge the guests again.",
+        { totalMinor: cad(error instanceof TableCheckoutError ? (error.totalMinor ?? "0") : "0") },
+      );
+    case "SlipAmountInvalid":
+      return t(
+        "Check the amount copied from the slip: it can't be more than twice the bill, and cash is in 5 cents. Nothing was recorded.",
       );
     case "TenderShort":
       return t("The cash received is less than the cash total.");
@@ -390,6 +407,11 @@ export function TableCheckout({
   const [splitSettingUp, setSplitSettingUp] = useState(false);
   const [paidAt, setPaidAt] = useState("");
   const paperInstant = paper ? paidAtInstant(paidAt, Date.now(), timeZone) : null;
+  // WP-2423 batch 72 (DEC-PAPER-SLIP-AMOUNT for table bills): what the paper slip took (card) or
+  // the cash taken, and why it differs from the bill. The bill is recorded as paid; the difference
+  // is recorded beside it, so the card machine batch and the drawer match Settlement.
+  const [slipAmount, setSlipAmount] = useState("");
+  const [slipReason, setSlipReason] = useState<PaperSlipDifferenceReason | null>(null);
   // WP-2423 (v15 fabf0261): the server refused the paid-at itself; staff correct it in its field.
   const [paidAtRefused, setPaidAtRefused] = useState(false);
   const [focusPaidAt, setFocusPaidAt] = useState(0);
@@ -599,6 +621,21 @@ export function TableCheckout({
   const receivedMinor = dollarsToMinor(received);
   const change = cashDue !== null && receivedMinor !== null ? receivedMinor - cashDue : null;
   const slipValid = slip.trim() === "" || /^[A-Za-z0-9][A-Za-z0-9 #./-]{0,39}$/u.test(slip.trim());
+  // Batch 72 (DEC-PAPER-ORDER-PAID-AT-SEND decision 2, as at the counter): a table paid in cash
+  // on paper had its cash taken and its change given during the outage, so its cash total is what
+  // is recorded — no cash received to type, no change.
+  const paperCash = paper && method === "Cash";
+  const slipEntered = paper && slipAmount.trim() !== "";
+  const slipMinor = slipEntered ? slipAmountMinor(slipAmount) : null;
+  // What the slip took against what this payment records (the card charge, or the cash total).
+  const slipDifference =
+    slipMinor === null
+      ? null
+      : (() => {
+          const recorded = method === "Cash" ? cashDue : due;
+          return recorded === null ? null : BigInt(slipMinor) - recorded;
+        })();
+  const slipDiffers = slipDifference !== null && slipDifference !== 0n;
   const canPay =
     bill !== null &&
     bill.settlement === null &&
@@ -612,8 +649,12 @@ export function TableCheckout({
     due !== null &&
     !busy &&
     !locked &&
-    (method === "CardMachine" ? slipValid : change !== null && change >= 0n) &&
-    (!paper || paperInstant !== null);
+    (method === "CardMachine"
+      ? slipValid
+      : paperCash
+        ? cashDue !== null
+        : change !== null && change >= 0n) &&
+    (!paper || (paperInstant !== null && (!slipEntered || slipMinor !== null)));
 
   // A phone joining changes the table's version without changing the bill, so a refusal for that
   // alone is not staff's to deal with: read the table and try once more with its new version. The
@@ -753,14 +794,17 @@ export function TableCheckout({
   const pay = async () => {
     if (!canPay || bill === null || tipMinor === null) return;
     setReviewing(false);
+    const slipFields = paper ? paperSlipFields(slipAmount, slipReason) : {};
     const intent = JSON.stringify([
       part,
       method,
       chosenTip,
       tipMinor.toString(),
-      received,
+      paperCash ? "" : received,
       slip.trim(),
       paperInstant,
+      // Batch 72: another slip amount or reason is another payment.
+      ...(Object.keys(slipFields).length === 0 ? [] : [slipFields]),
     ]);
     if (operation.current?.key !== intent)
       operation.current = { key: intent, reference: serviceOperationReference() };
@@ -777,31 +821,49 @@ export function TableCheckout({
             : chosenTip === "Other"
               ? { kind: "Amount", amountMinor: tipMinor.toString() }
               : { kind: "Percent", percent: Number(chosenTip) },
-        tenderedMinor: method === "Cash" ? String(receivedMinor) : null,
+        tenderedMinor:
+          method === "Cash" ? String(paperCash ? (cashDue ?? 0n) : receivedMinor) : null,
         slipReference: method === "CardMachine" && slip.trim() !== "" ? slip.trim() : null,
         takenAt: paper ? paperInstant : null,
         partNumber: bill.split === null || byGuests ? null : part,
         // What staff saw and charged: refused if the bill changed meanwhile.
         owedMinor: owed.toString(),
+        ...slipFields,
       });
       operation.current = null;
       setPaidAtRefused(false);
       setPart(null);
       setTip(null);
       setReceived("");
+      setSlipAmount("");
+      setSlipReason(null);
       recordedBill(result.bill);
       // Owner 2026-11-03 walkthrough: said in words, with the change to hand back.
       onSettled?.(
-        method === "Cash" && change !== null
-          ? t("Table {table}: {amount} cash received. Change {change}.", {
-              table: saidTable(table.stableLabel),
-              amount: cad(cashDue ?? 0n),
-              change: cad(change),
-            })
-          : t("Table {table}: {amount} received on the card machine.", {
-              table: saidTable(table.stableLabel),
-              amount: cad(due ?? 0n),
-            }),
+        slipMinor !== null && slipDifference !== null && slipDifference !== 0n
+          ? t(
+              "Table {table}: paid on paper, recorded at the bill's {amount}. The slip took {slip}; the difference is recorded with why.",
+              {
+                table: saidTable(table.stableLabel),
+                amount: cad((method === "Cash" ? cashDue : due) ?? 0n),
+                slip: cad(slipMinor),
+              },
+            )
+          : paperCash
+            ? t("Table {table}: {amount} cash received.", {
+                table: saidTable(table.stableLabel),
+                amount: cad(cashDue ?? 0n),
+              })
+            : method === "Cash" && change !== null
+              ? t("Table {table}: {amount} cash received. Change {change}.", {
+                  table: saidTable(table.stableLabel),
+                  amount: cad(cashDue ?? 0n),
+                  change: cad(change),
+                })
+              : t("Table {table}: {amount} received on the card machine.", {
+                  table: saidTable(table.stableLabel),
+                  amount: cad(due ?? 0n),
+                }),
       );
       onChanged();
     } catch (error) {
@@ -1268,17 +1330,20 @@ export function TableCheckout({
                           ? null
                           : t("Cash total {amount} (rounded to 5 cents)", { amount: cad(cashDue) })}
                       </p>
-                      <label className="table-checkout__field">
-                        {t("Cash received")}
-                        <input
-                          inputMode="decimal"
-                          value={received}
-                          aria-invalid={received !== "" && receivedMinor === null}
-                          onChange={(event) => setReceived(event.currentTarget.value)}
-                        />
-                      </label>
+                      {/* Batch 72: on paper, the cash and its change were handled then. */}
+                      {paperCash ? null : (
+                        <label className="table-checkout__field">
+                          {t("Cash received")}
+                          <input
+                            inputMode="decimal"
+                            value={received}
+                            aria-invalid={received !== "" && receivedMinor === null}
+                            onChange={(event) => setReceived(event.currentTarget.value)}
+                          />
+                        </label>
+                      )}
                       {/* Owner 2026-11-03 walkthrough: the usual amounts are one tap. */}
-                      {cashDue === null ? null : (
+                      {cashDue === null || paperCash ? null : (
                         <div
                           className="table-checkout__cash-quick"
                           role="group"
@@ -1298,7 +1363,7 @@ export function TableCheckout({
                           ))}
                         </div>
                       )}
-                      {change !== null ? (
+                      {change !== null && !paperCash ? (
                         <p className="table-checkout__change" aria-live="polite">
                           {change >= 0n
                             ? t("Change {amount}", { amount: cad(change) })
@@ -1358,6 +1423,26 @@ export function TableCheckout({
                           </p>
                         ))
                       : null}
+                    {paper ? (
+                      <div className="table-checkout__slip-amount">
+                        <PaperSlipAmount
+                          idPrefix="table-checkout"
+                          subject="bill"
+                          amount={slipAmount}
+                          reason={slipReason}
+                          inCash={method === "Cash"}
+                          disabled={busy || locked}
+                          onAmount={(value) => {
+                            setSlipAmount(value);
+                            setReviewing(false);
+                          }}
+                          onReason={(value) => {
+                            setSlipReason(value);
+                            setReviewing(false);
+                          }}
+                        />
+                      </div>
+                    ) : null}
                   </fieldset>
                   {reviewing && canPay && due !== null && tipMinor !== null ? (
                     // Money is confirmed (Owner decision 2): the amounts once more, then record.
@@ -1389,7 +1474,16 @@ export function TableCheckout({
                             <dd>{storeWhen(paperInstant, timeZone)}</dd>
                           </div>
                         ) : null}
-                        {method === "Cash" && cashDue !== null && change !== null ? (
+                        {paperCash && cashDue !== null ? (
+                          <div className="table-checkout__total">
+                            <dt>
+                              {slipDiffers
+                                ? t("Recorded as paid (the bill)")
+                                : t("Cash due (rounded to 5 cents)")}
+                            </dt>
+                            <dd>{cad(cashDue)}</dd>
+                          </div>
+                        ) : method === "Cash" && cashDue !== null && change !== null ? (
                           <>
                             <div className="table-checkout__total">
                               <dt>{t("Cash due (rounded to 5 cents)")}</dt>
@@ -1406,10 +1500,31 @@ export function TableCheckout({
                           </>
                         ) : (
                           <div className="table-checkout__total">
-                            <dt>{t("Charged on the card machine")}</dt>
+                            {/* Batch 72: the machine charged what the slip says, not the bill. */}
+                            <dt>
+                              {slipDiffers
+                                ? t("Recorded as paid (the bill)")
+                                : t("Charged on the card machine")}
+                            </dt>
                             <dd>{cad(due)}</dd>
                           </div>
                         )}
+                        {/* Batch 72: what the slip took, and the difference recorded beside it. */}
+                        {slipDiffers && slipMinor !== null && slipDifference !== null ? (
+                          <>
+                            <div>
+                              <dt>{t("The paper slip took")}</dt>
+                              <dd>{cad(slipMinor)}</dd>
+                            </div>
+                            <div>
+                              <dt>{t("Difference, recorded with why")}</dt>
+                              <dd>
+                                {(slipDifference > 0n ? "+" : "−") +
+                                  cad(slipDifference > 0n ? slipDifference : -slipDifference)}
+                              </dd>
+                            </div>
+                          </>
+                        ) : null}
                       </dl>
                       {paper
                         ? paidAtNotes.map((note) => (

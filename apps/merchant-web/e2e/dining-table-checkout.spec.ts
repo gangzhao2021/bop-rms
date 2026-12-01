@@ -3494,3 +3494,180 @@ for (const language of ["en", "zh-Hans"] as const)
       ).toBe(true);
       await page.screenshot({ path: `test-results/by-dish-parts-${language}-${width}.png` });
     });
+
+// WP-2423 batch 72 (DEC-PAPER-SLIP-AMOUNT for table bills; v15 batch 70 live check, major): a
+// pay-at-end table paid on paper during the outage says what the slip took. A difference above
+// $5.00 is a manager's (the page says so and that the guests are not charged again); within it, the
+// bill is recorded as paid and the slip's amount beside it. Paid in cash on paper, the cash and the
+// change were handled then: no cash received to type, the cash total is what is recorded.
+for (const language of ["en", "zh-Hans"] as const)
+  test(`@production batch 72: a table paid on paper records what the slip took, a manager above $5.00 (${language})`, async ({
+    page,
+  }) => {
+    const zh = language === "zh-Hans";
+    if (zh)
+      await page.addInitScript(() => {
+        try {
+          window.localStorage.setItem("bop.merchant.language", "zh-Hans");
+        } catch {
+          /* the page falls back to English */
+        }
+      });
+    await floor(page, { phase: "Closing", version: 7 }, { timeZone: "America/Toronto" });
+    await page.route("**/merchant/dining/table-close-plan", (route) =>
+      route.fulfill({
+        headers,
+        json: {
+          orderReference: id(3),
+          diningSessionReference: id(2),
+          orderVersion: 4,
+          observedAt: "2026-10-15T19:00:00.000Z",
+          rounds: [],
+          closeBlockers: ["ORDER_BALANCE_UNPAID"],
+          totals: { onlineMinor: "0", cardMachineMinor: "0" },
+        },
+      }),
+    );
+    const now = Date.parse("2026-10-15T19:00:00.000Z");
+    await page.clock.install({ time: new Date(now) });
+    const paidBill = {
+      ...unpaidBill("Closing", 7),
+      rounds: unpaidBill("Closing", 7).rounds.map((round) => ({ ...round, paid: true })),
+      owed: { subtotalMinor: "0", taxMinor: "0", totalMinor: "0" },
+      settlement: {
+        method: "Cash",
+        roundsMinor: "3393",
+        tipMinor: "0",
+        roundingMinor: "2",
+        totalMinor: "3395",
+        tenderedMinor: "3395",
+        changeMinor: "0",
+        recordedAt: "2026-10-15T19:00:00.000Z",
+        recordedAfterOutage: true,
+      },
+    };
+    let recorded = false;
+    await page.route("**/merchant/dining/table-bill", (route) =>
+      route.fulfill({ headers, json: recorded ? paidBill : unpaidBill("Closing", 7) }),
+    );
+    const sent: Record<string, unknown>[] = [];
+    await page.route("**/merchant/dining/table-settle", (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      sent.push(body);
+      if (body.method === "CardMachine")
+        return route.fulfill({
+          headers,
+          status: 409,
+          json: { error: "slip_difference_needs_manager", totalMinor: "3393" },
+        });
+      recorded = true;
+      return route.fulfill({ headers, json: { status: "Recorded", bill: paidBill } });
+    });
+    const shots = async (step: string) => {
+      for (const width of [1440, 1024, 390]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        ).toBe(true);
+        await page.screenshot({
+          path: test.info().outputPath(`b72-table-paper-slip-${step}-${language}-${width}.png`),
+          fullPage: true,
+        });
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+    };
+    await page.goto("/operations/dining");
+    await page.getByRole("button", { name: zh ? "选择 T2" : "Select T2", exact: true }).click();
+    const checkout = page.getByRole("region", { name: zh ? "结账" : "Checkout" });
+    await checkout.getByRole("radio", { name: zh ? "不加小费" : "No tip" }).check();
+    await checkout.getByRole("radio", { name: zh ? "刷卡机" : "Card machine" }).check();
+    await checkout
+      .getByRole("checkbox", {
+        name: zh
+          ? "断网时已收款（现在按纸单补录）"
+          : "Paid while the system was down (enter it from paper now)",
+      })
+      .check();
+    await checkout
+      .getByLabel(zh ? "付款时间（门店时间）" : "Paid at (store time)")
+      .fill("2026-10-15T14:30");
+    // The slip took $7.00 less than the $33.93 bill: the staff member charged a wrong amount.
+    await checkout
+      .getByLabel(zh ? "刷卡机签购单上的金额（$）" : "Amount on the card machine slip ($)")
+      .fill("26.93");
+    await checkout
+      .getByRole("radio", { name: zh ? "刷错了金额" : "Charged the wrong amount" })
+      .check();
+    await shots("form");
+    await checkout
+      .getByRole("button", {
+        name: zh ? "已用刷卡机付款 · $33.93" : "Paid on card machine · $33.93",
+      })
+      .click();
+    const confirm = checkout.getByRole("alertdialog", {
+      name: zh ? "确认收款" : "Confirm the payment",
+    });
+    await expect(confirm).toContainText(zh ? "纸单实收" : "The paper slip took");
+    await expect(confirm).toContainText("$26.93");
+    await expect(confirm).toContainText("−$7.00");
+    // The machine charged what the slip says: the bill is what is recorded as paid, never
+    // "charged on the card machine".
+    await expect(confirm).toContainText(zh ? "按账单记为已付" : "Recorded as paid (the bill)");
+    await expect(confirm).not.toContainText(zh ? "刷卡机实收" : "Charged on the card machine");
+    await shots("confirm");
+    await confirm
+      .getByRole("button", { name: zh ? "确认已收 $33.93" : "Confirm $33.93 paid" })
+      .click();
+    expect(sent[0]).toMatchObject({
+      method: "CardMachine",
+      recordedAfterOutage: true,
+      takenAt: "2026-10-15T18:30:00.000Z",
+      owedMinor: "3393",
+      slipAmountMinor: "2693",
+      slipDifferenceReason: "ChargedWrongAmount",
+    });
+    // Above $5.00: nothing recorded; a manager records it here, and the guests are not charged again.
+    const refusal = checkout.getByRole("alert").filter({ hasText: "$33.93" });
+    await expect(refusal).toContainText(
+      zh ? "经理在这张桌的结账里录入。不要再向客人收款。" : "Don't charge the guests again.",
+    );
+    await shots("needs-manager");
+    // Paid in cash on paper instead: the cash and change were handled then, nothing to type but
+    // what the slip says it took ($0.50 less than the $33.95 cash total: a price changed).
+    await checkout.getByRole("radio", { name: zh ? "现金" : "Cash" }).check();
+    await expect(
+      checkout.getByRole("textbox", { name: zh ? "实收现金" : "Cash received" }),
+    ).toHaveCount(0);
+    await checkout
+      .getByLabel(zh ? "纸单上收的现金（$）" : "Cash taken, from the slip ($)")
+      .fill("33.45");
+    await checkout
+      .getByRole("radio", {
+        name: zh ? "写纸单后价格改过" : "A price changed since the slip was written",
+      })
+      .check();
+    await checkout
+      .getByRole("button", { name: zh ? "已收现金 · $33.95" : "Cash received · $33.95" })
+      .click();
+    await expect(confirm).toContainText("$33.45");
+    await expect(confirm).toContainText("−$0.50");
+    await confirm
+      .getByRole("button", { name: zh ? "确认已收现金 $33.95" : "Confirm $33.95 cash received" })
+      .click();
+    expect(sent[1]).toMatchObject({
+      method: "Cash",
+      tenderedMinor: "3395",
+      recordedAfterOutage: true,
+      slipAmountMinor: "3345",
+      slipDifferenceReason: "PriceChanged",
+    });
+    await expect(
+      page.getByText(
+        zh
+          ? "T2 号桌：纸单付款已按账单 $33.95 记下。纸单实收 $33.45，差额已连同原因记下。"
+          : "Table T2: paid on paper, recorded at the bill's $33.95. The slip took $33.45; the difference is recorded with why.",
+      ),
+    ).toBeVisible();
+    await shots("recorded");
+    await expectNoInternalText(page, ["Temporarily unavailable"]);
+  });

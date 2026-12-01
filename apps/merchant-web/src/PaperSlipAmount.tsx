@@ -17,6 +17,7 @@ export function PaperSlipAmount({
   onReason,
   inCash,
   disabled = false,
+  subject = "order",
 }: {
   readonly idPrefix: string;
   readonly amount: string;
@@ -25,6 +26,8 @@ export function PaperSlipAmount({
   readonly onReason: (value: PaperSlipDifferenceReason) => void;
   readonly inCash: boolean;
   readonly disabled?: boolean;
+  /** WP-2423 batch 72: a pay-at-end table's paper payment is against its bill, not one order. */
+  readonly subject?: "order" | "bill";
 }) {
   const entered = amount.trim() !== "";
   return (
@@ -42,13 +45,21 @@ export function PaperSlipAmount({
         />
       </label>
       <p id={idPrefix + "-slip-amount-hint"} className="field-hint">
-        {t(
-          "Copy the total from the slip. If it differs from the order, the difference is recorded in your name so the day's totals match; more than $5.00 is recorded by a manager. Don't change the dishes.",
-        )}
+        {subject === "bill"
+          ? t(
+              "Copy the total from the slip. If it differs from the bill, the difference is recorded in your name so the day's totals match; more than $5.00 is recorded by a manager. Don't change the dishes.",
+            )
+          : t(
+              "Copy the total from the slip. If it differs from the order, the difference is recorded in your name so the day's totals match; more than $5.00 is recorded by a manager. Don't change the dishes.",
+            )}
       </p>
       {entered ? (
         <fieldset className="counter-order__slip-reason" disabled={disabled}>
-          <legend>{t("If the slip differs from the order, why")}</legend>
+          <legend>
+            {subject === "bill"
+              ? t("If the slip differs from the bill, why")
+              : t("If the slip differs from the order, why")}
+          </legend>
           <label>
             <input
               type="radio"

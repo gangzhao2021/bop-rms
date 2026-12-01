@@ -25,6 +25,15 @@ export type TableCheckoutErrorCode =
   | "SplitLocked"
   /** WP-2423 item 8 ⑤: a guest round still waits for staff OK; nothing was recorded. */
   | "RoundsWaiting"
+  /**
+   * WP-2423 batch 72 (DEC-PAPER-SLIP-AMOUNT for table bills): the paper slip took another amount
+   * than the bill and no reason was given; nothing was recorded (`totalMinor` is the bill's).
+   */
+  | "SlipAmountDiffers"
+  /** Batch 72: the slip differs by more than $5.00; a manager records it. Nothing was recorded. */
+  | "SlipDifferenceNeedsManager"
+  /** Batch 72: the slip amount can't be right (more than twice the bill, or cash not in 5 cents). */
+  | "SlipAmountInvalid"
   | "NotReady"
   | "Unavailable"
   | "OutcomeUnknown"
@@ -34,6 +43,8 @@ export class TableCheckoutError extends Error {
   constructor(
     readonly code: TableCheckoutErrorCode,
     readonly reasons: readonly string[] = [],
+    /** Batch 72: for a paper slip refusal, what the bill takes (the card charge, or the cash total). */
+    readonly totalMinor: string | null = null,
   ) {
     super("table checkout " + code);
     this.name = "TableCheckoutError";
@@ -606,6 +617,9 @@ const codes: Readonly<Record<string, TableCheckoutErrorCode>> = {
   tip_choices_changed: "TipChoicesChanged",
   taken_before_records: "TakenBeforeRecords",
   taken_before_ordered: "TakenBeforeOrdered",
+  slip_amount_differs: "SlipAmountDiffers",
+  slip_difference_needs_manager: "SlipDifferenceNeedsManager",
+  slip_amount_invalid: "SlipAmountInvalid",
   idempotency_conflict: "BillChanged",
   not_ready: "NotReady",
   not_at_checkout: "NotStarted",
@@ -717,7 +731,7 @@ export function createTableCheckoutClient(fetcher: typeof fetch = fetch) {
       throw new TableCheckoutError("PermissionDenied");
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
-      const body = (payload ?? {}) as { error?: unknown; reasons?: unknown };
+      const body = (payload ?? {}) as { error?: unknown; reasons?: unknown; totalMinor?: unknown };
       const code = typeof body.error === "string" ? codes[body.error] : undefined;
       if (response.status >= 500 && (code === undefined || code === "Unavailable"))
         throw new TableCheckoutError("ServerProblem");
@@ -726,6 +740,9 @@ export function createTableCheckoutClient(fetcher: typeof fetch = fetch) {
         Array.isArray(body.reasons)
           ? body.reasons.filter((r): r is string => typeof r === "string")
           : [],
+        typeof body.totalMinor === "string" && /^[1-9][0-9]{0,11}$/u.test(body.totalMinor)
+          ? body.totalMinor
+          : null,
       );
     }
     if (response.headers.get("cache-control") !== "no-store")
@@ -759,6 +776,12 @@ export function createTableCheckoutClient(fetcher: typeof fetch = fetch) {
          * refuses it ("bill changed") when the bill changed meanwhile.
          */
         readonly owedMinor?: string;
+        /**
+         * WP-2423 batch 72 (DEC-PAPER-SLIP-AMOUNT): paid on paper, what the slip took (card) or the
+         * cash taken, and why it differs from the bill. Left out when staff entered no amount.
+         */
+        readonly slipAmountMinor?: string;
+        readonly slipDifferenceReason?: "PriceChanged" | "ChargedWrongAmount" | null;
       },
     ) {
       const { partNumber, ...rest } = command;
