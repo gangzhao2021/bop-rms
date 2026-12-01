@@ -10912,4 +10912,11 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Cash rounding on payments {roundingMinor}": "付款的现金取整 {roundingMinor}",
   "Not counting {amount} of paper slips that took another amount than their orders, which is in Card machine net and Net cash.":
     "不含收款和订单不一样的纸单差额 {amount}，这笔钱算在刷卡机净实收和现金净实收里。",
+  "No change": "无需找零",
+  "No change to give.": "无需找零。",
+  "Cash recorded. No change. Sent to the kitchen.": "现金已记录。无需找零。已送到厨房。",
+  "Cash recorded. No change. It is not in the kitchen yet: accept it in Orders now (or ask a manager to); an order that isn't accepted in time expires and the cash must be given back.":
+    "现金已记录。无需找零。还没送到厨房：请现在在“订单”里接单（或请店长接单）；没有及时接单的订单会过期，现金要退还给客人。",
+  "The payment wasn't recorded: the slip amount {slip} is more than twice the order's {totalMinor}. Check the amount copied from the slip, then record it again.":
+    "付款没有记录：纸单金额 {slip} 超过订单金额 {totalMinor} 的两倍。请核对从纸单抄下的金额，再重新记录。",
 });

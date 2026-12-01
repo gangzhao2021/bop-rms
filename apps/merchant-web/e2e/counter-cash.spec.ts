@@ -521,6 +521,183 @@ test("@production after a reload the cashier takes cash for a sent counter order
   ]);
 });
 
+test("@production b76: exact cash from the list says no change, never $0.00", async ({ page }) => {
+  await signIn(page);
+  const payBy = new Date(Date.now() + 20 * 60_000).toISOString();
+  const row = (amountDueMinor: string | null) => ({
+    orderReference: id(60),
+    orderNumber: "21",
+    orderType: "Pickup",
+    sourceChannel: "Pos",
+    submittedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+    observedAt: new Date().toISOString(),
+    initialBatchReference: id(61),
+    counter: { recordedAfterOutage: false, paidOnCardMachine: null, payBy, amountDueMinor },
+    canRecordCardMachinePayment: true,
+    canViewPayments: false,
+    batches: [
+      {
+        orderBatchReference: id(61),
+        sequence: 1,
+        acceptanceStatus: "NotAccepted",
+        canRequestAcceptance: false,
+        canCancel: false,
+        staffCancellation: null,
+        canCancelItems: false,
+      },
+    ],
+    canRequestAcceptance: false,
+    currentPhase: "Submitted",
+    currentVersion: 1,
+    unfulfillable: null,
+    pickupNotCollected: false,
+    acceptBy: null,
+    awaitingPayment: true,
+  });
+  await page.route("**/merchant/counter/menu", (route) => route.fulfill({ headers, json: menu }));
+  await page.route("**/merchant/orders", (route) =>
+    route.fulfill({ headers, json: { items: [row(null)], nextAfterOrderReference: null } }),
+  );
+  await page.route("**/merchant/orders/detail?*", (route) =>
+    route.fulfill({
+      headers,
+      json: {
+        screenId: "OPS-ORDER-DETAIL",
+        pickupContact: null,
+        order: row("1133"),
+        lines: {
+          items: [
+            {
+              orderItemReference: id(62),
+              orderBatchReference: id(61),
+              name: "Flat White",
+              options: [],
+              quantity: 2,
+              customerNote: null,
+              unitPrice: { amountMinor: "450", currencyCode: "CAD" },
+              subtotal: { amountMinor: "900", currencyCode: "CAD" },
+              discount: { amountMinor: "0", currencyCode: "CAD" },
+              tax: { amountMinor: "117", currencyCode: "CAD" },
+              fee: { amountMinor: "0", currencyCode: "CAD" },
+              total: { amountMinor: "1017", currencyCode: "CAD" },
+              canCancel: false,
+              cancellation: null,
+            },
+          ],
+          totals: {
+            subtotal: { amountMinor: "900", currencyCode: "CAD" },
+            discount: { amountMinor: "0", currencyCode: "CAD" },
+            tax: { amountMinor: "117", currencyCode: "CAD" },
+            fee: { amountMinor: "0", currencyCode: "CAD" },
+            total: { amountMinor: "1017", currencyCode: "CAD" },
+            tip: { amountMinor: "116", currencyCode: "CAD" },
+          },
+        },
+      },
+    }),
+  );
+  const payments: Record<string, unknown>[] = [];
+  await page.route("**/merchant/orders/card-machine-payment", (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    payments.push(body);
+    return route.fulfill({
+      headers,
+      json: {
+        status: "Recorded",
+        orderReference: id(60),
+        orderBatchReference: id(61),
+        amountMinor: "1133",
+        recordingReason: "AtCounter",
+        takenAt: new Date().toISOString(),
+        recordedAt: new Date().toISOString(),
+        cash: {
+          cashTotalMinor: "1135",
+          roundingMinor: "2",
+          tenderedMinor: "1135",
+          changeMinor: "0",
+        },
+        acceptance: "Accepted",
+      },
+    });
+  });
+  await page.goto("/operations/order-entry");
+  const awaiting = page.getByRole("region", { name: "Sent, not paid yet" });
+  await expect(awaiting).toContainText(/Take payment by \d\d:\d\d · released if unpaid/u);
+  await awaiting.getByRole("button", { name: "Take payment" }).click();
+  const form = awaiting.getByRole("form", { name: "Record card-machine payment" });
+  await form.getByRole("radio", { name: "Cash" }).check();
+  // Batch 64 (F42): the first charge's panel, its cash steps in order.
+  await expect(form.locator(".counter-order__steps > li")).toHaveText([
+    "Take $11.35 in cash and count it.",
+    "Enter what the guest handed you, then record it below.",
+  ]);
+  // b76 (v15 b69 live, TM2 counter order 2): Exact is the cash total; there is no change.
+  await form.getByRole("button", { name: "Exact $11.35" }).click();
+  await form.getByRole("button", { name: "Cash received · $11.35" }).click();
+  const paidPanel = page.getByRole("region", { name: "Order 21 paid" });
+  await expect(paidPanel).toContainText("Paid in cash$11.35");
+  await expect(paidPanel).toContainText("Change to giveNo change");
+  await expect(paidPanel).not.toContainText("$0.00");
+  await expect(paidPanel.getByRole("status")).toHaveText(
+    "Cash recorded. No change. Sent to the kitchen.",
+  );
+  expect(payments.at(-1)).toMatchObject({ tenderedMinor: "1135" });
+});
+
+test("@production b76: exact cash at the counter says no change, never $0.00", async ({ page }) => {
+  await signIn(page);
+  await page.route("**/merchant/counter/menu", (route) => route.fulfill({ headers, json: menu }));
+  await page.route("**/merchant/counter/orders", (route) =>
+    route.fulfill({
+      headers,
+      json: {
+        status: "Placed",
+        orderReference: id(20),
+        orderBatchReference: id(21),
+        orderNumber: "15",
+        orderVersion: 1,
+        orderMinor: "424",
+        tipMinor: "0",
+        totalMinor: "424",
+        payBy: new Date(Date.now() + 30 * 60_000).toISOString(),
+        recordedAfterOutage: false,
+      },
+    }),
+  );
+  await page.route("**/merchant/orders/card-machine-payment", (route) =>
+    route.fulfill({
+      headers,
+      json: {
+        status: "Recorded",
+        orderReference: id(20),
+        orderBatchReference: id(21),
+        amountMinor: "424",
+        recordingReason: "AtCounter",
+        takenAt: new Date().toISOString(),
+        recordedAt: new Date().toISOString(),
+        cash: { cashTotalMinor: "425", roundingMinor: "1", tenderedMinor: "425", changeMinor: "0" },
+        acceptance: "Accepted",
+      },
+    }),
+  );
+  await page.goto("/operations/order-entry");
+  await page.getByRole("button", { name: "Add Banana Bread" }).click();
+  await page.getByRole("button", { name: "Send order" }).click();
+  await page
+    .getByRole("group", { name: "How the guest pays" })
+    .getByRole("radio", { name: "Cash" })
+    .check();
+  await page.getByRole("button", { name: "Exact $4.25" }).click();
+  await page.getByRole("button", { name: "Cash received · $4.25" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Cash recorded. No change. Sent to the kitchen." }),
+  ).toBeVisible();
+  await expect(page.locator(".counter-order__change-due")).toHaveText("No change to give.");
+  await expect(page.getByText(/Give \$0\.00|\$0\.00 change|Change to give: \$0\.00/u)).toHaveCount(
+    0,
+  );
+});
+
 // WP-2423 M52: a Record with no answer keeps the cash received as sent, so recording again is the
 // same payment and shows the change really recorded; a large change is checked before recording.
 test("@production a cash record with no answer is sent again unchanged, and a large change is checked first", async ({

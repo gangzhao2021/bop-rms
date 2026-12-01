@@ -184,10 +184,13 @@ export function CounterAwaitingPayment({
                 <dt>{t("Change to give")}</dt>
                 <dd>
                   <strong>
-                    {orderMoney({
-                      amountMinor: recorded.payment.cash.changeMinor,
-                      currencyCode: "CAD",
-                    })}
+                    {/* b76: exact cash has no change to give, said so. */}
+                    {BigInt(recorded.payment.cash.changeMinor) === 0n
+                      ? t("No change")
+                      : orderMoney({
+                          amountMinor: recorded.payment.cash.changeMinor,
+                          currencyCode: "CAD",
+                        })}
                   </strong>
                 </dd>
               </div>

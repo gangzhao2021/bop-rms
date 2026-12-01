@@ -107,7 +107,13 @@ export function paperPaymentProblem(
   inCash = false,
   /** A table round (taken off on Orders), not a counter order (closed by a manager). */
   round = false,
+  /** b76: the slip amount staff copied and what the order comes to, when both are known. */
+  slip: { readonly slipAmountMinor: string; readonly totalMinor: string } | null = null,
 ): string {
+  // b76 (v15 b70 live, DEMO order 1): a slip above twice the order is refused as invalid; staff
+  // are told the slip's amount is why, never to check the reference and time.
+  if (error.code === "Invalid" && slip !== null && slipAboveTwiceOrder(slip))
+    return slipAboveTwiceText(slip);
   switch (error.code) {
     // b11 review: the order is in, but this slip is recorded with another order. Either the same
     // sale was entered twice (this one must not stay open) or staff confirm the slip below.
@@ -424,21 +430,29 @@ export function paidNoteText(input: {
         );
   if (input.cash != null) {
     const change = orderMoney({ amountMinor: input.cash.changeMinor, currencyCode: "CAD" });
+    // b76 (v15 b69 live, TM2 counter order 2): exact cash has no change to give, said so.
+    const exact = BigInt(input.cash.changeMinor) === 0n;
     // DEC-PAPER-ORDER-PAID-AT-SEND decision 2: a paper order's change was given during the outage.
     if (input.acceptance === "NotAccepted" && input.recordedAfterOutage)
       return t(
         "Cash recorded after the outage. It is not in the kitchen yet: accept it in Orders now (or ask a manager to); an order that isn't accepted in time expires and the cash must be given back.",
       );
     if (input.acceptance === "NotAccepted")
-      return t(
-        "Cash recorded. Give {change} change. It is not in the kitchen yet: accept it in Orders now (or ask a manager to); an order that isn't accepted in time expires and the cash must be given back.",
-        { change },
-      );
+      return exact
+        ? t(
+            "Cash recorded. No change. It is not in the kitchen yet: accept it in Orders now (or ask a manager to); an order that isn't accepted in time expires and the cash must be given back.",
+          )
+        : t(
+            "Cash recorded. Give {change} change. It is not in the kitchen yet: accept it in Orders now (or ask a manager to); an order that isn't accepted in time expires and the cash must be given back.",
+            { change },
+          );
     return input.recordedAfterOutage
       ? t(
           "Cash recorded after the outage and accepted. If it was already made and handed over, mark it ready in Kitchen and handed over in Pickup.",
         )
-      : t("Cash recorded. Give {change} change. Sent to the kitchen.", { change });
+      : exact
+        ? t("Cash recorded. No change. Sent to the kitchen.")
+        : t("Cash recorded. Give {change} change. Sent to the kitchen.", { change });
   }
   if (input.acceptance === "NotAccepted")
     return t(
@@ -457,6 +471,26 @@ export function paidNoteText(input: {
         "Recorded after the outage and accepted. If it was already made and handed over, mark it ready in Kitchen and handed over in Pickup.",
       )
     : t("Paid and sent to the kitchen.");
+}
+
+/**
+ * b76 (v15 b70 live): Payment refuses a paper slip that took more than twice its order (a typing
+ * slip, never a price change); the page checks it first and names the amount.
+ */
+export function slipAboveTwiceOrder(slip: {
+  readonly slipAmountMinor: string;
+  readonly totalMinor: string;
+}): boolean {
+  return BigInt(slip.slipAmountMinor) > 2n * BigInt(slip.totalMinor);
+}
+export function slipAboveTwiceText(slip: {
+  readonly slipAmountMinor: string;
+  readonly totalMinor: string;
+}): string {
+  return t(
+    "The payment wasn't recorded: the slip amount {slip} is more than twice the order's {totalMinor}. Check the amount copied from the slip, then record it again.",
+    { slip: cad(slip.slipAmountMinor), totalMinor: cad(slip.totalMinor) },
+  );
 }
 
 /**

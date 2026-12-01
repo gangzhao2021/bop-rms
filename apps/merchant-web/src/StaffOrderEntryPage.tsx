@@ -46,6 +46,8 @@ import {
   paidAtRefusal,
   payErrorText,
   paperPaymentProblem,
+  slipAboveTwiceOrder,
+  slipAboveTwiceText,
   payIntentKey,
   paymentUrgentMinutes,
   paymentWindowNotice,
@@ -97,6 +99,24 @@ import {
 } from "./staff-round-draft.js";
 
 export { paidAtInstant, payErrorText, paymentUrgentMinutes, paymentWindowNotice };
+
+/**
+ * b76: a paper payment's slip amount and what Payment holds it against (a cash order: its cash
+ * total, rounded to 5 cents), or null when no slip amount was entered.
+ */
+export function paperSlipCheck(
+  /** The paper payment (or its slip fields), with the slip amount when one was entered. */
+  fields: object,
+  totalMinor: string,
+  inCash: boolean,
+): { readonly slipAmountMinor: string; readonly totalMinor: string } | null {
+  const slipAmountMinor = (fields as { readonly slipAmountMinor?: unknown }).slipAmountMinor;
+  if (typeof slipAmountMinor !== "string") return null;
+  return {
+    slipAmountMinor,
+    totalMinor: inCash ? cashTotalMinor(BigInt(totalMinor)).toString() : totalMinor,
+  };
+}
 
 const cad = (amountMinor: string) => orderMoney({ amountMinor, currencyCode: "CAD" });
 
@@ -2064,7 +2084,14 @@ export function StaffOrderEntryPage({
           };
           if (failure.code === "AmountChanged" && failure.totalMinor !== null)
             setPlaced({ ...order, totalMinor: failure.totalMinor });
-          setProblem(paperPaymentProblem(failure, paperPayment.tender === "Cash", tableMode));
+          setProblem(
+            paperPaymentProblem(
+              failure,
+              paperPayment.tender === "Cash",
+              tableMode,
+              paperSlipCheck(paperPayment, order.totalMinor, paperPayment.tender === "Cash"),
+            ),
+          );
           // b11 review: the slip is recorded with another order; staff say whether it also paid
           // this one (or is another slip), or leave this duplicate to be closed.
           if (failure.code === "SlipAlreadyRecorded")
@@ -2226,6 +2253,12 @@ export function StaffOrderEntryPage({
     if (placed.recordedAfterOutage && (paperInstant === null || !slipAmountValid)) return;
     // WP-2423 batch 70: a paper payment says what its slip took, when staff entered it.
     const slipFields = placed.recordedAfterOutage ? paperSlipFields(slipAmount, slipReason) : {};
+    // b76: a slip above twice the order is never sent; its amount is named.
+    const slipCheck = paperSlipCheck(slipFields, expectedTotalMinor, inCash);
+    if (slipCheck !== null && slipAboveTwiceOrder(slipCheck)) {
+      setProblem(slipAboveTwiceText(slipCheck));
+      return;
+    }
     const takenAt = placed.recordedAfterOutage ? paperInstant : null;
     const tenderedMinor = paperCash
       ? cashTotalMinor(BigInt(expectedTotalMinor)).toString()
@@ -2285,7 +2318,7 @@ export function StaffOrderEntryPage({
       // A cash Record with no answer says so beside the cash received it keeps.
       setProblem(
         placed.recordedAfterOutage
-          ? paperPaymentProblem(failure, inCash, tableMode)
+          ? paperPaymentProblem(failure, inCash, tableMode, slipCheck)
           : inCash && failure.code === "OutcomeUnknown"
             ? null
             : payErrorText(failure, inCash),
@@ -3729,7 +3762,8 @@ export function StaffOrderEntryPage({
                   <div>
                     <dt>{t("Change to give")}</dt>
                     <dd>
-                      <strong>{cad(changeDue)}</strong>
+                      {/* b76: exact cash has no change to give, said so. */}
+                      <strong>{BigInt(changeDue) === 0n ? t("No change") : cad(changeDue)}</strong>
                     </dd>
                   </div>
                 ) : null}
@@ -3759,7 +3793,9 @@ export function StaffOrderEntryPage({
                 !placed.recordedAfterOutage &&
                 (phase === "Paid" || phase === "Accepted") ? (
                   <p className="counter-order__change-due">
-                    {t("Change to give: {amount}", { amount: cad(changeDue) })}
+                    {BigInt(changeDue) === 0n
+                      ? t("No change to give.")
+                      : t("Change to give: {amount}", { amount: cad(changeDue) })}
                   </p>
                 ) : null}
               </>
