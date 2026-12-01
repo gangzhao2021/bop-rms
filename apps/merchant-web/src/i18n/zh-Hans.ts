@@ -3047,6 +3047,10 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Paid on card machine": "已用刷卡机付款",
   "Paid on card machine ": "已用刷卡机付款 ",
   "Paid on card machine {value} · {takenAt}": "已用刷卡机付款 {value} · {takenAt}",
+  // Batch 72: a guest's round staff took at the table.
+  "Paid on card machine at the table {value} · {takenAt}":
+    "已在桌边用刷卡机收款 {value} · {takenAt}",
+  "Paid in cash at the table {value} · {takenAt}": "已在桌边收现金 {value} · {takenAt}",
   "Paid on card machine · {amount}": "已用刷卡机付款 · {amount}",
   "Paid on card machine · {totalMinor}": "已用刷卡机付款 · {totalMinor}",
   "Paid on the card machine.": "已用刷卡机付款。",

@@ -1387,7 +1387,7 @@ export function orderRefundRows(
             sequence: billRoundNumber(order, batch),
           })) +
       (cancellation.refundMethod === "CardMachine"
-        ? order.counter?.paidOnCardMachine?.cash != null
+        ? order.counter?.paidOnCardMachine?.cash != null || batch.paidWithStaff?.method === "Cash"
           ? t(" (cash)")
           : t(" (card machine)")
         : "");
@@ -1428,7 +1428,11 @@ export function orderRefundRows(
       cancellation.refundMethod === "Online"
         ? { method: "Online", amountMinor: amount, inRecord: false }
         : {
-            method: order.counter?.paidOnCardMachine?.cash != null ? "Cash" : "CardMachine",
+            method:
+              order.counter?.paidOnCardMachine?.cash != null ||
+              batch.paidWithStaff?.method === "Cash"
+                ? "Cash"
+                : "CardMachine",
             amountMinor: amount,
             inRecord: true,
           },
@@ -1773,13 +1777,24 @@ export function cardMachinePaymentText(
  * WP-2423 D5: what a table's staff-entered rounds took on the Store's card machine ("Paid on card
  * machine $24.86"), shown beside what guests paid online so the two add up to what was taken, with
  * what was refunded on the machine since. Null when no round was paid on the machine.
+ *
+ * Batch 72 (v15 b70 live): guests' rounds staff took at the table count too, those on the card
+ * machine here and those in cash with `inCash` ("Paid in cash $7.75", the cash rounding included).
  */
-export function cardMachineRoundsText(order: CurrentOrderQueue["items"][number]): string | null {
+export function cardMachineRoundsText(
+  order: CurrentOrderQueue["items"][number],
+  inCash = false,
+): string | null {
   let paid = 0n,
     refunded = 0n,
     toRefund = 0n;
   for (const batch of order.batches) {
-    const machine = batch.staffRound?.paidOnCardMachine;
+    const machine = inCash
+      ? batch.paidWithStaff?.method === "Cash"
+        ? batch.paidWithStaff
+        : null
+      : (batch.staffRound?.paidOnCardMachine ??
+        (batch.paidWithStaff?.method === "CardMachine" ? batch.paidWithStaff : null));
     if (machine == null) continue;
     paid += BigInt(machine.amountMinor);
     refunded += BigInt(machine.refundedMinor ?? "0");
@@ -1787,7 +1802,9 @@ export function cardMachineRoundsText(order: CurrentOrderQueue["items"][number])
     if (cancellation?.refundMethod === "CardMachine" && cancellation.refundStatus === "Pending")
       toRefund += BigInt(cancellation.refundAmountMinor ?? "0");
   }
-  return paid === 0n ? null : cardMachinePaymentText(paid, refunded, toRefund);
+  return paid === 0n
+    ? null
+    : cardMachinePaymentText(paid, refunded, toRefund, inCash ? { changeMinor: "0" } : null);
 }
 
 /**
@@ -2274,19 +2291,23 @@ export function orderStatusTone(
 /**
  * WP-2423 UI refresh: what was taken for the order — paid online plus paid on the store's card
  * machine (a counter order, or rounds staff entered). Null when no payment is recorded; never a
- * guessed order total.
+ * guessed order total. Batch 72 (v15 b70 live, DEC-UNPAID-ROUND-STAFF-PAYMENT): and guests' rounds
+ * staff took at the table, on the card machine or in cash (the cash total, rounding included).
  */
 export function orderAmountTaken(order: QueuedOrder) {
   const parts: { readonly amountMinor: string; readonly currencyCode: string }[] = [];
   if (order.paidOnline !== null) parts.push(order.paidOnline);
   if (order.counter?.paidOnCardMachine)
     parts.push({ amountMinor: order.counter.paidOnCardMachine.amountMinor, currencyCode: "CAD" });
-  for (const batch of order.batches)
+  for (const batch of order.batches) {
     if (batch.staffRound?.paidOnCardMachine != null)
       parts.push({
         amountMinor: batch.staffRound.paidOnCardMachine.amountMinor,
         currencyCode: "CAD",
       });
+    if (batch.paidWithStaff != null)
+      parts.push({ amountMinor: batch.paidWithStaff.amountMinor, currencyCode: "CAD" });
+  }
   // DEC-DINE-IN-PAY-LATER: the table's one payment (tip and cash rounding included).
   if (order.tableBill?.paid != null)
     parts.push({ amountMinor: order.tableBill.paid.amountMinor, currencyCode: "CAD" });
@@ -2321,7 +2342,7 @@ export function orderAmountRefunded(
 /**
  * b64: what went back on the Store's card machine or in cash of a counter order's payment and of
  * the rounds staff entered (every such refund: ordinary ones and cancellations), as Payment records
- * them per payment.
+ * them per payment. Batch 72: and of guests' rounds staff took at the table.
  */
 export function orderMachineRefundedMinor(order: {
   readonly counter: QueuedOrder["counter"];
@@ -2329,7 +2350,9 @@ export function orderMachineRefundedMinor(order: {
 }): bigint {
   let refunded = BigInt(order.counter?.paidOnCardMachine?.refundedMinor ?? "0");
   for (const batch of order.batches)
-    refunded += BigInt(batch.staffRound?.paidOnCardMachine?.refundedMinor ?? "0");
+    refunded +=
+      BigInt(batch.staffRound?.paidOnCardMachine?.refundedMinor ?? "0") +
+      BigInt(batch.paidWithStaff?.refundedMinor ?? "0");
   return refunded;
 }
 /**
@@ -3325,14 +3348,19 @@ export function orderAmountNote(
       : said && (position == null || position.refundPendingMinor === "0")
         ? null
         : online.slice(plain.length).replace(/^ · /u, "");
+  // WP-2423 M52: a counter order paid in cash says so (staff then give back cash, not a card
+  // refund). Batch 72: a table whose rounds staff took at the table names each way they were paid.
   const machine =
-    order.counter?.paidOnCardMachine != null ||
-    order.batches.some((batch) => batch.staffRound?.paidOnCardMachine != null);
-  // WP-2423 M52: a counter order paid in cash says so (staff then give back cash, not a card refund).
+    (order.counter?.paidOnCardMachine != null && order.counter.paidOnCardMachine.cash == null) ||
+    order.batches.some(
+      (batch) =>
+        batch.staffRound?.paidOnCardMachine != null ||
+        batch.paidWithStaff?.method === "CardMachine",
+    );
   const cash =
-    order.counter?.paidOnCardMachine?.cash != null &&
-    !order.batches.some((batch) => batch.staffRound?.paidOnCardMachine != null);
-  const parts = [machine ? (cash ? t("Cash") : t("Card machine")) : null, refund].filter(
+    order.counter?.paidOnCardMachine?.cash != null ||
+    order.batches.some((batch) => batch.paidWithStaff?.method === "Cash");
+  const parts = [machine ? t("Card machine") : null, cash ? t("Cash") : null, refund].filter(
     (part) => part !== null,
   );
   return parts.length === 0 ? null : parts.join(" · ");
@@ -3640,6 +3668,26 @@ function OrderDetailBody({
           {batch.staffRound.recordedAfterOutage ? t("Recorded after outage") : ""}
         </p>
       ) : null}
+      {batch.paidWithStaff != null ? (
+        // Batch 72 (DEC-UNPAID-ROUND-STAFF-PAYMENT): a guest's round staff took at the table.
+        <p className="order-staff-round" role="note">
+          {batch.paidWithStaff.method === "Cash"
+            ? t("Paid in cash at the table {value} · {takenAt}", {
+                value: orderMoney({
+                  amountMinor: batch.paidWithStaff.amountMinor,
+                  currencyCode: "CAD",
+                }),
+                takenAt: storeTime(batch.paidWithStaff.takenAt, timeZone, true),
+              })
+            : t("Paid on card machine at the table {value} · {takenAt}", {
+                value: orderMoney({
+                  amountMinor: batch.paidWithStaff.amountMinor,
+                  currencyCode: "CAD",
+                }),
+                takenAt: storeTime(batch.paidWithStaff.takenAt, timeZone, true),
+              })}
+        </p>
+      ) : null}
       {batch.staffCancellation !== null ? (
         <p className="order-workbench-closed order-staff-cancellation" role="note">
           {staffCancellationSummary(order, batch, refundStillPending(position))}
@@ -3653,7 +3701,8 @@ function OrderDetailBody({
           </span>
           <span>
             {batch.staffCancellation.refundMethod === "CardMachine"
-              ? order.counter?.paidOnCardMachine?.cash != null
+              ? order.counter?.paidOnCardMachine?.cash != null ||
+                batch.paidWithStaff?.method === "Cash"
                 ? // WP-2423 M52/M131: a counter order paid in cash is given back in cash.
                   batch.staffCancellation.refundStatus === "Refunded"
                   ? t("Cash given back in full, including any tip.")
@@ -3823,6 +3872,7 @@ function OrderDetailBody({
         )
       : null,
     cardMachineRoundsText(order),
+    cardMachineRoundsText(order, true),
   ].filter((text) => text !== null);
   return (
     <div className="order-workbench-detail">
@@ -4552,7 +4602,9 @@ export function CurrentOrderDetails({
           fetcher={fetcher}
           paidAsTable={order.tableBill?.paid != null}
         />
-      ) : order.paidOnline !== null || order.counter?.paidOnCardMachine != null ? (
+      ) : order.paidOnline !== null ||
+        order.counter?.paidOnCardMachine != null ||
+        order.batches.some((batch) => batch.paidWithStaff != null) ? (
         // WP-2423 M14: someone who can't read payments is told who refunds, not shown nothing.
         <p className="order-panel__hint" role="note">
           {t("Ask the manager or owner for refunds.")}

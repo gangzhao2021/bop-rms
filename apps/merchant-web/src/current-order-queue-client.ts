@@ -458,6 +458,31 @@ function parseStaffRound(value: unknown, orderType: unknown) {
     amountDueMinor: due as string | null,
   });
 }
+/**
+ * Batch 72 (v15 b70 live, DEC-UNPAID-ROUND-STAFF-PAYMENT): a guest's round of a pay-first table
+ * that staff took at the table on the card machine or in cash — how, what it took (the cash total,
+ * rounding included), when, and what went back since. Null for any other round.
+ */
+function parsePaidWithStaff(value: unknown, orderType: unknown) {
+  if (value === null) return null;
+  const raw = exact(value, ["method", "amountMinor", "takenAt", "refundedMinor"]);
+  if (
+    orderType !== "DineIn" ||
+    (raw.method !== "CardMachine" && raw.method !== "Cash") ||
+    typeof raw.amountMinor !== "string" ||
+    !minorPattern.test(raw.amountMinor) ||
+    typeof raw.refundedMinor !== "string" ||
+    !minorPattern.test(raw.refundedMinor) ||
+    BigInt(raw.refundedMinor) > BigInt(raw.amountMinor)
+  )
+    return fail();
+  return Object.freeze({
+    method: raw.method as "CardMachine" | "Cash",
+    amountMinor: raw.amountMinor,
+    takenAt: instant(raw.takenAt),
+    refundedMinor: raw.refundedMinor,
+  });
+}
 const counterCancelReasons = [
   "COUNTER_GUEST_CHANGED_MIND",
   "COUNTER_ENTERED_WRONG",
@@ -1077,6 +1102,9 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
         value !== null && typeof value === "object" && Object.hasOwn(value, "paymentDue");
       const withStaffRound =
         value !== null && typeof value === "object" && Object.hasOwn(value, "staffRound");
+      // Batch 72: a guest's round staff took at the table (absent from an older server).
+      const withPaidWithStaff =
+        value !== null && typeof value === "object" && Object.hasOwn(value, "paidWithStaff");
       // WP-2423 abandoned payment: absent from an older server (no cancel action then).
       const withCancelUnpaid =
         value !== null && typeof value === "object" && Object.hasOwn(value, "canCancelUnpaid");
@@ -1145,6 +1173,7 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
         "canCancelItems",
         ...(withPaymentDue ? ["paymentDue"] : []),
         ...(withStaffRound ? ["staffRound"] : []),
+        ...(withPaidWithStaff ? ["paidWithStaff"] : []),
         ...(withCancelUnpaid ? ["canCancelUnpaid"] : []),
         ...(withWaitingSince ? ["awaitingAcceptanceSince"] : []),
         ...(withUnpaidRemoval ? ["unpaidRemovableItems", "unpaidRemovedItems"] : []),
@@ -1345,6 +1374,9 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
       const awaitingAcceptanceSince = withWaitingSince ? batch.awaitingAcceptanceSince : null;
       const canCancelUnpaid = withCancelUnpaid ? batch.canCancelUnpaid : false;
       const staffRound = parseStaffRound(batch.staffRound ?? null, item.orderType);
+      const paidWithStaff = parsePaidWithStaff(batch.paidWithStaff ?? null, item.orderType);
+      // One way to pay a round: never a staff-entered round and a guest round at once.
+      if (paidWithStaff !== null && staffRound !== null) return fail();
       const orderBatchReference = reference(batch.orderBatchReference);
       const staffCancellation = parseStaffCancellation(batch.staffCancellation, submittedAt);
       if (withPaymentDue && batch.paymentDue === undefined) return fail();
@@ -1495,6 +1527,11 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
         canCancelUnpaid: canCancelUnpaid as boolean,
         /** WP-2423 Q7 slice 2: staff entered this round for the table; its card-machine payment. */
         staffRound,
+        /**
+         * Batch 72 (DEC-UNPAID-ROUND-STAFF-PAYMENT): a guest's round staff took at the table on
+         * the card machine or in cash (null otherwise, or from an older server).
+         */
+        paidWithStaff,
         /** WP-2423: when this paid dine-in round, awaiting acceptance, was paid (else null). */
         awaitingAcceptanceSince: awaitingAcceptanceSince as string | null,
         /** DEC-DINE-IN-PAY-LATER: dishes of this unpaid pay-later round staff may take off now. */
