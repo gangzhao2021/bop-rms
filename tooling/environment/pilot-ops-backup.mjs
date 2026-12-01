@@ -2,16 +2,18 @@
 // configured Store-local quiet time: online dump (pilot-backup.sh, B3), restore check of that dump
 // into a scratch database, encrypted off-site copy, retention. Results go to backup-status.json,
 // which the monitor turns into alerts (failure, staleness, restore check, off-site copy).
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, constants as fsConstants } from "node:fs";
+import { Readable } from "node:stream";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Buffer } from "node:buffer";
 import { clearTimeout, setTimeout } from "node:timers";
 import process from "node:process";
 import { readPilotSecret } from "./pilot-ops-config.mjs";
+import { runtimeArchiveChunks } from "./pilot-runtime-archive.mjs";
 
 export const BACKUP_MAX_ATTEMPTS_PER_DAY = 3;
 export const BACKUP_RETRY_AFTER_MS = 30 * 60_000;
@@ -230,14 +232,26 @@ export async function generateOffsiteKey(runtimeDirectory, keyFile) {
     flag: "wx",
   });
 }
+/**
+ * DEC-PILOT-HOST-LOSS-RESTORE: a short, non-secret identifier of the off-site key (the first 16 hex
+ * characters of its SHA-256), recorded with each copy so the Owner can confirm that the copy kept
+ * away from the host is the key the copies were made with. It reveals nothing about the key.
+ */
+export function offsiteKeyFingerprint(key) {
+  return createHash("sha256").update(key).digest("hex").slice(0, 16);
+}
 export async function encryptFile(source, target, key, name) {
+  await encryptStream(createReadStream(source), target, key, name);
+}
+/** Encrypts any readable stream (e.g. the runtime archive as it is produced); nothing in plaintext. */
+export async function encryptStream(source, target, key, name) {
   const nonce = randomBytes(NONCE);
   const cipher = createCipheriv("aes-256-gcm", key, nonce).setAAD(Buffer.from(name));
   const partial = target + ".partial";
   const out = createWriteStream(partial, { mode: 0o600, flags: "wx" });
   try {
     out.write(Buffer.concat([MAGIC, nonce]));
-    await pipeline(createReadStream(source), cipher, out, { end: false });
+    await pipeline(source, cipher, out, { end: false });
     await new Promise((resolve, reject) =>
       out.end(cipher.getAuthTag(), (error) => (error ? reject(error) : resolve())),
     );
@@ -335,6 +349,7 @@ export async function runBackupCycle({
   script = runBackupScript,
   createTarget = createOffsiteTarget,
   readKey = readOffsiteKey,
+  archiveRuntime = writeRuntimeArchive,
   log = () => undefined,
 }) {
   const next = globalThis.structuredClone(status);
@@ -414,11 +429,29 @@ export async function runBackupCycle({
         staging: backup.directory,
         runtimeDirectory,
       });
+      // DEC-PILOT-HOST-LOSS-RESTORE: the runtime directory (installation files, bindings, keys,
+      // TLS, stores, ops.json) as an archive streamed straight into the same encryption; only the
+      // encrypted file is written, next to the dump and then off-site.
+      const runtimeName = `${file}.runtime.tar`;
+      const runtimeCopy = path.join(backup.directory, `${runtimeName}.enc`);
+      const runtime = {};
+      await archiveRuntime({
+        runtimeDirectory,
+        target: runtimeCopy,
+        key,
+        name: runtimeName,
+        staging: backup.directory,
+        exclude: [backup.directory, backup.offsite.path],
+        summary: runtime,
+      });
       // The dump, its manifest and its product photo archive, each encrypted the same way.
       for (const name of [file, `${file}.manifest.json`, `${file}.media.tar`])
         await target.put(`${name}.enc`, (destination) =>
           encryptFile(path.join(backup.directory, name), destination, key, name),
         );
+      await target.put(`${runtimeName}.enc`, (destination) =>
+        fs.copyFile(runtimeCopy, destination, fsConstants.COPYFILE_EXCL),
+      );
       // Newest first by the UTC time in the name (names sort by database first).
       const stamp = (name) => /-([0-9]{8}T[0-9]{6}Z)\.dump\.enc$/u.exec(name)?.[1] ?? "";
       const copies = (await target.list())
@@ -428,9 +461,16 @@ export async function runBackupCycle({
         await target.remove(old);
         await target.remove(old.replace(/\.dump\.enc$/u, ".dump.manifest.json.enc"));
         await target.remove(old.replace(/\.dump\.enc$/u, ".dump.media.tar.enc"));
+        await target.remove(old.replace(/\.dump\.enc$/u, ".dump.runtime.tar.enc"));
       }
-      next.offsite = { at: new Date().toISOString(), result: "Copied", file };
-      log({ event: "offsite_copied", file });
+      next.offsite = {
+        at: new Date().toISOString(),
+        result: "Copied",
+        file,
+        runtimeFiles: runtime.files,
+        keyFingerprint: offsiteKeyFingerprint(key),
+      };
+      log({ event: "offsite_copied", file, runtimeFiles: runtime.files });
     } catch (error) {
       next.offsite = { at: new Date().toISOString(), result: "Failed", file };
       log({
@@ -448,4 +488,27 @@ async function pruneDrillRecords(directory, keep) {
     .sort()
     .reverse();
   for (const old of records.slice(keep)) await fs.rm(path.join(directory, old), { force: true });
+}
+
+/**
+ * DEC-PILOT-HOST-LOSS-RESTORE: writes the encrypted runtime archive `<target>` (AES-256-GCM, `name`
+ * as associated data). The archive is produced and encrypted as one stream. `summary` receives the
+ * file, directory and byte counts.
+ */
+export async function writeRuntimeArchive({
+  runtimeDirectory,
+  target,
+  key,
+  name,
+  staging,
+  exclude = [],
+  summary = {},
+}) {
+  await encryptStream(
+    Readable.from(runtimeArchiveChunks({ runtimeDirectory, staging, exclude, summary })),
+    target,
+    key,
+    name,
+  );
+  return summary;
 }

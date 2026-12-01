@@ -5,6 +5,8 @@
 #     --user <role> --password-file <file> --dir <backup dir> [--keep <n>] [--media <photo dir>]
 #   pilot-backup.sh drill  --container <postgres container> --port <port> --database <db> \
 #     --user <role> --password-file <file> --dir <backup dir> [--backup <file>] [--keep-drill]
+#   pilot-backup.sh restore --container <postgres container> --port <port> --database <db> \
+#     --user <role> --password-file <file> --dir <backup dir> --backup <file> --into <new db>
 #
 # --client local (WP-2423 Q13) runs the PostgreSQL client programs on PATH instead of
 # `docker exec` into --container (which is then not needed): the pilot ops container ships the
@@ -33,6 +35,12 @@
 # and requires every photo the dump references to be present (backups made before photos were
 # included have no photo archive and are checked as before).
 #
+# restore (DEC-PILOT-HOST-LOSS-RESTORE, a replacement host): the drill's checks, restored into the
+# named new database <new db>, which is kept when every table matched and dropped otherwise. It
+# refuses a database that already exists. The backup's manifest also lists the cluster's roles
+# (`roles`: name, attributes and memberships from pg_roles, never passwords), which a dump does not
+# contain; pilot-host-restore.mjs creates them on the new server before calling restore.
+#
 # Needs only docker on the host. Never prints credentials, connection strings or row contents.
 # Off-host copies must be encrypted by their storage (P4); the local copy has the same trust
 # boundary as the database volume on this host.
@@ -44,9 +52,9 @@ fail() {
   exit 1
 }
 command=${1:-}
-[[ $command == backup || $command == drill ]] || fail "usage"
+[[ $command == backup || $command == drill || $command == restore ]] || fail "usage"
 shift
-container="" port="" database="" user="" password_file="" dir="" keep=14 backup="" keep_drill=0 client=docker
+container="" port="" database="" user="" password_file="" dir="" keep=14 backup="" keep_drill=0 client=docker into=""
 media=""
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -60,6 +68,7 @@ while [[ $# -gt 0 ]]; do
   --keep) keep=${2:-} ;;
   --backup) backup=${2:-} ;;
   --media) media=${2:-} ;;
+  --into) into=${2:-} ;;
   --keep-drill)
     keep_drill=1
     shift
@@ -83,6 +92,11 @@ chmod 700 "$dir"
 [[ -d $dir && ! -L $dir && -O $dir ]] || fail "dir"
 # A photo directory that exists must be a real directory; a missing one means no photos yet.
 [[ -z $media || ( ! -L $media && ( -d $media || ! -e $media ) ) ]] || fail "media dir"
+if [[ $command == restore ]]; then
+  [[ -n $backup && $into =~ ^[a-z][a-z0-9_]{0,62}$ ]] || fail "usage"
+else
+  [[ -z $into ]] || fail "usage"
+fi
 
 sha256() {
   if command -v sha256sum >/dev/null; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi
@@ -160,18 +174,31 @@ if [[ $command == backup ]]; then
   tables=$(printf '%s\n' "$counts" | wc -l | tr -d ' ')
   rows=$(printf '%s\n' "$counts" | awk -F '\t' '{s += $2} END {print s}')
   server=$(in_container psql --dbname="$database" -AtX -c 'SHOW server_version' </dev/null)
+  # DEC-PILOT-HOST-LOSS-RESTORE: the roles the dump's owners and grants name live in the cluster,
+  # not in the dump. Names, attributes and memberships only (pg_roles never shows passwords);
+  # superusers are the new host's own (its admin role is created with the server).
+  roles=$(in_container psql --dbname="$database" -AtX -c "SELECT coalesce(jsonb_agg(jsonb_build_object(
+      'name', r.rolname, 'login', r.rolcanlogin, 'inherit', r.rolinherit,
+      'createrole', r.rolcreaterole, 'createdb', r.rolcreatedb, 'bypassrls', r.rolbypassrls,
+      'memberOf', coalesce((SELECT jsonb_agg(g.rolname ORDER BY g.rolname) FROM pg_auth_members m
+        JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid), '[]'::jsonb))
+      ORDER BY r.rolname), '[]'::jsonb) FROM pg_roles r
+      WHERE NOT r.rolsuper AND NOT r.rolreplication AND r.rolname !~ '^pg_'" </dev/null) ||
+    { rm -f "$file" "$file.media.tar"; fail "roles read"; }
+  [[ $roles == \[* && $roles != *$'\n'* ]] || { rm -f "$file" "$file.media.tar"; fail "roles read"; }
   {
     printf '{"schemaVersion":1,"database":"%s","createdAt":"%s","file":"%s",' \
       "$database" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(basename "$file")"
-    printf '"bytes":%s,"sha256":"%s","serverVersion":"%s","tableCount":%s,"rowCount":%s,%s"tables":{' \
-      "$bytes" "$digest" "$server" "$tables" "$rows" "$media_json"
+    printf '"bytes":%s,"sha256":"%s","serverVersion":"%s","backupUser":"%s","roles":%s,' \
+      "$bytes" "$digest" "$server" "$user" "$roles"
+    printf '"tableCount":%s,"rowCount":%s,%s"tables":{' "$tables" "$rows" "$media_json"
     printf '%s\n' "$counts" | awk -F '\t' 'NR > 1 { printf "," } { printf "\"%s\":%d", $1, $2 }'
     printf '}}\n'
   } >"$file.manifest.json"
   # Retention: newest $keep backups (by name, which sorts by UTC time) are kept.
   ls -1 "$dir" | grep -E "^$database-[0-9]{8}T[0-9]{6}Z\.dump$" | LC_ALL=C sort -r |
     tail -n +"$((keep + 1))" | while read -r old; do
-    rm -f "$dir/$old" "$dir/$old.manifest.json" "$dir/$old.media.tar"
+    rm -f "$dir/$old" "$dir/$old.manifest.json" "$dir/$old.media.tar" "$dir/$old.runtime.tar.enc"
   done
   echo "PILOT_BACKUP_CREATED $(basename "$file") tables=$tables rows=$rows bytes=$bytes$media_line"
   exit 0
@@ -221,12 +248,18 @@ if [[ -n $media_name ]]; then
   media_record=",\"mediaFiles\":$media_files"
 fi
 drill="${database}_drill_$(date -u +%Y%m%d%H%M%S)"
+restored_ok=0
+if [[ $command == restore ]]; then
+  drill=$into
+  keep_drill=1
+fi
 [[ $drill =~ ^[a-z][a-z0-9_]{0,62}$ ]] || fail "drill name"
 exists=$(in_container psql --dbname=postgres -AtX -c \
   "SELECT count(*) FROM pg_database WHERE datname = '$drill'" </dev/null)
 [[ $exists == 0 ]] || fail "drill database exists"
 cleanup() {
-  if [[ $keep_drill == 0 ]]; then
+  # A restore keeps its new database only when every table matched.
+  if [[ $keep_drill == 0 || ( $command == restore && $restored_ok == 0 ) ]]; then
     in_container psql --dbname=postgres -qAtX -c "DROP DATABASE IF EXISTS \"$drill\"" </dev/null >/dev/null 2>&1 || true
   fi
 }
@@ -284,6 +317,14 @@ fi
 seconds=$(($(date -u +%s) - started))
 tables=$(printf '%s\n' "$manifest_counts" | wc -l | tr -d ' ')
 rows=$(printf '%s\n' "$manifest_counts" | awk -F '\t' '{s += $2} END {print s}')
+restored_ok=1
+if [[ $command == restore ]]; then
+  record="$dir/restore-$(date -u +%Y%m%dT%H%M%SZ).json"
+  printf '{"schemaVersion":1,"backup":"%s","sha256":"%s","database":"%s","tables":%s,"rows":%s%s,"restoreSeconds":%s,"result":"Matched"}\n' \
+    "$(basename "$backup")" "$expected" "$drill" "$tables" "$rows" "$media_record" "$seconds" >"$record"
+  echo "PILOT_RESTORE_COMPLETED $(basename "$backup") database=$drill tables=$tables rows=$rows${media_line} restoreSeconds=$seconds"
+  exit 0
+fi
 record="$dir/drill-$(date -u +%Y%m%dT%H%M%SZ).json"
 printf '{"schemaVersion":1,"backup":"%s","sha256":"%s","drillDatabase":"%s","tables":%s,"rows":%s%s,"restoreSeconds":%s,"result":"Matched","drillDatabaseKept":%s}\n' \
   "$(basename "$backup")" "$expected" "$drill" "$tables" "$rows" "$media_record" "$seconds" \

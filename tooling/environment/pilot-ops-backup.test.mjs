@@ -13,10 +13,12 @@ import {
   decryptFile,
   emptyBackupStatus,
   encryptFile,
+  offsiteKeyFingerprint,
   productImageDirectory,
   runBackupCycle,
   storeLocalParts,
 } from "./pilot-ops-backup.mjs";
+import { extractRuntimeArchive } from "./pilot-runtime-archive.mjs";
 
 const backup = {
   role: "bop_rms_admin",
@@ -125,6 +127,12 @@ describe("WP-2423 Q13 scheduled backup cycle", () => {
     await fs.writeFile(path.join(dumps, `${file}.manifest.json`), "{}");
     await fs.writeFile(path.join(dumps, `${file}.media.tar`), "photos");
     await fs.writeFile(path.join(offsite, "db-20261001T083100Z.dump.media.tar.enc"), "old");
+    await fs.writeFile(path.join(offsite, "db-20261001T083100Z.dump.runtime.tar.enc"), "old");
+    // DEC-PILOT-HOST-LOSS-RESTORE: a runtime directory whose files go off-site with the dump.
+    const runtimeDirectory = path.join(root, "runtime");
+    await fs.mkdir(runtimeDirectory, { mode: 0o700 });
+    await fs.writeFile(path.join(runtimeDirectory, "installation.json"), "{}", { mode: 0o600 });
+    await fs.writeFile(path.join(runtimeDirectory, "api.log"), "left out", { mode: 0o600 });
     const script = vi.fn(async (args) =>
       args[0] === "backup"
         ? { ok: true, line: `PILOT_BACKUP_CREATED ${file} tables=532 rows=1 bytes=4`, reason: null }
@@ -136,7 +144,7 @@ describe("WP-2423 Q13 scheduled backup cycle", () => {
     );
     const next = await runBackupCycle({
       now: after,
-      runtimeDirectory: ".local/pilot-test",
+      runtimeDirectory,
       installation,
       backup: {
         ...backup,
@@ -153,10 +161,7 @@ describe("WP-2423 Q13 scheduled backup cycle", () => {
     expect(script.mock.calls[0][0].join(" ")).not.toMatch(/password=|PGPASSWORD/u);
     // The product photos of the same runtime the pilot storage adapter writes.
     expect(script.mock.calls[0][0]).toEqual(
-      expect.arrayContaining([
-        "--media",
-        path.join(".local/pilot-test", "media", "product-images"),
-      ]),
+      expect.arrayContaining(["--media", path.join(runtimeDirectory, "media", "product-images")]),
     );
     expect(productImageDirectory(".local/pilot-v15")).toBe(".local/pilot-v15/media/product-images");
     expect(script.mock.calls[1][0][0]).toBe("drill");
@@ -164,16 +169,37 @@ describe("WP-2423 Q13 scheduled backup cycle", () => {
       lastSuccessFile: file,
       lastSuccessLocalDate: "2026-10-15",
       restoreCheck: { result: "Matched", file },
-      offsite: { result: "Copied", file },
+      offsite: {
+        result: "Copied",
+        file,
+        runtimeFiles: 1,
+        keyFingerprint: offsiteKeyFingerprint(Buffer.alloc(32, 1)),
+      },
     });
+    expect(next.offsite.keyFingerprint).toMatch(/^[0-9a-f]{16}$/u);
     expect((await fs.readdir(offsite)).sort()).toEqual(
       [
         "db-20261002T083100Z.dump.enc",
         `${file}.enc`,
         `${file}.manifest.json.enc`,
         `${file}.media.tar.enc`,
+        `${file}.runtime.tar.enc`,
       ].sort(),
     );
+    // The runtime archive is kept encrypted beside the dump too, never in plaintext.
+    expect((await fs.readdir(dumps)).filter((name) => name.includes("runtime"))).toEqual([
+      `${file}.runtime.tar.enc`,
+    ]);
+    const archive = path.join(root, "runtime.tar");
+    await decryptFile(
+      path.join(offsite, `${file}.runtime.tar.enc`),
+      archive,
+      Buffer.alloc(32, 1),
+      `${file}.runtime.tar`,
+    );
+    const restoredRuntime = path.join(root, "restored-runtime");
+    await extractRuntimeArchive({ archive, target: restoredRuntime });
+    expect(await fs.readdir(restoredRuntime)).toEqual(["installation.json"]);
     const restored = path.join(root, "restored.tar");
     await decryptFile(
       path.join(offsite, `${file}.media.tar.enc`),
@@ -312,7 +338,7 @@ describe("WP-2423 Q13 pilot-backup.sh drill with the local client (fake PostgreS
   const fakes = {
     pg_dump: `#!/bin/sh\nhead -c 2000000 /dev/zero | tr '\\0' 'x' >/dev/null\nprintf 'COPY rms_catalog.menu_item (id) FROM stdin;\\n1\\n2\\n\\\\.\\n'\nif [ -n "$FAKE_PHOTO" ]; then printf 'COPY bop_media.product_image (image_id, renditions_json) FROM stdin;\\n7\\t[{"path": "/media/images/%s"}]\\n\\\\.\\n' "$FAKE_PHOTO"; fi\nhead -c 3000000 /dev/zero | tr '\\0' '#'\n`,
     pg_restore: `#!/bin/sh\ncase " $* " in *" --data-only "*) cat; exit 0;; esac\nif [ -n "$FAKE_RESTORE_ERROR" ]; then echo "pg_restore: error: could not execute query: ERROR:  permission denied for schema rms_catalog" >&2; echo "Command was: ALTER TABLE ONLY rms_catalog.menu_item OWNER TO x;" >&2; exit 1; fi\nexit 0\n`,
-    psql: `#!/bin/sh\ncase "$*" in *"FROM ONLY"*) printf 'SET\\nrms_catalog.menu_item\\t%s\\n' "\${FAKE_ROWS:-2}"; case "$*" in *product_image*) printf 'bop_media.product_image\\t1\\n';; esac;; *pg_database*) echo 0;; *server_version*) echo 18.4;; esac\nexit 0\n`,
+    psql: `#!/bin/sh\ncase "$*" in *"FROM ONLY"*) printf 'SET\\nrms_catalog.menu_item\\t%s\\n' "\${FAKE_ROWS:-2}"; case "$*" in *product_image*) printf 'bop_media.product_image\\t1\\n';; esac;; *pg_database*) echo 0;; *server_version*) echo 18.4;; *jsonb_agg*) echo '[{"name":"bop_rms_api","login":true,"inherit":true,"createrole":false,"createdb":false,"bypassrls":false,"memberOf":[]}]';; *"DROP DATABASE"*) [ -n "$FAKE_LOG" ] && echo dropped >>"$FAKE_LOG";; esac\nexit 0\n`,
   };
   async function setup() {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "ops-drill-"));
@@ -367,6 +393,44 @@ describe("WP-2423 Q13 pilot-backup.sh drill with the local client (fake PostgreS
     );
     const differs = await run(root, ["drill"], { FAKE_ROWS: "1" });
     expect(differs.stderr).toMatch(/PILOT_RESTORE_DIFFERS table=rms_catalog\.menu_item/u);
+    await fs.rm(root, { recursive: true });
+  });
+  it("records the cluster's roles without passwords, and restore keeps a matched database only", async () => {
+    const root = await setup();
+    const created = await run(root, ["backup"]);
+    const dump = /PILOT_BACKUP_CREATED (\S+) /u.exec(created.stdout)[1];
+    const backupFile = path.join(root, "backups", dump);
+    const manifest = JSON.parse(await fs.readFile(`${backupFile}.manifest.json`, "utf8"));
+    // DEC-PILOT-HOST-LOSS-RESTORE: a dump has no roles; the new server needs them before restoring.
+    expect(manifest).toMatchObject({
+      backupUser: "bop_rms_admin",
+      roles: [{ name: "bop_rms_api", login: true, bypassrls: false, memberOf: [] }],
+      tables: { "rms_catalog.menu_item": 2 },
+    });
+    expect(JSON.stringify(manifest)).not.toMatch(/password|SCRAM/iu);
+    const log = path.join(root, "psql.log");
+    const restored = await run(root, ["restore"], { FAKE_LOG: log }, [
+      "--backup",
+      backupFile,
+      "--into",
+      "bop_rms_pilot_new",
+    ]);
+    expect(restored.stdout).toMatch(
+      /^PILOT_RESTORE_COMPLETED \S+ database=bop_rms_pilot_new tables=1 rows=2 /u,
+    );
+    await expect(fs.readFile(log, "utf8")).rejects.toThrow();
+    // A restore whose rows differ drops the new database again; restore needs --backup and --into.
+    const differs = await run(root, ["restore"], { FAKE_LOG: log, FAKE_ROWS: "1" }, [
+      "--backup",
+      backupFile,
+      "--into",
+      "bop_rms_pilot_new",
+    ]);
+    expect(differs.code).toBe(1);
+    expect(differs.stderr).toMatch(/PILOT_RESTORE_DIFFERS table=rms_catalog\.menu_item/u);
+    expect(await fs.readFile(log, "utf8")).toBe("dropped\n");
+    expect((await run(root, ["restore"], {}, ["--backup", backupFile])).stderr).toMatch(/usage/u);
+    expect((await run(root, ["drill"], {}, ["--into", "x"])).stderr).toMatch(/usage/u);
     await fs.rm(root, { recursive: true });
   });
   // A content-addressed photo file like the pilot storage adapter writes (<sha256>.<ext>).
