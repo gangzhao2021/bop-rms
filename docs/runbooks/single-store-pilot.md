@@ -663,6 +663,8 @@ name; switch Store before entering anything). Never enter one Store's slips or c
 receipts while signed in to another Store. A failure confined to one Store (its network, its
 tablet, its card machine) is handled by that Store alone; the other Stores keep trading normally.
 An Area Manager covering several Stores is the incident lead only for the Store they are in.
+When the whole installation is down, BOP calls every merchant: see
+[Whole installation down](#whole-installation-down-bop-tells-every-merchant-wp-2423-batch-71).
 
 ### Stores that send paid orders straight to the kitchen
 
@@ -1436,6 +1438,132 @@ Overall: [ ] pass  [ ] fail      Owner sign-off: ________
 | G13 | Handled 2026-11-30 (DEC-UNPAID-ROUND-STAFF-PAYMENT): a guest's unpaid round is taken on the card machine or in cash from its order (`Take payment at the table`), no cancelling or retyping; the phone can't also pay it (section "When guests can't start a phone payment" step 4). Remaining: real Provider cancel behaviour is the external gate G10                                                                                                                                                                                                                                                                                                                                                                                        | WP-2423 item 2              |
 | G14 | Handled 2026-11-30 (DEC-PAYMENT-START-FAILURE-ALERT, batch 70): Home raises **Guests' phone payments are not starting** after 3 failed starts within 10 minutes (urgent at 6), none started since; it clears once one starts. Not yet seen live on a real Provider                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | WP-2423 item 2              |
 | G15 | Handled 2026-11-30 ([DEC-COMP-REVERSAL](../spec/design/comp-reversal-b70.md)): before the table pays, a manager undoes a comp or discount made by mistake on the order's page (`Undo comp`, reason required; the comp stays on the record marked undone and its money goes back on the bill), and takes a comped dish the guests refused off the bill with `Take dishes off round …` (its comp is undone with it; its kitchen ticket is cancelled through the usual cancellation and its stock returns). Bills, reports and the day-end comps line count comps net of those undone. Remaining: a dish the kitchen marked started still can't come off (undo a discount and comp it in full instead); points used on a dish are not undone here | Item 4a follow-up (money)   |
+
+## Whole installation down: BOP tells every merchant (WP-2423 batch 71)
+
+Decision: [DEC-OUTAGE-NOTIFY-ALL-MERCHANTS](../spec/design/outage-notify-all-merchants.md). The
+[Store outage procedure](#store-outage-procedure-wp-2423-q9) is what each Store does; this is what
+**BOP** does when the installation itself is down (host, database, its network) and every merchant
+on it is affected at once. Who: the pilot operator on duty (today the Owner); a second person makes
+the calls while the operator restores the host.
+
+**Status**: written 2026-12-01; **not rehearsed** (external gate: needs the Owner and at least one
+merchant). Every merchant's contact, the heartbeat service and any text/email account are Owner
+input; none exists yet.
+
+### Before any outage: the contact sheet
+
+A dead host cannot print anything, so print the sheet beforehand and keep one paper copy and one on
+the operator's phone. Reprint it whenever a merchant joins or leaves or a contact changes.
+
+1. The pilot operator keeps `<runtime>/merchant-contacts.json` (0600, owned by the pilot operator,
+   never in Git, never copied to a shared folder). One entry per merchant Store, 1–3 people each:
+
+   ```json
+   {
+     "schemaVersion": 1,
+     "merchants": [
+       {
+         "store": "stores/<name>",
+         "name": "<the name the merchant uses>",
+         "language": "zh-Hans",
+         "contacts": [{ "role": "Owner", "name": "<name>", "phone": "+1<number>", "text": true }]
+       }
+     ]
+   }
+   ```
+
+   `store` is the Store's directory as listed in `stores.json` (`.` is the installation's own Store);
+   `language` is `zh-Hans` or `en` (the language the messages are read in); `text: false` marks a
+   number that only takes calls; `testOnly: true` marks a TEST merchant. Nothing else is accepted:
+   no email, address or notes. Ask the merchant for this when they join and tell them why: so BOP can
+   call them when the whole system is down. Remove their entry when they leave.
+
+2. Print the sheet (from the checkout on the host, or in the `ops` container from `/app`):
+
+   ```bash
+   node tooling/environment/pilot-outage-contacts.mjs sheet "$PILOT_RUNTIME_DIRECTORY"
+   ```
+
+   It lists BOP's support number (`ops.json` `support.phone`; a test number is marked), whether the
+   heartbeat and alert channels are set up, every merchant in `stores.json` order with their people,
+   numbers and language, a line per merchant to note the times you told them, and the three messages
+   below in each language used, with BOP's number filled in. A Store without a contact shows
+   **NO CONTACT ON FILE**. It never reads or prints a password, key, token or URL. The sheet holds
+   names and numbers: shred old copies.
+
+3. Before a real merchant goes live, the check must pass (exit 0):
+
+   ```bash
+   node tooling/environment/pilot-outage-contacts.mjs check "$PILOT_RUNTIME_DIRECTORY"
+   ```
+
+   It prints only `ok`, whether the support number and heartbeat are set, the number of alert
+   channels, and which Store directories have no contact. A test support number passes only while
+   every merchant is a TEST merchant. On v15 (2026-12-01) it fails: heartbeat not set, and none of
+   the 6 TEST Stores has a contact.
+
+### 1. Detect
+
+- **Entry, database or supervisor down, host still up**: the `ops` monitor raises it on the root
+  Home within about 2 minutes ("Customer ordering page is not loading", supervisor or database
+  rows) and, once accounts exist, by email/phone ([Alerts](#alerts-and-scheduled-backups-wp-2423-q13)).
+  Every Store's Home also shows the outage that stops its guests and staff.
+- **Whole host or its internet down**: nothing on the host can send anything. Only the external
+  heartbeat service notices the missing pings (grace 10 minutes) and alerts the Owner.
+  **External gate**: no heartbeat account yet. Until then BOP hears of it when a merchant calls
+  the support number, so keep that phone on during opening hours.
+- **Confirm it is the installation, not one store**: from a phone on mobile data, open the customer
+  page and `/app`. If they do not load, or two merchants report it, it is the installation: start
+  step 2. If only one merchant is affected, it is that Store's own problem (its network, tablet or
+  card machine): help them through the Store outage procedure; do not alarm the others.
+
+### 2. Tell every merchant (within 10 minutes of detecting)
+
+1. Note the start time on the sheet. Planned updates are different: they last at most 15 minutes
+   and show "We're updating"; do not call for those.
+2. Call or text the first contact of every merchant on the sheet, in sheet order, with message 1
+   in their language. If nobody answers, text it (when "text OK") and try the next contact; note
+   who was reached and when. Text from the support phone so replies come back to it.
+3. Message 1 (start), as printed on the sheet:
+   - 中文：【BOP 系统故障，____ 起】BOP 点单系统现在所有店都用不了，不是你们店的网络问题，不用重启设备。请马上：
+     1. 改用纸单点单，按"停机流程"做，门口挂"请到柜台点单"；2. 刷卡机能刷就照常刷（用它自己的流动数据；离线模式只在
+        刷卡机公司给你们开通过时才用），每笔收款写在纸单上，不要手抄卡号；3. 所有纸单和刷卡机小票都留好，恢复后要补录。
+        我们每 30 分钟发一次进展，恢复时马上通知。
+   - English: the same in plain English on the sheet (paper orders as in the outage procedure, the
+     "Please order at the counter" sign, the card machine on its own mobile data, offline mode only if
+     the card company set it up, never write down card numbers, keep every slip and card machine
+     receipt for entry after recovery, an update every 30 minutes).
+4. What staff and guests see meanwhile: if only the `pilot` container is down, the `front` page
+   answers every page with "Ordering is paused for a moment / 点单暂时停顿", which tells guests at
+   a table that staff can take their order and tells staff to keep taking orders at the counter or
+   on paper, and reloads itself every 20 seconds (DEC-PILOT-MAINTENANCE-PAGE; Chinese, English and
+   French). If the whole host or its network is down, nothing answers: browsers show their own error
+   page, and the call is the only notice.
+
+### 3. Updates every 30 minutes
+
+Send message 2 to every merchant every 30 minutes, even with no news, and say when the next one
+comes. Fill the time on the sheet each round. Merchants who called in get the same message, not a
+separate story. Never promise a time you do not know; say "next update by …" instead.
+
+### 4. Restore and hand back
+
+1. Restore the host as in [v15 container recovery](#v15-container-recovery) (or the hosting
+   section for a Pilot host). Do not open a planned-update window for an unplanned outage: those
+   alerts are real.
+2. Check from a phone on mobile data that the customer page and `/app` load, then that each
+   Store's Home loads (`pilot-ops.mjs status` shows each Store's board).
+3. Send message 3 (all clear) to every merchant. It sends them to step 5 of the Store outage
+   procedure, in order: on `Orders` (订单) decide "Paid during an outage — decide"
+   (停电/断网期间付款 — 请处理) first, within 15 minutes; enter every paper slip and card machine
+   receipt, ticking "Recorded after an outage (taken on paper)" (停电/断网后补录（纸质记录）),
+   within 3 days; only then resume online ordering.
+4. Next day, call each merchant to confirm the back-entry is done and their `Settlement` card
+   machine net matches the machine's batch (section 6 of the Store procedure); note it on the
+   sheet. Help any merchant who is stuck before the 3-day limit.
+5. Write one line in WP-2423 (start, end, cause, merchants told and when, anything that went wrong);
+   no names or numbers.
 
 ## Current demo handover snapshot (2026-09-22)
 
@@ -3375,6 +3503,8 @@ the Owner's first sign-in, Platform approval of the Owner role with `store-role-
 
 `notification.json` ([notifications](./notification-deliverability.md) section 4) and `ops.json` alert
 channels ([Alerts](#alerts-and-scheduled-backups-wp-2423-q13)); send a test alert.
+Add the merchant's contact to `merchant-contacts.json`, reprint the outage contact sheet and run
+`pilot-outage-contacts.mjs check` ([Whole installation down](#whole-installation-down-bop-tells-every-merchant-wp-2423-batch-71)).
 
 ### 10. Start and first live checks
 
@@ -3462,6 +3592,8 @@ Where alerts appear:
   Before a real merchant runs below `stores/`, a heartbeat or webhook must be on (otherwise nobody
   hears if the monitor stops) and `support.phone` must be set (otherwise "Call BOP support" has
   nothing to call; until then the root board names those Stores).
+  When the whole installation is down, BOP tells every merchant by phone from a contact sheet
+  printed beforehand: [Whole installation down](#whole-installation-down-bop-tells-every-merchant-wp-2423-batch-71).
 
 Noise control: a failed entry probe must last 2 minutes before it alerts; each problem is sent once,
 again only if it gets worse or after a reminder interval (urgent 3 hours, today 24 hours), and
