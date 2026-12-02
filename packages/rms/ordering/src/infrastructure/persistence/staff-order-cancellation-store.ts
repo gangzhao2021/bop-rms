@@ -21,6 +21,7 @@ import {
   type StaffOrderCancellationRefundDisposition,
 } from "../../application/staff-order-cancellation.js";
 import { createPostgresOrderTerminationStore } from "./order-termination-store.js";
+import { orderReferencePageSize, readInReferencePages } from "./merchant-order-index.js";
 
 const columns = {
   cancellationReference: "cancellation_id",
@@ -106,7 +107,20 @@ export async function readStaffOrderCancellations(
   orderReferences: readonly string[],
 ): Promise<readonly StaffOrderCancellationRecord[]> {
   if (orderReferences.length === 0) return Object.freeze([]);
-  if (orderReferences.length > 100) return unavailable();
+  if (orderReferences.length > orderReferencePageSize)
+    return Object.freeze(
+      (
+        await readInReferencePages(orderReferences, async (page) =>
+          readStaffOrderCancellations(tx, scope, page),
+        )
+      ).sort((a, b) =>
+        a.cancellationReference < b.cancellationReference
+          ? -1
+          : a.cancellationReference > b.cancellationReference
+            ? 1
+            : 0,
+      ),
+    );
   const brand = parseOrderingReference(scope.brandReference),
     store = parseOrderingReference(scope.storeReference);
   const orders = orderReferences.map((reference) => parseOrderingReference(reference));

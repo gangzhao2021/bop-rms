@@ -16,6 +16,7 @@ import {
   type OrderTerminationRecord,
 } from "../../application/order-termination-record.js";
 import { parseOrderingReference, parseOrderingInstant } from "../../domain/cart.js";
+import { orderReferencePageSize, readInReferencePages } from "./merchant-order-index.js";
 
 const columns = {
   terminationReference: "termination_id",
@@ -460,7 +461,12 @@ export async function listStoreTerminatedOrderBatches(
   orderReferences: readonly string[],
 ): Promise<ReadonlySet<string>> {
   if (orderReferences.length === 0) return new Set<string>();
-  if (orderReferences.length > 100) return fail();
+  if (orderReferences.length > orderReferencePageSize)
+    return new Set(
+      await readInReferencePages(orderReferences, async (page) =>
+        listStoreTerminatedOrderBatches(tx, scope, page),
+      ),
+    );
   const brand = parseOrderingReference(scope.brandReference),
     store = parseOrderingReference(scope.storeReference),
     orders = orderReferences.map((reference) => String(parseOrderingReference(reference)));

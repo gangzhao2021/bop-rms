@@ -19,6 +19,7 @@ import {
   type StaffItemCancellationPlan,
   type StaffItemCancellationRecord,
 } from "../../application/staff-item-cancellation.js";
+import { orderReferencePageSize, readInReferencePages } from "./merchant-order-index.js";
 
 const columns = {
   cancellationReference: "cancellation_id",
@@ -125,7 +126,20 @@ export async function readStaffItemCancellations(
   orderReferences: readonly string[],
 ): Promise<readonly StaffItemCancellationRecord[]> {
   if (orderReferences.length === 0) return Object.freeze([]);
-  if (orderReferences.length > 100) return unavailable();
+  if (orderReferences.length > orderReferencePageSize)
+    return Object.freeze(
+      (
+        await readInReferencePages(orderReferences, async (page) =>
+          readStaffItemCancellations(tx, scope, page),
+        )
+      ).sort((a, b) =>
+        a.cancellationReference < b.cancellationReference
+          ? -1
+          : a.cancellationReference > b.cancellationReference
+            ? 1
+            : 0,
+      ),
+    );
   const brand = parseOrderingReference(scope.brandReference),
     store = parseOrderingReference(scope.storeReference);
   const orders = orderReferences.map((reference) => parseOrderingReference(reference));

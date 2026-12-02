@@ -16,7 +16,10 @@ export async function seedSubmissionInventoryStock({
   datedLot = false,
   /** Another merchant's synthetic identities, when a test has two in one database. */
   idPrefix = "01909995",
+  /** Units received (KG); a high-volume test raises it so every seeded order finds stock. */
+  receivedUnits = 100,
 }) {
+  const received = String(receivedUnits);
   const scope = {
     tenantReference: ownerScope.tenantReference,
     brandReference: ownerScope.brandReference,
@@ -148,9 +151,9 @@ export async function seedSubmissionInventoryStock({
     brandReference: id(2),
     itemReference: recovered.item.itemReference,
     movementType: "Receive",
-    quantityDelta: "100",
+    quantityDelta: received,
     unitCode: "KG",
-    baseQuantityDelta: "100",
+    baseQuantityDelta: received,
     baseUnitCode: "KG",
     conversionMultiplier: "1",
     sourceScope: null,
@@ -171,9 +174,9 @@ export async function seedSubmissionInventoryStock({
       ledgerVersion: 1,
     },
     after: {
-      onHand: "100",
+      onHand: received,
       reserved: "0",
-      available: "100",
+      available: received,
       inTransit: "0",
       unitCode: "KG",
       ledgerVersion: 2,
@@ -187,8 +190,8 @@ export async function seedSubmissionInventoryStock({
       [id(1), id(2), id(300)],
     );
     await tx.query(
-      "INSERT INTO rms_inventory.stock_movement (tenant_id,brand_id,store_id,account_id,movement_id,ledger_version,movement_type,base_quantity_delta,record_json,audit_id,occurred_at) VALUES ($1,$2,$3,$4,$5,2,'Receive',100,$6,$7,$8)",
-      [id(1), id(2), id(300), id(303), id(400), movement, id(402), now],
+      "INSERT INTO rms_inventory.stock_movement (tenant_id,brand_id,store_id,account_id,movement_id,ledger_version,movement_type,base_quantity_delta,record_json,audit_id,occurred_at) VALUES ($1,$2,$3,$4,$5,2,'Receive',$9,$6,$7,$8)",
+      [id(1), id(2), id(300), id(303), id(400), movement, id(402), now, received],
     );
     await appendAuditRecordInTransaction(tx, {
       auditId: id(402),

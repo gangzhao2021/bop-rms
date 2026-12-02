@@ -69,7 +69,7 @@ export const hashText = (value) => "sha256:" + createHash("sha256").update(value
  * everything under test as the restricted NOBYPASSRLS role. One order type per database, because
  * the fixture's workflow is published for one.
  */
-export async function withAutoAcceptWorld({ caseId, orderType }, work) {
+export async function withAutoAcceptWorld({ caseId, orderType, stockUnits }, work) {
   await withIsolatedDatabase({ caseId }, async (context) => {
     const admin = new Client(context.clientConfig);
     await admin.connect();
@@ -173,6 +173,7 @@ export async function withAutoAcceptWorld({ caseId, orderType }, work) {
         ownerScope,
         actorReference: guestSession,
         at: time(-minutes(100)),
+        ...(stockUnits === undefined ? {} : { receivedUnits: stockUnits }),
       });
       await seedSubmissionInventoryRecipe({
         admin,

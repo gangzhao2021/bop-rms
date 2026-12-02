@@ -286,6 +286,25 @@ export function createPostgresPaymentStatusStore(options: {
 }
 
 /**
+ * Batch 77 (b76 live, Test Merchant 2: Orders, Home and Pickup answered 503 every time): the first
+ * Orders page lists every table still seated from an earlier day beside 50 other earlier-day Orders
+ * and the newest 50, so a per-order read can be given more than 100 references. Such a list is read
+ * in pages of at most 100 through the same indexed statement, never refused whole. The caller
+ * bounds the list (the page it lists).
+ */
+export const orderReferencePageSize = 100;
+export async function readInReferencePages<T>(
+  references: readonly string[],
+  read: (page: readonly string[]) => Promise<Iterable<T>>,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let start = 0; start < references.length; start += orderReferencePageSize)
+    for (const entry of await read(references.slice(start, start + orderReferencePageSize)))
+      out.push(entry);
+  return out;
+}
+
+/**
  * WP-2423: the latest active terminal payment outcome of each order batch of the given Orders
  * (a batch with no terminal outcome is absent: its payment is still open). Read only; the caller
  * authorizes the Orders and owns the transaction.
@@ -301,7 +320,12 @@ export async function listStoreOrderBatchPaymentOutcomes(
     readonly status: "Succeeded" | "Failed";
   }[]
 > {
-  if (orderReferences.length > 100) return unavailable();
+  if (orderReferences.length > orderReferencePageSize)
+    return Object.freeze(
+      await readInReferencePages(orderReferences, async (page) =>
+        listStoreOrderBatchPaymentOutcomes(transaction, scope, page),
+      ),
+    );
   const brand = parsePaymentReference(scope.brandReference),
     store = parsePaymentReference(scope.storeReference),
     orders = orderReferences.map((reference) => parsePaymentReference(reference));
@@ -358,7 +382,12 @@ export async function listStoreOrderBatchesWithOnlinePayment(
   scope: { readonly brandReference: string; readonly storeReference: string },
   orderReferences: readonly string[],
 ): Promise<ReadonlySet<string>> {
-  if (orderReferences.length > 100) return unavailable();
+  if (orderReferences.length > orderReferencePageSize)
+    return new Set(
+      await readInReferencePages(orderReferences, async (page) =>
+        listStoreOrderBatchesWithOnlinePayment(transaction, scope, page),
+      ),
+    );
   const brand = parsePaymentReference(scope.brandReference),
     store = parsePaymentReference(scope.storeReference),
     orders = orderReferences.map((reference) => parsePaymentReference(reference));
@@ -404,7 +433,12 @@ export async function listStoreOrderOnlinePaidTotals(
     readonly currencyCode: "CAD";
   }[]
 > {
-  if (orderReferences.length > 100) return unavailable();
+  if (orderReferences.length > orderReferencePageSize)
+    return Object.freeze(
+      await readInReferencePages(orderReferences, async (page) =>
+        listStoreOrderOnlinePaidTotals(transaction, scope, page),
+      ),
+    );
   const brand = parsePaymentReference(scope.brandReference),
     store = parsePaymentReference(scope.storeReference),
     orders = orderReferences.map((reference) => parsePaymentReference(reference));
@@ -509,7 +543,12 @@ export async function listStoreOrdersWithOnlineRefunds(
   scope: { readonly brandReference: string; readonly storeReference: string },
   orderReferences: readonly string[],
 ): Promise<ReadonlySet<string>> {
-  if (orderReferences.length > 100) return unavailable();
+  if (orderReferences.length > orderReferencePageSize)
+    return new Set(
+      await readInReferencePages(orderReferences, async (page) =>
+        listStoreOrdersWithOnlineRefunds(transaction, scope, page),
+      ),
+    );
   const brand = parsePaymentReference(scope.brandReference),
     store = parsePaymentReference(scope.storeReference),
     orders = orderReferences.map((reference) => parsePaymentReference(reference));

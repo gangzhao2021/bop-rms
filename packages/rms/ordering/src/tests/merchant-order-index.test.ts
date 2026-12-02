@@ -314,6 +314,48 @@ it("WP-2423: lists the Store's paid Orders that can no longer be fulfilled", asy
   expect(sql).toContain("brand_id=$1 AND store_id=$2");
   expect((await listStoreUnfulfillablePaidOrders(tx, scope, [])).size).toBe(0);
 });
+it("batch 77 (b76 live, TM2): a page of 150 listed Orders is read in pages of at most 100, never refused", async () => {
+  // Before: MERCHANT_ORDER_INDEX_UNAVAILABLE for more than 100 Orders, so Orders, Home and Pickup
+  // answered 503 at Test Merchant 2 every time.
+  const listed = Array.from({ length: 150 }, (_, n) => id(1000 + n));
+  const pages: number[] = [];
+  const query = vi.fn(async (sql: string, values?: readonly unknown[]) => {
+    const orders = (Array.isArray(values?.[2]) ? values[2] : []) as string[];
+    if (!sql.startsWith("SELECT set_config")) pages.push(orders.length);
+    return {
+      rows: sql.includes("order_payment_acceptance_wait")
+        ? orders
+            .filter((order) => order === id(1004) || order === id(1141))
+            .map((order) => ({
+              order_id: order,
+              order_batch_id: id(Number.parseInt(order.slice(-12), 16) + 5000),
+              awaiting: true,
+              since: "2026-12-01T14:51:00.000Z",
+              accepted_at: null,
+            }))
+        : sql.includes("order_payment_disposition_record")
+          ? orders
+              .filter((order) => order === id(1003) || order === id(1140))
+              .map((order) => ({ order_id: order, reason: "CapacityExpired" }))
+          : [],
+      rowCount: 0,
+    };
+  });
+  const tx = { query } as unknown as ConsumerTransaction;
+  const { listStoreUnfulfillablePaidOrders } =
+    await import("../infrastructure/persistence/merchant-order-index.js");
+  const unfulfillable = await listStoreUnfulfillablePaidOrders(tx, scope, listed);
+  expect([...unfulfillable]).toEqual([
+    [id(1003), "CapacityExpired"],
+    [id(1140), "CapacityExpired"],
+  ]);
+  expect(pages).toEqual([100, 50]);
+  pages.length = 0;
+  const paid = await listStorePaidOrderBatches(tx, scope, listed);
+  expect([...paid.paidOrders]).toEqual([id(1004), id(1141)]);
+  expect([...paid.awaitingAcceptance]).toEqual([id(6004), id(6141)]);
+  expect(pages).toEqual([100, 50]);
+});
 it("WP-2423 Q1: reads recorded payments and batches awaiting acceptance for the scoped Orders", async () => {
   const query = vi.fn<(sql: string, values?: readonly unknown[]) => Promise<unknown>>(
     async (sql) => ({
@@ -544,13 +586,21 @@ it("WP-2423 D4: reads each round's submission time, whether it is the first and 
     [id(11), id(21)],
   ]);
   await expect(listStoreOrderRoundSubmissions(tx, scope, [])).resolves.toEqual(new Map());
+  // Batch 77 (b76 live, TM2): more than 100 rounds are read in pages of at most 100.
+  const paged = vi.fn(async () => ({ rows: [], rowCount: 0 }));
   await expect(
     listStoreOrderRoundSubmissions(
-      tx,
+      { query: paged } as unknown as Parameters<typeof listStoreOrderRoundSubmissions>[0],
       scope,
-      Array.from({ length: 101 }, (_, n) => id(n + 1)),
+      Array.from({ length: 150 }, (_, n) => id(n + 1)),
     ),
-  ).rejects.toThrow();
+  ).resolves.toEqual(new Map());
+  expect(
+    paged.mock.calls.flatMap((call) => {
+      const values = (call as unknown[])[1] as unknown[] | undefined;
+      return Array.isArray(values?.[2]) ? [values[2].length] : [];
+    }),
+  ).toEqual([100, 50]);
 });
 
 it("WP-2423 D4: finds Orders opened on an earlier day with a round since today's start", async () => {

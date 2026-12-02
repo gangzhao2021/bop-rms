@@ -63,7 +63,7 @@ it("WP-2423: reads unpaid round cancellations of the scoped Orders", async () =>
   );
 });
 
-it("WP-2423: refuses foreign, duplicate or malformed rows and oversized requests", async () => {
+it("WP-2423: refuses foreign, duplicate or malformed rows and reads over 100 Orders in pages", async () => {
   const deadline = {
     orderReference: id(10),
     orderBatchReference: id(20),
@@ -92,9 +92,19 @@ it("WP-2423: refuses foreign, duplicate or malformed rows and oversized requests
     await expect(
       listStoreUnpaidBatchCancellations(fixture(rows).tx, scope, [id(10)]),
     ).rejects.toThrow();
-  const many = Array.from({ length: 101 }, (_, n) => id(1000 + n));
-  await expect(listStoreDiningBatchPaymentDeadlines(fixture([]).tx, scope, many)).rejects.toThrow();
-  await expect(listStoreUnpaidBatchCancellations(fixture([]).tx, scope, many)).rejects.toThrow();
+  // Batch 77 (b76 live, TM2): more than 100 Orders are read in pages of at most 100, never
+  // refused whole.
+  const many = Array.from({ length: 150 }, (_, n) => id(1000 + n));
+  for (const read of [listStoreDiningBatchPaymentDeadlines, listStoreUnpaidBatchCancellations]) {
+    const paged = fixture([]);
+    await expect(read(paged.tx, scope, many)).resolves.toEqual([]);
+    expect(
+      paged.query.mock.calls.flatMap((call) => {
+        const values = (call as unknown[])[1] as unknown[] | undefined;
+        return Array.isArray(values?.[2]) ? [values[2].length] : [];
+      }),
+    ).toEqual([100, 50]);
+  }
 });
 
 it("WP-2423 item 3: reads when a never-requested round's payment window started", async () => {

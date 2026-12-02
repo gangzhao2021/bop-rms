@@ -15,6 +15,7 @@ import {
   AsapCapacityError,
   type AsapCapacityCommitment,
 } from "../../domain/asap-capacity.js";
+import { orderReferencePageSize, readInReferencePages } from "./pickup-handoff-history.js";
 
 export interface AsapCapacityTransactionRunner {
   /** Dedicated transaction; rollback on failure and clear scoped context before connection reuse. */
@@ -489,7 +490,12 @@ export async function listStorePickupAcceptanceDeadlines(
   orderReferences: readonly string[],
 ): Promise<ReadonlyMap<string, string>> {
   if (orderReferences.length === 0) return new Map();
-  if (orderReferences.length > 100) return fail();
+  if (orderReferences.length > orderReferencePageSize)
+    return new Map(
+      await readInReferencePages(orderReferences, async (page) =>
+        (await listStorePickupAcceptanceDeadlines(tx, scope, page)).entries(),
+      ),
+    );
   const brand = parseFulfillmentReference(scope.brandReference),
     store = parseFulfillmentReference(scope.storeReference),
     orders = orderReferences.map((value) => parseFulfillmentReference(value));

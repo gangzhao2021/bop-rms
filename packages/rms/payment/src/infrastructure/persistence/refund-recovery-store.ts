@@ -5,6 +5,7 @@ import { parsePaymentReference } from "../../application/payment-provider-adapte
 import { createPostgresOrderFinancialPosition } from "../order-financial-position.js";
 import { createPostgresCardMachinePaymentStore } from "./card-machine-payment-store.js";
 import { observeOrdinaryRefundOrderAfterFence } from "./ordinary-refund-request-store.js";
+import { orderReferencePageSize, readInReferencePages } from "./payment-status-store.js";
 
 /**
  * WP-2423 M163 (DEC-OWNER-DEFAULTS-2026-11-06 item 5): money staff take back after refunding too
@@ -102,7 +103,22 @@ export async function listRefundRecoveriesByOrders(
   orderReferences: readonly string[],
 ): Promise<readonly RefundRecovery[]> {
   if (orderReferences.length === 0) return Object.freeze([]);
-  if (orderReferences.length > 100) return fail("REFUND_RECOVERY_UNAVAILABLE");
+  if (orderReferences.length > orderReferencePageSize)
+    return Object.freeze(
+      (
+        await readInReferencePages(orderReferences, async (page) =>
+          listRefundRecoveriesByOrders(tx, scope, page),
+        )
+      ).sort((a, b) =>
+        a.recordedAt !== b.recordedAt
+          ? a.recordedAt < b.recordedAt
+            ? -1
+            : 1
+          : a.recoveryReference < b.recoveryReference
+            ? -1
+            : 1,
+      ),
+    );
   await setScope(tx, scope);
   const found = await tx.query<Record<string, unknown>>(
     "SELECT " +

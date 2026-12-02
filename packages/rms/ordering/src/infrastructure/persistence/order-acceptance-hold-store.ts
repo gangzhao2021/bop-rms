@@ -7,6 +7,7 @@ import {
   type OrderAcceptanceHold,
 } from "../../application/order-acceptance-hold.js";
 import { parseOrderingInstant, parseOrderingReference } from "../../domain/cart.js";
+import { orderReferencePageSize, readInReferencePages } from "./merchant-order-index.js";
 
 const unavailable = (): never => {
   throw new OrderAcceptanceHoldError("ORDER_ACCEPTANCE_HOLD_UNAVAILABLE");
@@ -303,7 +304,12 @@ export async function listStoreOrderAcceptanceHolds(
   orderReferences: readonly string[],
 ): Promise<ReadonlyMap<string, OrderAcceptanceHold>> {
   if (orderReferences.length === 0) return new Map();
-  if (orderReferences.length > 100) return unavailable();
+  if (orderReferences.length > orderReferencePageSize)
+    return new Map(
+      await readInReferencePages(orderReferences, async (page) =>
+        (await listStoreOrderAcceptanceHolds(transaction, scope, page)).entries(),
+      ),
+    );
   const orders = orderReferences.map((reference) => String(parseOrderingReference(reference)));
   const owner = {
     brandReference: String(parseOrderingReference(scope.brandReference)),

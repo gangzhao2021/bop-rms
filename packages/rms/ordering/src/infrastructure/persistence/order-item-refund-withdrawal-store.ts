@@ -1,5 +1,6 @@
 import type { ConsumerTransaction } from "@bop/eventing";
 import { parseOrderingInstant, parseOrderingReference } from "../../domain/cart.js";
+import { orderReferencePageSize, readInReferencePages } from "./merchant-order-index.js";
 
 /**
  * WP-2423 M10 (DEC-OWNER-DEFAULTS-2026-11-06 item 4): units of an order item staff refunded and
@@ -66,7 +67,24 @@ export async function listOrderItemRefundWithdrawals(
   orderReferences: readonly string[],
 ): Promise<readonly OrderItemRefundWithdrawal[]> {
   if (orderReferences.length === 0) return Object.freeze([]);
-  if (orderReferences.length > 100) return unavailable();
+  if (orderReferences.length > orderReferencePageSize)
+    return Object.freeze(
+      (
+        await readInReferencePages(orderReferences, async (page) =>
+          listOrderItemRefundWithdrawals(tx, scope, page),
+        )
+      ).sort((a, b) =>
+        a.recordedAt < b.recordedAt
+          ? -1
+          : a.recordedAt > b.recordedAt
+            ? 1
+            : a.withdrawalReference < b.withdrawalReference
+              ? -1
+              : a.withdrawalReference > b.withdrawalReference
+                ? 1
+                : 0,
+      ),
+    );
   const brand = String(parseOrderingReference(scope.brandReference)),
     store = String(parseOrderingReference(scope.storeReference));
   const orders = [

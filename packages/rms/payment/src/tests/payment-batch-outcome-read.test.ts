@@ -40,7 +40,7 @@ it("WP-2423: reads the latest active terminal outcome per batch of the scoped Or
   expect(await listStoreOrderBatchPaymentOutcomes(f.transaction, scope, [])).toEqual([]);
 });
 
-it("WP-2423: refuses foreign, duplicate or malformed rows and oversized requests", async () => {
+it("WP-2423: refuses foreign, duplicate or malformed rows and reads over 100 Orders in pages", async () => {
   for (const rows of [
     [row(60, "Failed", 99)],
     [row(60), row(60)],
@@ -51,13 +51,22 @@ it("WP-2423: refuses foreign, duplicate or malformed rows and oversized requests
     await expect(
       listStoreOrderBatchPaymentOutcomes(fixture(rows).transaction, scope, [id(50)]),
     ).rejects.toMatchObject({ code: "PAYMENT_STATUS_DEPENDENCY_UNAVAILABLE" });
+  // Batch 77 (b76 live, TM2): more than 100 Orders are read in pages of at most 100, never
+  // refused whole.
+  const paged = fixture([]);
   await expect(
     listStoreOrderBatchPaymentOutcomes(
-      fixture([]).transaction,
+      paged.transaction,
       scope,
-      Array.from({ length: 101 }, (_, n) => id(1000 + n)),
+      Array.from({ length: 150 }, (_, n) => id(1000 + n)),
     ),
-  ).rejects.toThrow();
+  ).resolves.toEqual([]);
+  expect(
+    paged.query.mock.calls.flatMap((call) => {
+      const values = (call as unknown[])[1] as unknown[] | undefined;
+      return Array.isArray(values?.[2]) ? [values[2].length] : [];
+    }),
+  ).toEqual([100, 50]);
 });
 
 it("WP-2423: sums each Order's active succeeded online payments for the Orders page", async () => {
@@ -93,13 +102,22 @@ it("WP-2423: sums each Order's active succeeded online payments for the Orders p
     await expect(
       listStoreOrderOnlinePaidTotals(fixture(rows).transaction, scope, [id(50)]),
     ).rejects.toMatchObject({ code: "PAYMENT_STATUS_DEPENDENCY_UNAVAILABLE" });
+  // Batch 77 (b76 live, TM2): more than 100 Orders are read in pages of at most 100, never
+  // refused whole.
+  const paged = fixture([]);
   await expect(
     listStoreOrderOnlinePaidTotals(
-      fixture([]).transaction,
+      paged.transaction,
       scope,
-      Array.from({ length: 101 }, (_, n) => id(1000 + n)),
+      Array.from({ length: 150 }, (_, n) => id(1000 + n)),
     ),
-  ).rejects.toThrow();
+  ).resolves.toEqual([]);
+  expect(
+    paged.query.mock.calls.flatMap((call) => {
+      const values = (call as unknown[])[1] as unknown[] | undefined;
+      return Array.isArray(values?.[2]) ? [values[2].length] : [];
+    }),
+  ).toEqual([100, 50]);
 });
 
 it("WP-2423 (3cd0f8dd M1): reads the tip of an Order's succeeded online payments", async () => {
@@ -154,11 +172,20 @@ it("WP-2423: lists the scoped Orders with an ordinary or compensation refund", a
     await expect(
       listStoreOrdersWithOnlineRefunds(fixture(rows).transaction, scope, [id(50)]),
     ).rejects.toMatchObject({ code: "PAYMENT_STATUS_DEPENDENCY_UNAVAILABLE" });
+  // Batch 77 (b76 live, TM2): more than 100 Orders are read in pages of at most 100, never
+  // refused whole.
+  const paged = fixture([]);
   await expect(
     listStoreOrdersWithOnlineRefunds(
-      fixture([]).transaction,
+      paged.transaction,
       scope,
-      Array.from({ length: 101 }, (_, n) => id(1000 + n)),
+      Array.from({ length: 150 }, (_, n) => id(1000 + n)),
     ),
-  ).rejects.toThrow();
+  ).resolves.toEqual(new Set());
+  expect(
+    paged.query.mock.calls.flatMap((call) => {
+      const values = (call as unknown[])[1] as unknown[] | undefined;
+      return Array.isArray(values?.[2]) ? [values[2].length] : [];
+    }),
+  ).toEqual([100, 50]);
 });

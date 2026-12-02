@@ -21,6 +21,7 @@ import {
   resolveOrderBatchCheckoutExpiryHistory,
   type OrderBatchCheckoutExpiry,
 } from "../../domain/order-batch-checkout-expiry.js";
+import { orderReferencePageSize, readInReferencePages } from "./merchant-order-index.js";
 const fail = (): never => {
   throw new Error("ORDER_BATCH_CHECKOUT_EXPIRY_STORE_UNAVAILABLE");
 };
@@ -762,6 +763,12 @@ export async function listStoreDiningBatchPaymentDeadlines(
     readonly paymentDeadline: string;
   }[]
 > {
+  if (orderReferences.length > orderReferencePageSize)
+    return Object.freeze(
+      await readInReferencePages(orderReferences, async (page) =>
+        listStoreDiningBatchPaymentDeadlines(transaction, scope, page),
+      ),
+    );
   const orders = orderList(orderReferences);
   if (orders.length === 0) return Object.freeze([]);
   await storeContext(transaction, scope);
@@ -868,6 +875,12 @@ export async function listStoreUnpaidBatchCancellations(
     readonly reasonCode: OrderBatchCheckoutCancellationReasonCode;
   }[]
 > {
+  if (orderReferences.length > orderReferencePageSize)
+    return Object.freeze(
+      await readInReferencePages(orderReferences, async (page) =>
+        listStoreUnpaidBatchCancellations(transaction, scope, page),
+      ),
+    );
   const orders = orderList(orderReferences);
   if (orders.length === 0) return Object.freeze([]);
   await storeContext(transaction, scope);

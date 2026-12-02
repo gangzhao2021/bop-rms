@@ -10,6 +10,25 @@ const unavailable = (): never => {
   throw new Error("MERCHANT_ORDER_INDEX_UNAVAILABLE");
 };
 /** Owner-local discovery only. Initial header fields are not current phase, version or permission. */
+/**
+ * Batch 77 (b76 live, Test Merchant 2: Orders, Home and Pickup answered 503 every time): the first
+ * Orders page lists every table still seated from an earlier day beside 50 other earlier-day Orders
+ * and the newest 50, so the per-order reads below can be given more than 100 Orders. Such a list is
+ * read in pages of at most 100 references through the same indexed statement, never refused whole.
+ * The caller bounds the list (the page it lists).
+ */
+export const orderReferencePageSize = 100;
+export async function readInReferencePages<T>(
+  references: readonly string[],
+  read: (page: readonly string[]) => Promise<Iterable<T>>,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let start = 0; start < references.length; start += orderReferencePageSize)
+    for (const entry of await read(references.slice(start, start + orderReferencePageSize)))
+      out.push(entry);
+  return out;
+}
+
 export function createPostgresMerchantOrderIndex(options: {
   brandReference: string;
   storeReference: string;
@@ -81,7 +100,9 @@ export function createPostgresMerchantOrderIndex(options: {
       const excluded = (input.excludeOrderReferences ?? []).map((reference) =>
         parseOrderingReference(reference),
       );
-      if (excluded.length > 100) return unavailable();
+      // Batch 77: the earlier-day Orders listed first are the still-seated tables (at most `limit`)
+      // beside at most `limit` others, so up to twice the largest page.
+      if (excluded.length > 200) return unavailable();
       if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100)
         return unavailable();
       const after =
@@ -241,7 +262,12 @@ export async function listStoreOrderNumbers(
   orderReferences: readonly string[],
 ): Promise<ReadonlyMap<string, string>> {
   if (orderReferences.length === 0) return new Map();
-  if (orderReferences.length > 100) throw new Error("MERCHANT_ORDER_INDEX_UNAVAILABLE");
+  if (orderReferences.length > orderReferencePageSize)
+    return new Map(
+      await readInReferencePages(orderReferences, async (page) =>
+        (await listStoreOrderNumbers(transaction, scope, page)).entries(),
+      ),
+    );
   const orders = orderReferences.map((reference) => parseOrderingReference(reference));
   await transaction.query(
     "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
@@ -272,7 +298,12 @@ export async function listStoreCounterOrders(
   orderReferences: readonly string[],
 ): Promise<ReadonlySet<string>> {
   if (orderReferences.length === 0) return new Set();
-  if (orderReferences.length > 100) throw new Error("MERCHANT_ORDER_INDEX_UNAVAILABLE");
+  if (orderReferences.length > orderReferencePageSize)
+    return new Set(
+      await readInReferencePages(orderReferences, async (page) =>
+        listStoreCounterOrders(transaction, scope, page),
+      ),
+    );
   const orders = orderReferences.map((reference) => String(parseOrderingReference(reference)));
   await transaction.query(
     "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
@@ -299,7 +330,12 @@ export async function listStoreOrderBusinessDates(
   orderReferences: readonly string[],
 ): Promise<ReadonlyMap<string, string>> {
   if (orderReferences.length === 0) return new Map();
-  if (orderReferences.length > 100) throw new Error("MERCHANT_ORDER_INDEX_UNAVAILABLE");
+  if (orderReferences.length > orderReferencePageSize)
+    return new Map(
+      await readInReferencePages(orderReferences, async (page) =>
+        (await listStoreOrderBusinessDates(transaction, scope, page)).entries(),
+      ),
+    );
   const orders = orderReferences.map((reference) => parseOrderingReference(reference));
   await transaction.query(
     "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
@@ -345,7 +381,12 @@ export async function listStoreOrderRoundSubmissions(
   orderBatchReferences: readonly string[],
 ): Promise<ReadonlyMap<string, StoreOrderRoundSubmission>> {
   if (orderBatchReferences.length === 0) return new Map();
-  if (orderBatchReferences.length > 100) throw new Error("MERCHANT_ORDER_INDEX_UNAVAILABLE");
+  if (orderBatchReferences.length > orderReferencePageSize)
+    return new Map(
+      await readInReferencePages(orderBatchReferences, async (page) =>
+        (await listStoreOrderRoundSubmissions(transaction, scope, page)).entries(),
+      ),
+    );
   const batches = orderBatchReferences.map((reference) => parseOrderingReference(reference));
   await transaction.query(
     "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
@@ -616,7 +657,12 @@ export async function listStoreUnfulfillablePaidOrders(
   ReadonlyMap<string, "CapacityExpired" | "SubmissionCancelled" | "OrderNoLongerFulfillable">
 > {
   if (orderReferences.length === 0) return new Map();
-  if (orderReferences.length > 100) throw new Error("MERCHANT_ORDER_INDEX_UNAVAILABLE");
+  if (orderReferences.length > orderReferencePageSize)
+    return new Map(
+      await readInReferencePages(orderReferences, async (page) =>
+        (await listStoreUnfulfillablePaidOrders(transaction, scope, page)).entries(),
+      ),
+    );
   const orders = orderReferences.map((reference) => parseOrderingReference(reference));
   await transaction.query(
     "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
@@ -715,7 +761,16 @@ export async function listStorePaidOrderBatches(
       awaitingSince: new Map(),
       acceptedNotReleased: new Map(),
     };
-  if (orderReferences.length > 100) throw new Error("MERCHANT_ORDER_INDEX_UNAVAILABLE");
+  if (orderReferences.length > orderReferencePageSize)
+    return readInReferencePages(orderReferences, async (page) => [
+      await listStorePaidOrderBatches(transaction, scope, page),
+    ]).then((pages) => ({
+      paidOrders: new Set(pages.flatMap((page) => [...page.paidOrders])),
+      paidBatches: new Set(pages.flatMap((page) => [...page.paidBatches])),
+      awaitingAcceptance: new Set(pages.flatMap((page) => [...page.awaitingAcceptance])),
+      awaitingSince: new Map(pages.flatMap((page) => [...page.awaitingSince])),
+      acceptedNotReleased: new Map(pages.flatMap((page) => [...page.acceptedNotReleased])),
+    }));
   const orders = orderReferences.map((reference) => parseOrderingReference(reference));
   await transaction.query(
     "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
@@ -870,7 +925,12 @@ export async function listStoreKitchenOrderLabels(
   >
 > {
   if (orderReferences.length === 0) return new Map();
-  if (orderReferences.length > 200) throw new Error("MERCHANT_ORDER_INDEX_UNAVAILABLE");
+  if (orderReferences.length > orderReferencePageSize)
+    return new Map(
+      await readInReferencePages(orderReferences, async (page) =>
+        (await listStoreKitchenOrderLabels(transaction, scope, page)).entries(),
+      ),
+    );
   const orders = orderReferences.map((reference) => parseOrderingReference(reference));
   await transaction.query(
     "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
@@ -918,7 +978,12 @@ export async function listStoreConfirmedOrderBatches(
   orderReferences: readonly string[],
 ): Promise<ReadonlySet<string>> {
   if (orderReferences.length === 0) return new Set();
-  if (orderReferences.length > 100) throw new Error("MERCHANT_ORDER_INDEX_UNAVAILABLE");
+  if (orderReferences.length > orderReferencePageSize)
+    return new Set(
+      await readInReferencePages(orderReferences, async (page) =>
+        listStoreConfirmedOrderBatches(transaction, scope, page),
+      ),
+    );
   const brand = parseOrderingReference(scope.brandReference),
     store = parseOrderingReference(scope.storeReference);
   const orders = orderReferences.map((reference) => parseOrderingReference(reference));
