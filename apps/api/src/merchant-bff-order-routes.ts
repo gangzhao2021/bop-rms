@@ -49,6 +49,40 @@ type MerchantOrderQueueItem = Awaited<
   ReturnType<NonNullable<MerchantBffRouterOptions["orderQueue"]>>
 >["items"][number];
 
+/**
+ * The Orders list reply (exported so acceptance parses the wire form with the screen's parser,
+ * batch 78: the b77 screen refused Test Merchant 2's real first page).
+ */
+export function orderListResponse(
+  view: Awaited<ReturnType<NonNullable<MerchantBffRouterOptions["orderQueue"]>>>,
+  asked: {
+    readonly dayCountAsked: boolean;
+    readonly earlierCountAsked: boolean;
+    readonly phoneStoppedAsked: boolean;
+  },
+) {
+  const row = (item: MerchantOrderQueueItem) => orderQueueRow(item, asked.phoneStoppedAsked);
+  // WP-2423 (2026-10-16 v15): earlier-day Orders listed with today's (first page only) are
+  // returned apart from the page, which holds exactly the page size whenever a next page follows.
+  return {
+    earlierDayItems: view.items.filter((item) => item.earlierDay === true).map(row),
+    items: view.items.filter((item) => item.earlierDay !== true).map(row),
+    nextAfterOrderReference: view.nextAfterOrderReference,
+    ...(view.paidOrderWatch === undefined ? {} : { paidOrderWatch: view.paidOrderWatch }),
+    ...(view.pickupHour === undefined ? {} : { pickupHour: view.pickupHour }),
+    // Batch 56: the Store's Orders on its current business day, when the server knows it, only to
+    // a screen that asks for it (a tablet still running the earlier screen reads the list it
+    // knows; its parser refuses fields it does not know).
+    ...(typeof view.todayOrderCount === "number" && asked.dayCountAsked
+      ? { todayOrderCount: view.todayOrderCount }
+      : {}),
+    // Batch 76: earlier days' unfinished Orders the first page left off, when asked.
+    ...(typeof view.earlierDayNotListedCount === "number" && asked.earlierCountAsked
+      ? { earlierDayNotListedCount: view.earlierDayNotListedCount }
+      : {}),
+  };
+}
+
 /** WP-2423 OPS-ORDER-DETAIL: the detail reply (exported so acceptance reads the wire form). */
 export function orderDetailResponse(
   view: Awaited<ReturnType<NonNullable<MerchantBffRouterOptions["orderQueue"]>>>,
@@ -390,26 +424,9 @@ export function installMerchantOrderRoutes(
       orderQueue({ sessionCookie, afterOrderReference: after ?? null }),
     )
       .then((view) => {
-        const row = (item: MerchantOrderQueueItem) => orderQueueRow(item, phoneStoppedAsked);
-        // WP-2423 (2026-10-16 v15): earlier-day Orders listed with today's (first page only) are
-        // returned apart from the page, which holds exactly the page size whenever a next page follows.
-        response.json({
-          earlierDayItems: view.items.filter((item) => item.earlierDay === true).map(row),
-          items: view.items.filter((item) => item.earlierDay !== true).map(row),
-          nextAfterOrderReference: view.nextAfterOrderReference,
-          ...(view.paidOrderWatch === undefined ? {} : { paidOrderWatch: view.paidOrderWatch }),
-          ...(view.pickupHour === undefined ? {} : { pickupHour: view.pickupHour }),
-          // Batch 56: the Store's Orders on its current business day, when the server knows it,
-          // only to a screen that asks for it (a tablet still running the earlier screen reads
-          // the list it knows; its parser refuses fields it does not know).
-          ...(typeof view.todayOrderCount === "number" && dayCountAsked
-            ? { todayOrderCount: view.todayOrderCount }
-            : {}),
-          // Batch 76: earlier days' unfinished Orders the first page left off, when asked.
-          ...(typeof view.earlierDayNotListedCount === "number" && earlierCountAsked
-            ? { earlierDayNotListedCount: view.earlierDayNotListedCount }
-            : {}),
-        });
+        response.json(
+          orderListResponse(view, { dayCountAsked, earlierCountAsked, phoneStoppedAsked }),
+        );
       })
       .catch((error: unknown) => refundReadFailure(response, error));
   });
