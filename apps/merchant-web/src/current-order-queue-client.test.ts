@@ -196,6 +196,8 @@ it("uses same-origin no-store GET and only cursor in URL", async () => {
         Accept: "application/json",
         "X-Bop-Orders-Count": "today",
         "X-Bop-Orders-Earlier": "count",
+        // Batch 77: and which rounds' phone payment staff stopped.
+        "X-Bop-Orders-Stopped": "mark",
       },
     }),
   );
@@ -531,7 +533,13 @@ it("WP-2423: reads one order's detail with its lines and refuses a different ord
     id(1),
     new AbortController().signal,
   );
-  expect(fetcher).toHaveBeenCalledWith("/merchant/orders/detail?order=" + id(1), expect.anything());
+  expect(fetcher).toHaveBeenCalledWith(
+    "/merchant/orders/detail?order=" + id(1),
+    expect.objectContaining({
+      // Batch 77: asks which rounds' phone payment staff stopped.
+      headers: { Accept: "application/json", "X-Bop-Orders-Stopped": "mark" },
+    }),
+  );
   expect(parsed.order.orderNumber).toBe("ORD-1001");
   expect(parsed.lines.items[0]?.options).toEqual([{ name: "Oat milk", quantity: 1 }]);
   expect(parsed.lines.totals.total).toEqual(money("678"));

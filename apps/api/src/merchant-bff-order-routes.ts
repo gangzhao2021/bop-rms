@@ -53,11 +53,13 @@ type MerchantOrderQueueItem = Awaited<
 export function orderDetailResponse(
   view: Awaited<ReturnType<NonNullable<MerchantBffRouterOptions["orderQueue"]>>>,
   item: MerchantOrderQueueItem,
+  /** Batch 77: the screen reads the stopped-phone-payment mark (ordersPhoneStoppedHeader). */
+  phoneStoppedAsked = false,
 ) {
   return {
     screenId: "OPS-ORDER-DETAIL",
     // The same Order row as the list (one mapping, so the two answers cannot drift apart).
-    order: orderQueueRow(item),
+    order: orderQueueRow(item, phoneStoppedAsked),
     lines: view.lines,
     // WP-2423: refunds of the online payment, when Payment's position could be read.
     paymentPosition: view.paymentPosition,
@@ -110,8 +112,13 @@ export const ordersDayCountHeader = "x-bop-orders-count";
  * list asks for that count (`X-Bop-Orders-Earlier: count`); an earlier screen's parser refuses it.
  */
 export const ordersEarlierCountHeader = "x-bop-orders-earlier";
+/**
+ * Batch 77: a screen that reads whether staff stopped a round's phone payment to take it at the
+ * table asks for that mark (`X-Bop-Orders-Stopped: mark`); an earlier screen's parser refuses it.
+ */
+export const ordersPhoneStoppedHeader = "x-bop-orders-stopped";
 
-function orderQueueRow(item: MerchantOrderQueueItem) {
+function orderQueueRow(item: MerchantOrderQueueItem, phoneStoppedAsked = false) {
   return {
     orderReference: item.orderReference,
     orderNumber: item.orderNumber,
@@ -163,7 +170,14 @@ function orderQueueRow(item: MerchantOrderQueueItem) {
       paymentDue:
         batch.paymentDue === null
           ? null
-          : { status: batch.paymentDue.status, cancelsAt: batch.paymentDue.cancelsAt },
+          : {
+              status: batch.paymentDue.status,
+              cancelsAt: batch.paymentDue.cancelsAt,
+              // Batch 77: only on a round whose phone payment staff stopped, to a screen that asks.
+              ...(batch.paymentDue.phonePaymentStopped === true && phoneStoppedAsked
+                ? { phonePaymentStopped: true }
+                : {}),
+            },
       staffCancellation:
         batch.staffCancellation === null
           ? null
@@ -305,7 +319,13 @@ export function installMerchantOrderRoutes(
           response.status(404).json({ error: "order_not_found" });
           return;
         }
-        response.json(orderDetailResponse(view, item));
+        response.json(
+          orderDetailResponse(
+            view,
+            item,
+            rawHeaderValues(request, ordersPhoneStoppedHeader).join() === "mark",
+          ),
+        );
       })
       .catch((error: unknown) => refundReadFailure(response, error));
   });
@@ -362,6 +382,7 @@ export function installMerchantOrderRoutes(
     const orderQueue = options.orderQueue;
     const dayCountAsked = rawHeaderValues(request, ordersDayCountHeader).join() === "today";
     const earlierCountAsked = rawHeaderValues(request, ordersEarlierCountHeader).join() === "count";
+    const phoneStoppedAsked = rawHeaderValues(request, ordersPhoneStoppedHeader).join() === "mark";
     // WP-2423: the Orders list and the pickup queue each fence several Orders in their own order;
     // on a first load they run together and may deadlock. The read is rerun (nothing committed);
     // a conflict that persists is "retry later", never a permission refusal.
@@ -369,7 +390,7 @@ export function installMerchantOrderRoutes(
       orderQueue({ sessionCookie, afterOrderReference: after ?? null }),
     )
       .then((view) => {
-        const row = orderQueueRow;
+        const row = (item: MerchantOrderQueueItem) => orderQueueRow(item, phoneStoppedAsked);
         // WP-2423 (2026-10-16 v15): earlier-day Orders listed with today's (first page only) are
         // returned apart from the page, which holds exactly the page size whenever a next page follows.
         response.json({

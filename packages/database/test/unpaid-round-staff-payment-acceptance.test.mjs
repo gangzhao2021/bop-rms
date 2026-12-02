@@ -315,6 +315,15 @@ it("staff take a guest's unpaid round on the card machine or in cash and the pho
           ],
         );
       };
+      /**
+       * Batch 77: Payment's status projection of an attempt's terminal outcome (as its consumer
+       * writes it from the fact a few seconds later; the Orders read uses the projection).
+       */
+      const projectPhonePayment = (refs) =>
+        admin.query(
+          "INSERT INTO rms_payment.payment_status_projection (projection_generation_id,brand_id,store_id,payment_intent_id,payment_transaction_id,payment_attempt_id,order_id,terminal_status,amount_minor,currency_code,failure_reason,retry_disposition,terminal_occurred_at,source_event_id,source_aggregate_version,projection_name,projection_version,projected_at,last_rebuilt_at,freshness_status,is_active) SELECT $2,brand_id,store_id,payment_intent_id,payment_transaction_id,payment_attempt_id,order_id,terminal_outcome,amount_minor,currency_code,failure_reason,retry_disposition,occurred_at,event_id,2,'payment_status_v1',1,recorded_at,NULL,'Fresh',true FROM rms_payment.payment_terminal_fact WHERE payment_intent_id=$1",
+          [refs.intent, label(0x1e00 + (seeded += 1))],
+        );
       const recorded = async () =>
         (
           await rows(
@@ -438,6 +447,18 @@ it("staff take a guest's unpaid round on the card machine or in cash and the pho
       const second = await placeGuestRound(0);
       assert.equal(second.order, first.order, "a later round of the table's order");
       const declined = await seedPhonePayment(second, "Failed");
+      // Batch 77 (b76 live): a phone payment declined by itself reads as failed, with no "stopped"
+      // mark.
+      await projectPhonePayment(declined);
+      const roundDue = async (round) =>
+        (await detail(round.order)).batches.find(
+          (batch) => batch.orderBatchReference === round.batch,
+        ).paymentDue;
+      const declinedDue = await roundDue(second);
+      assert.deepEqual(
+        [declinedDue?.status, declinedDue?.phonePaymentStopped],
+        ["Failed", undefined],
+      );
       const secondShown = await preview(server, second);
       assert.deepEqual(
         [secondShown.totalMinor, secondShown.cashTotalMinor, secondShown.phonePayment],
@@ -537,6 +558,12 @@ it("staff take a guest's unpaid round on the card machine or in cash and the pho
       assert.equal((await stopPhone(server, third)).phonePayment, "Started");
       assert.deepEqual(asked, [third.operation, third.operation, third.operation]);
       assert.deepEqual(await phoneOutcome(open), [{ outcome: "Failed", reason: "Cancelled" }]);
+      // Batch 77 (b76 live): Orders reads that staff stopped it from Payment's own record, so a
+      // language switch, the full page, a reload or another device say "Taking payment at the
+      // table", never "Payment failed" (it was kept only in the panel that stopped it).
+      await projectPhonePayment(open);
+      const stoppedDue = await roundDue(third);
+      assert.deepEqual([stoppedDue?.status, stoppedDue?.phonePaymentStopped], ["Failed", true]);
       const viaProvider = await record(third);
       assert.deepEqual([viaProvider.status, viaProvider.acceptance], ["Recorded", "Accepted"]);
       assert.equal(asked.length, 3);

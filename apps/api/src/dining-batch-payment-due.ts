@@ -15,6 +15,13 @@ export type MerchantBatchPaymentDue = null | {
    * payment-start evidence is unknown and nothing failed.
    */
   readonly cancelsAt: string | null;
+  /**
+   * Batch 77 (b76 live): a failed round whose phone payment staff stopped to take it at the table
+   * (Payment's attempt cancelled before the guest paid; the round stays open for a staff payment).
+   * Present only then, so every screen and device says "Taking payment at the table", never
+   * "Payment failed", whatever page staff stopped it from.
+   */
+  readonly phonePaymentStopped?: true;
 };
 
 export function resolveMerchantBatchPaymentDue(input: {
@@ -37,6 +44,8 @@ export function resolveMerchantBatchPaymentDue(input: {
    * end. No payment is due for them and they are never cancelled by time: staff decide them.
    */
   readonly waitingForStaff?: ReadonlySet<string>;
+  /** Batch 77: batches whose latest attempt was cancelled before the guest paid. */
+  readonly cancelledAttempts?: ReadonlySet<string>;
 }): MerchantBatchPaymentDue {
   const reference = input.batch.orderBatchReference;
   const deadline = input.deadlines.get(reference);
@@ -53,7 +62,13 @@ export function resolveMerchantBatchPaymentDue(input: {
   // Paid at the Provider, not yet recorded by Ordering: nothing is due.
   if (outcome === "Succeeded") return null;
   return outcome === "Failed"
-    ? Object.freeze({ status: "Failed" as const, cancelsAt: deadline })
+    ? Object.freeze({
+        status: "Failed" as const,
+        cancelsAt: deadline,
+        ...(input.cancelledAttempts?.has(reference) === true
+          ? { phonePaymentStopped: true as const }
+          : {}),
+      })
     : Object.freeze({
         status: "Awaiting" as const,
         cancelsAt: input.paymentStarted !== undefined ? deadline : null,

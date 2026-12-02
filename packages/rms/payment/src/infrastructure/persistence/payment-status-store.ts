@@ -318,6 +318,13 @@ export async function listStoreOrderBatchPaymentOutcomes(
     readonly orderReference: string;
     readonly orderBatchReference: string;
     readonly status: "Succeeded" | "Failed";
+    /**
+     * Batch 77 (b76 live): the attempt ended because it was cancelled before the guest paid (the
+     * provider attempt was stopped), not declined. A dine-in round's attempt is cancelled so when
+     * staff stop the guest's phone payment to take it at the table (the round stays open), or when
+     * the round itself is cancelled or withdrawn.
+     */
+    readonly cancelled: boolean;
   }[]
 > {
   if (orderReferences.length > orderReferencePageSize)
@@ -336,7 +343,7 @@ export async function listStoreOrderBatchPaymentOutcomes(
       [brand, store],
     );
     const found = await transaction.query(
-      "SELECT DISTINCT ON (i.order_batch_id) i.order_id::text AS order_id,i.order_batch_id::text AS order_batch_id,p.terminal_status " +
+      "SELECT DISTINCT ON (i.order_batch_id) i.order_id::text AS order_id,i.order_batch_id::text AS order_batch_id,p.terminal_status,p.failure_reason " +
         "FROM rms_payment.payment_intent i JOIN rms_payment.payment_status_projection p ON p.brand_id=i.brand_id " +
         "AND p.store_id=i.store_id AND p.payment_intent_id=i.payment_intent_id AND p.order_id=i.order_id AND p.is_active " +
         "WHERE i.brand_id=$1 AND i.store_id=$2 AND i.order_id=ANY($3::uuid[]) " +
@@ -347,13 +354,16 @@ export async function listStoreOrderBatchPaymentOutcomes(
     const seen = new Set<string>();
     return Object.freeze(
       found.rows.map((row: Record<string, unknown>) => {
-        if (Object.keys(row).length !== 3) return unavailable();
+        if (Object.keys(row).length !== 4) return unavailable();
         const orderReference = parsePaymentReference(row.order_id),
           orderBatchReference = parsePaymentReference(row.order_batch_id);
         if (
           !orders.includes(orderReference) ||
           seen.has(orderBatchReference) ||
-          (row.terminal_status !== "Succeeded" && row.terminal_status !== "Failed")
+          (row.terminal_status !== "Succeeded" && row.terminal_status !== "Failed") ||
+          (row.terminal_status === "Succeeded"
+            ? row.failure_reason !== null
+            : typeof row.failure_reason !== "string")
         )
           return unavailable();
         seen.add(orderBatchReference);
@@ -361,6 +371,7 @@ export async function listStoreOrderBatchPaymentOutcomes(
           orderReference,
           orderBatchReference,
           status: row.terminal_status as "Succeeded" | "Failed",
+          cancelled: row.failure_reason === "Cancelled",
         });
       }),
     );

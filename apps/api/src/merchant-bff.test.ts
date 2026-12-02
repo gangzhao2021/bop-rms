@@ -1268,6 +1268,39 @@ it("WP-2423: reads one order's detail with its lines and hides other Stores' ord
     paymentDue: due,
     waitingForStaff: null,
   });
+  // Batch 77 (b76 live): a round whose phone payment staff stopped carries the mark, only to a
+  // screen that asks for it (an earlier screen's parser refuses fields it does not know).
+  const stoppedView = {
+    items: [
+      {
+        ...item,
+        batches: [{ ...batch, paymentDue: { ...due, phonePaymentStopped: true as const } }],
+      },
+    ],
+    nextAfterOrderReference: null,
+    lines,
+    pickupContact: null,
+  };
+  const stopped = {
+    ...batch,
+    paymentDue: { ...due, phonePaymentStopped: true },
+    waitingForStaff: null,
+  };
+  const unmarked = { ...batch, paymentDue: due, waitingForStaff: null };
+  const askStopped = { headers: { ...headers, "x-bop-orders-stopped": "mark" } };
+  for (const [path, asked, expected] of [
+    ["/merchant/orders/detail?order=" + order, true, stopped],
+    ["/merchant/orders/detail?order=" + order, false, unmarked],
+    ["/merchant/orders", true, stopped],
+    ["/merchant/orders", false, unmarked],
+  ] as const) {
+    queue.mockResolvedValueOnce(stoppedView as never);
+    const body = (await (await request(root, path, asked ? askStopped : { headers })).json()) as {
+      order?: typeof item;
+      items?: (typeof item)[];
+    };
+    expect((body.order ?? body.items?.[0])?.batches[0]).toEqual(expected);
+  }
   // WP-2423: a list row carries its online payment's refund position (the detail's), so the row
   // says "partly refunded" after an item-cancellation refund as the detail does.
   const position = { refundedMinor: "350", refundPendingMinor: "0" };

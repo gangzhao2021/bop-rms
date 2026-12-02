@@ -16,18 +16,27 @@ function fixture(rows: unknown[]) {
   }));
   return { query, transaction: { query } as unknown as ConsumerTransaction };
 }
-const row = (batch: number, terminal_status = "Failed", order = 50) => ({
+const row = (
+  batch: number,
+  terminal_status = "Failed",
+  order = 50,
+  failure_reason: string | null = terminal_status === "Failed" ? "Declined" : null,
+) => ({
   order_id: id(order),
   order_batch_id: id(batch),
   terminal_status,
+  failure_reason,
 });
 
 it("WP-2423: reads the latest active terminal outcome per batch of the scoped Orders", async () => {
-  const f = fixture([row(60, "Succeeded"), row(61)]);
+  // Batch 77 (b76 live): an attempt cancelled before the guest paid (staff stopped the phone
+  // payment to take it at the table) is told from a declined one.
+  const f = fixture([row(60, "Succeeded"), row(61), row(62, "Failed", 50, "Cancelled")]);
   const found = await listStoreOrderBatchPaymentOutcomes(f.transaction, scope, [id(50)]);
   expect(found).toEqual([
-    { orderReference: id(50), orderBatchReference: id(60), status: "Succeeded" },
-    { orderReference: id(50), orderBatchReference: id(61), status: "Failed" },
+    { orderReference: id(50), orderBatchReference: id(60), status: "Succeeded", cancelled: false },
+    { orderReference: id(50), orderBatchReference: id(61), status: "Failed", cancelled: false },
+    { orderReference: id(50), orderBatchReference: id(62), status: "Failed", cancelled: true },
   ]);
   expect(Object.isFrozen(found)).toBe(true);
   expect(f.query.mock.calls[0]?.[1]).toEqual([id(1), id(2)]);
@@ -47,6 +56,8 @@ it("WP-2423: refuses foreign, duplicate or malformed rows and reads over 100 Ord
     [row(60, "Pending")],
     [{ ...row(60), amount_minor: "1" }],
     [{ ...row(60), order_batch_id: "batch" }],
+    [row(60, "Succeeded", 50, "Cancelled")],
+    [row(60, "Failed", 50, null)],
   ])
     await expect(
       listStoreOrderBatchPaymentOutcomes(fixture(rows).transaction, scope, [id(50)]),

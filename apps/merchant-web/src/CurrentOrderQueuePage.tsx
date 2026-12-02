@@ -537,6 +537,7 @@ export function CurrentOrderLines({
   refusedBatches,
   unpaidCancelledBatches,
   failedPaymentBatches,
+  phoneStoppedBatches: stoppedByServer,
   removedItems,
   soldOutItems,
   removedFromBillMinor,
@@ -579,6 +580,11 @@ export function CurrentOrderLines({
   readonly unpaidCancelledBatches?: ReadonlySet<string> | undefined;
   /** WP-2423: rounds whose payment failed and that are about to be cancelled automatically. */
   readonly failedPaymentBatches?: ReadonlySet<string> | undefined;
+  /**
+   * Batch 77 (b76 live): of those, rounds whose phone payment staff stopped to take it at the table
+   * (the server's record, from phoneStoppedBatches).
+   */
+  readonly phoneStoppedBatches?: ReadonlySet<string> | undefined;
   /** DEC-DINE-IN-PAY-LATER: dishes taken off the bill before the table paid (never charged). */
   readonly removedItems?: ReadonlySet<string> | undefined;
   /** b40 (v15 b39 live): of those, dishes taken off because they sold out; staff read why. */
@@ -798,7 +804,8 @@ export function CurrentOrderLines({
           <span className="order-line-cancellation">
             <strong>
               {/* Batch 76 (b72 live): staff stopped the guest's phone payment to take it here. */}
-              {phoneStopped.has(item.orderBatchReference)
+              {phoneStopped.has(item.orderBatchReference) ||
+              stoppedByServer?.has(item.orderBatchReference) === true
                 ? t("Taking payment at the table · don't prepare yet")
                 : t("Payment failed · don't prepare")}
             </strong>
@@ -1725,6 +1732,20 @@ export function waitingForStaffBatches(view: CurrentOrderQueue): ReadonlySet<str
     view.items.flatMap((order) =>
       order.batches
         .filter((batch) => batch.waitingForStaff !== null)
+        .map((batch) => batch.orderBatchReference),
+    ),
+  );
+}
+
+/**
+ * Batch 77 (b76 live): unpaid rounds whose phone payment staff stopped to take it at the table, as
+ * the server records it (so a language switch, the full page or another device says the same).
+ */
+export function phoneStoppedBatches(view: CurrentOrderQueue): ReadonlySet<string> {
+  return new Set(
+    view.items.flatMap((order) =>
+      order.batches
+        .filter((batch) => batch.paymentDue?.phonePaymentStopped === true)
         .map((batch) => batch.orderBatchReference),
     ),
   );
@@ -2971,6 +2992,7 @@ function QueuedOrderLines({
         refusedBatches={storeRefusedBatches(state.detail.view)}
         unpaidCancelledBatches={unpaidCancelledBatches(state.detail.view)}
         failedPaymentBatches={failedPaymentBatches(state.detail.view)}
+        phoneStoppedBatches={phoneStoppedBatches(state.detail.view)}
         removedItems={removedUnpaidItems(state.detail.view)}
         soldOutItems={soldOutRemovedItems(state.detail.view)}
         removedFromBillMinor={state.detail.order.tableBill?.removedMinor}
@@ -3342,7 +3364,8 @@ function OrderStatusNotes({
               timeZone,
               now,
               batch.staffRound !== null,
-              phoneStopped.has(batch.orderBatchReference),
+              phoneStopped.has(batch.orderBatchReference) ||
+                batch.paymentDue.phonePaymentStopped === true,
             )}
           </span>
         ),
@@ -3930,10 +3953,12 @@ function OrderDetailBody({
               timeZone,
               now,
               batch.staffRound !== null,
-              phoneStopped.has(batch.orderBatchReference),
+              phoneStopped.has(batch.orderBatchReference) ||
+                batch.paymentDue.phonePaymentStopped === true,
             )}
           </span>
-          {phoneStopped.has(batch.orderBatchReference) &&
+          {(phoneStopped.has(batch.orderBatchReference) ||
+            batch.paymentDue.phonePaymentStopped === true) &&
           batch.staffRound === null &&
           order.canRecordCardMachinePayment
             ? stoppedPhoneRoundGuidance(batch.canCancelUnpaid)
@@ -6398,6 +6423,7 @@ export function CurrentOrderQueuePage({
                                   refusedBatches={storeRefusedBatches(detail.view)}
                                   unpaidCancelledBatches={unpaidCancelledBatches(detail.view)}
                                   failedPaymentBatches={failedPaymentBatches(detail.view)}
+                                  phoneStoppedBatches={phoneStoppedBatches(detail.view)}
                                   removedItems={removedUnpaidItems(detail.view)}
                                   soldOutItems={soldOutRemovedItems(detail.view)}
                                   removedFromBillMinor={detail.order.tableBill?.removedMinor}

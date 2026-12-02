@@ -133,3 +133,32 @@ it("WP-2423 item 5 / abandoned payment: an unpaid round is cancelled at its dead
   expect(customer()).toBeNull();
   expect(customer(new Set(), new Set([id(2)]))).toBeNull();
 });
+
+it("batch 77 (b76 live): a failed round whose phone attempt was cancelled (staff stopped it) says so", () => {
+  const deadline = "2026-12-01T23:36:00.000Z";
+  const input = {
+    orderType: "DineIn" as const,
+    open: true,
+    batch: { orderBatchReference: id(2), acceptanceStatus: "NotAccepted" },
+    paidBatches: new Set<string>(),
+    deadlines: new Map([[id(2), deadline]]),
+    outcomes: new Map<string, "Succeeded" | "Failed">([[id(2), "Failed"]]),
+  };
+  expect(resolveMerchantBatchPaymentDue({ ...input, cancelledAttempts: new Set([id(2)]) })).toEqual(
+    { status: "Failed", cancelsAt: deadline, phonePaymentStopped: true },
+  );
+  // Declined (or nothing known): failed, with no mark.
+  expect(resolveMerchantBatchPaymentDue({ ...input, cancelledAttempts: new Set() })).toEqual({
+    status: "Failed",
+    cancelsAt: deadline,
+  });
+  expect(resolveMerchantBatchPaymentDue(input)).toEqual({ status: "Failed", cancelsAt: deadline });
+  // Paid on the card machine or in cash meanwhile: nothing is due, whatever the attempt said.
+  expect(
+    resolveMerchantBatchPaymentDue({
+      ...input,
+      paidBatches: new Set([id(2)]),
+      cancelledAttempts: new Set([id(2)]),
+    }),
+  ).toBeNull();
+});

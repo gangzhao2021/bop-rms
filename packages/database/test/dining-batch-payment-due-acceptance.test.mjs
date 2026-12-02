@@ -230,9 +230,10 @@ it("reads dine-in round payment deadlines, unpaid cancellations and batch paymen
 
       const outcomes = await scoped((tx) => listStoreOrderBatchPaymentOutcomes(tx, scope, orders));
       assert.deepEqual(outcomes, [
-        { orderReference: orderA, orderBatchReference: a1, status: "Succeeded" },
-        { orderReference: orderA, orderBatchReference: a2, status: "Failed" },
-        { orderReference: orderA, orderBatchReference: a3, status: "Succeeded" },
+        // Batch 77: a declined attempt is not one cancelled before the guest paid.
+        { orderReference: orderA, orderBatchReference: a1, status: "Succeeded", cancelled: false },
+        { orderReference: orderA, orderBatchReference: a2, status: "Failed", cancelled: false },
+        { orderReference: orderA, orderBatchReference: a3, status: "Succeeded", cancelled: false },
       ]);
 
       // WP-2423: what staff see as "Paid online" on the Orders page — the succeeded rounds only

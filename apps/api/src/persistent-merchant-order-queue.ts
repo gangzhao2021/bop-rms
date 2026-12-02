@@ -419,6 +419,7 @@ export function createPersistentMerchantOrderQueue(options: {
             .map((item) => item.orderReference);
           const paymentDeadlines = new Map<string, string>();
           const paymentOutcomes = new Map<string, BatchPaymentOutcome>();
+          const cancelledAttempts = new Set<string>();
           // WP-2423 item 5: rounds whose payment was started (online here; card machine below).
           const paymentStarted = new Set<string>();
           if (ownerScope !== null && diningOrders.length > 0) {
@@ -438,8 +439,13 @@ export function createPersistentMerchantOrderQueue(options: {
               businessTransaction,
               ownerScope,
               diningOrders,
-            ))
+            )) {
               paymentOutcomes.set(entry.orderBatchReference, entry.status);
+              // Batch 77: a phone payment cancelled before the guest paid, the round still open:
+              // staff stopped it to take the payment at the table.
+              if (entry.status === "Failed" && entry.cancelled === true)
+                cancelledAttempts.add(entry.orderBatchReference);
+            }
           }
           // WP-2423 item 8 ⑤ decisions 5–7: guest rounds waiting for staff (the same read as
           // Tables): no payment is due for them, they are not on the bill, never cancelled by time.
@@ -2349,6 +2355,7 @@ export function createPersistentMerchantOrderQueue(options: {
                         paidBatches: payments.paidBatches,
                         deadlines: paymentDeadlines,
                         outcomes: paymentOutcomes,
+                        cancelledAttempts,
                         paymentStarted,
                         waitingForStaff: new Set(waitingForStaff.keys()),
                       });

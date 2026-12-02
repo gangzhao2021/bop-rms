@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   CurrentOrderLines,
   failedPaymentBatches,
+  phoneStoppedBatches,
   orderBill,
   orderCounterCashRoundingMinor,
   orderRefundRows,
@@ -216,6 +217,7 @@ export function TableOrderRounds({
           removedFromBillMinor={detail.order.tableBill?.removedMinor}
           waitingBatches={waitingForStaffBatches(detail.view)}
           failedPaymentBatches={failedPaymentBatches(detail.view)}
+          phoneStoppedBatches={phoneStoppedBatches(detail.view)}
           refundRows={orderRefundRows(detail.order, detail.lines, detail.paymentPosition)}
           tableTaken={orderTableTaken(detail.order)}
           // Batch 73: rounds taken in cash at the table say their rounding in the Total.

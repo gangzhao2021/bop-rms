@@ -784,16 +784,34 @@ export function onlinePositionOf(position: OrderPaymentPosition): {
  * WP-2423: an unpaid dine-in round. When its payment failed it is cancelled automatically at
  * cancelsAt; the key is optional so older servers without it read as nothing due.
  */
-function parsePaymentDue(value: unknown, submittedAt: string) {
+function parsePaymentDue(
+  value: unknown,
+  submittedAt: string,
+): null | {
+  readonly status: "Failed" | "Awaiting";
+  readonly cancelsAt: string | null;
+  /**
+   * Batch 77 (b76 live): staff stopped the guest's phone payment to take it at the table (the
+   * server's own record, so every view and device says so after a language switch, the full page
+   * or a reload). Present only then, on a failed round.
+   */
+  readonly phonePaymentStopped?: true;
+} {
   if (value === null || value === undefined) return null;
-  const raw = exact(value, ["status", "cancelsAt"]);
+  const stopped = typeof value === "object" && Object.hasOwn(value, "phonePaymentStopped");
+  const raw = exact(value, ["status", "cancelsAt", ...(stopped ? ["phonePaymentStopped"] : [])]);
   if (raw.status !== "Failed" && raw.status !== "Awaiting") return fail();
+  if (stopped && (raw.phonePaymentStopped !== true || raw.status !== "Failed")) return fail();
   // An awaiting round has a cancellation time only when no payment was started (WP-2423 item 5).
   if (raw.status === "Awaiting" && raw.cancelsAt === null)
     return Object.freeze({ status: "Awaiting" as const, cancelsAt: null as string | null });
   const cancelsAt = instant(raw.cancelsAt);
   if (cancelsAt <= submittedAt) return fail();
-  return Object.freeze({ status: raw.status as "Failed" | "Awaiting", cancelsAt });
+  return Object.freeze({
+    status: raw.status as "Failed" | "Awaiting",
+    cancelsAt,
+    ...(stopped ? { phonePaymentStopped: true as const } : {}),
+  });
 }
 /** WP-2423 Q9-G1: a held order (paid while the Store was offline). */
 function parseAcceptanceHold(
@@ -2531,6 +2549,8 @@ export function createCurrentOrderQueueClient(fetcher: typeof fetch = fetch) {
             "X-Bop-Orders-Count": "today",
             // Batch 76: and how many earlier days' unfinished orders the first page left off.
             "X-Bop-Orders-Earlier": "count",
+            // Batch 77: and which rounds' phone payment staff stopped to take it at the table.
+            "X-Bop-Orders-Stopped": "mark",
           }),
         // A cancelled read is refused as before, never shown.
         () => new CurrentOrderQueueError("Unavailable"),
@@ -2562,6 +2582,8 @@ export function createCurrentOrderQueueClient(fetcher: typeof fetch = fetch) {
         "/merchant/orders/detail?order=" + encodeURIComponent(orderReference),
         signal,
         (value) => parseCurrentOrderDetail(value, orderReference),
+        // Batch 77: which rounds' phone payment staff stopped to take it at the table.
+        { "X-Bop-Orders-Stopped": "mark" },
       );
     },
   });
