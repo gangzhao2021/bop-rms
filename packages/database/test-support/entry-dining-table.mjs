@@ -16,6 +16,8 @@ export async function prepareEntryDiningTable({
   at,
   /** Another merchant's table, when a test has two in one database. */
   idOffset = 0,
+  /** Another table of the same Store (with its own idOffset). */
+  stableLabel = "T01",
 }) {
   await admin.query("GRANT USAGE ON SCHEMA rms_dining TO " + role);
   await admin.query("GRANT SELECT,INSERT,UPDATE ON rms_dining.dining_table TO " + role);
@@ -70,7 +72,7 @@ export async function prepareEntryDiningTable({
   let table = createDiningTable({
     ...scope,
     tableReference: id(31002 + idOffset),
-    stableLabel: "T01",
+    stableLabel,
     areaReference: id(31003 + idOffset),
     areaCode: "MAIN",
     capacity: 4,

@@ -102,6 +102,8 @@ export async function prepareRealStaffRoundStore({
    * own wait per attempt, the request's acquire budget); by default a roomy pool for staff rounds.
    */
   apiPool = {},
+  /** More tables of the Store, each with its printed code ("T02" on): `otherTableReferences`. */
+  otherTables = 0,
 }) {
   const id = idsOf(merchant);
   const fixtureIds = (n) => (0x01a80000 + merchant * 0x100 + n).toString(16).padStart(8, "0");
@@ -363,6 +365,19 @@ export async function prepareRealStaffRoundStore({
     at,
     idOffset: merchant * 1000,
   });
+  const otherTableList = [];
+  for (let n = 1; n <= otherTables; n++)
+    otherTableList.push(
+      await prepareEntryDiningTable({
+        admin,
+        role: seedRole,
+        run: ownerRun,
+        binding: publicOptions.binding,
+        at,
+        idOffset: merchant * 1000 + n * 100,
+        stableLabel: "T" + String(n + 1).padStart(2, "0"),
+      }),
+    );
   const qr = createInternalQrLoaders({
     file: join(directory, "internal-test-qr-key.pem"),
     loadProfile,
@@ -463,19 +478,21 @@ export async function prepareRealStaffRoundStore({
     customerOrigin: "https://127.0.0.1:4443",
   });
   const qrCall = { sessionCookie: qrManager.sessionCookie, csrf: qrManager.csrf };
-  const row = (await qrPort.list({ ...qrCall, query: {} })).items.find(
-    (item) => item.tableReference === table.tableReference,
-  );
-  assert.ok(row, "the table is on the Store's table code list");
-  await qrPort.command({
-    ...qrCall,
-    command: {
-      action: "Issue",
-      tableReference: row.tableReference,
-      expectedAggregateVersion: row.aggregateVersion,
-      operationReference: reference(),
-    },
-  });
+  for (const printed of [table, ...otherTableList]) {
+    const row = (await qrPort.list({ ...qrCall, query: {} })).items.find(
+      (item) => item.tableReference === printed.tableReference,
+    );
+    assert.ok(row, "the table is on the Store's table code list");
+    await qrPort.command({
+      ...qrCall,
+      command: {
+        action: "Issue",
+        tableReference: row.tableReference,
+        expectedAggregateVersion: row.aggregateVersion,
+        operationReference: reference(),
+      },
+    });
+  }
 
   /** The pilot's staff round command, composed for this staff member's session. */
   const composed = new Map();
@@ -538,6 +555,7 @@ export async function prepareRealStaffRoundStore({
     acceptanceFor,
     tenantReference,
     tableReference: table.tableReference,
+    otherTableReferences: otherTableList.map((other) => other.tableReference),
     stock,
     workflow,
     resources,
