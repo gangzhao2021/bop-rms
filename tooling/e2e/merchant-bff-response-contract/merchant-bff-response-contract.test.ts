@@ -412,7 +412,8 @@ const dineIn = {
       canCancel: false,
       canCancelItems: false,
       canCancelUnpaid: true,
-      paymentDue: { status: "Failed", cancelsAt: at(40) },
+      // Batch 77: staff stopped the guest's phone payment to take it at the table.
+      paymentDue: { status: "Failed", cancelsAt: at(40), phonePaymentStopped: true },
       staffCancellation: null,
       staffRound: { recordedAfterOutage: false, paidOnCardMachine: null, amountDueMinor: "1200" },
       paidWithStaff: null,
