@@ -241,7 +241,10 @@ export function filterCurrentOrderItems(
  * other tab whose rows are partly on a later page shows no number (null). Nothing is hidden: the
  * rows and the next page stay as they are.
  */
-/** The Orders read answers 50 Orders a page, and at most 50 earlier-day Orders with the first. */
+/**
+ * The Orders read answers 50 Orders a page. With the first: every table still seated from an
+ * earlier day (at most 50) beside up to 50 other earlier-day Orders (batch 76).
+ */
 const ordersPageSize = 50;
 /**
  * Batch 69 review: whether today's orders run on past this page. Only the server's own page says
@@ -274,8 +277,8 @@ export function statusTabCount(
     return filterCurrentOrderItems(view.items, filters).length;
   const today = filters.today ?? null;
   // With a next page the page part holds exactly 50 Orders, so the rest of the answer (readable or
-  // not) is the earlier-day Orders listed with today's. The server lists at most 50 of them; at 50
-  // more may stay on the page of the day they were opened and still show under Today there.
+  // not) is the earlier-day Orders listed with today's. An older server listed at most 50 of them;
+  // at 50 more may stay on the page of the day they were opened and still show under Today there.
   const earlierListed = view.items.length + view.unreadable.length - ordersPageSize;
   // Batch 76: the server lists every table still seated beside up to 50 other earlier-day Orders,
   // and counts the others it left off (absent: none); those show under Today on later pages. An

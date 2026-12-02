@@ -972,6 +972,13 @@ export function placeEarlierDayOrders<
   }
   return [...earlier.filter((order) => !ownDay(order)), ...result];
 }
+/** The Orders read answers 50 Orders a page. */
+const ordersPageLimit = 50;
+/**
+ * Batch 76: earlier-day Orders listed with the first page, at most: the tables still seated from
+ * an earlier day (at most a page) and up to a page of other earlier-day Orders.
+ */
+export const earlierDayListLimit = 2 * ordersPageLimit;
 export function parseCurrentOrderQueue(value: unknown, after: string | null = null) {
   // WP-2423 (2026-10-16 v15): earlier-day Orders listed with today's (older tables with a round
   // today, Orders still holding stock) come apart from the page (absent from an older server).
@@ -1017,14 +1024,16 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
     return fail();
   const paidOrderWatch = parsePaidOrderWatch(raw.paidOrderWatch);
   const pickupHour = withPickupHour ? parsePickupHour(raw.pickupHour) : null;
-  // The page holds up to 50 Orders; earlier-day Orders (first page only) up to 50 more. An older
-  // server mixed both in `items`.
+  // The page holds up to 50 Orders. Earlier-day Orders (first page only): every table still
+  // seated from an earlier day (Dining names at most 50) beside up to 50 others, so up to 100
+  // (batch 76; b77 live, Test Merchant 2: 5 seated tables and 50 open pickups were refused at 50,
+  // and Orders showed "Orders unavailable" with nothing). An older server mixed both in `items`.
   if (
     !Array.isArray(raw.items) ||
-    raw.items.length > (withEarlier ? 50 : 100) ||
+    raw.items.length > (withEarlier ? ordersPageLimit : 100) ||
     (withEarlier &&
       (!Array.isArray(raw.earlierDayItems) ||
-        raw.earlierDayItems.length > 50 ||
+        raw.earlierDayItems.length > earlierDayListLimit ||
         (after !== null && raw.earlierDayItems.length > 0)))
   )
     return fail();
@@ -1874,8 +1883,8 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
   if (
     next !== null &&
     (withEarlier
-      ? raw.items.length !== 50 || paged !== 50 || next !== previous
-      : paged > 50 || previous === null || next > previous)
+      ? raw.items.length !== ordersPageLimit || paged !== ordersPageLimit || next !== previous
+      : paged > ordersPageLimit || previous === null || next > previous)
   )
     return fail();
   // Earlier-day Orders listed with today's come first; a table still seated from an earlier day
@@ -2588,7 +2597,12 @@ export function createCurrentOrderQueueClient(fetcher: typeof fetch = fetch) {
     },
   });
 }
-export const orderQueueMaximumResponseBytes = 1048576;
+/**
+ * Batch 78: the first page lists up to 150 Orders (50 seated tables, 50 other earlier-day Orders
+ * and the newest 50); a page of long tables passes 1 MiB (TM2's real page: 186 KB for 101 Orders,
+ * 5.3 KB for a 7-round table). The bound stops only a runaway body.
+ */
+export const orderQueueMaximumResponseBytes = 4 * 1048576;
 async function get<T>(
   fetcher: typeof fetch,
   path: string,

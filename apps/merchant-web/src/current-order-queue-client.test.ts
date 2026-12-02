@@ -10,6 +10,7 @@ import {
   paidOrdersStuck,
   parseCurrentOrderQueue,
 } from "./current-order-queue-client.js";
+import { busyStoreFirstPage } from "./orders-busy-store.fixtures.js";
 const id = (n: number) => "01909968-0000-7000-8000-" + n.toString(16).padStart(12, "0");
 const row = (n = 1) => ({
   orderReference: id(n),
@@ -1462,4 +1463,82 @@ it("WP-2423 reads-under-burst: reads the Store's Orders change mark, and nothing
   await expect(client.loadChanges(new AbortController().signal)).rejects.toMatchObject({
     code: "ServerProblem",
   });
+});
+it("batch 78 (b77 live, Test Merchant 2): a first page with seated tables beside 50 other earlier-day orders reads", async () => {
+  // TM2's real first page (synthetic values, same shape and sizes): 5 tables still seated from an
+  // earlier day and 46 open earlier-day pickups listed with the newest 50 of today. The b77 screen
+  // refused more than 50 earlier-day Orders and showed "Orders unavailable" with nothing.
+  const dates = {
+    today_date: "2026-12-01",
+    earlier_date: "2026-11-28",
+    now: "2026-12-01T23:00:00.000Z",
+  };
+  const tm2 = busyStoreFirstPage({ seated: 5, earlierOthers: 46, today: 50, ...dates });
+  const view = parseCurrentOrderQueue(JSON.parse(JSON.stringify(tm2)));
+  expect(view.unreadable).toEqual([]);
+  expect(view.items).toHaveLength(101);
+  expect(view.nextAfterOrderReference).toBe(tm2.nextAfterOrderReference);
+  // Each listed table and pickup keeps its own money: what a guest paid online, and a table's bill
+  // with its tender (cash rounding and tips per tender).
+  for (const row of [...tm2.earlierDayItems, ...tm2.items]) {
+    const read = view.items.find((item) => item.orderReference === row.orderReference);
+    expect(read?.paidOnline ?? null).toEqual(row.paidOnline ?? null);
+    if (row.orderType === "DineIn") expect(read?.tableBill).toEqual(row.tableBill);
+  }
+  // Above every allowance: 50 seated tables and 50 other earlier-day orders beside the newest 50,
+  // and the rest counted. It reads through the client's own fetch with its byte bound.
+  const full = busyStoreFirstPage({
+    seated: 50,
+    earlierOthers: 50,
+    today: 50,
+    notListed: 70,
+    ...dates,
+  });
+  const body = JSON.stringify(full);
+  expect(body.length).toBeLessThan(orderQueueMaximumResponseBytes);
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+    new Response(body, {
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    }),
+  );
+  const loaded = await createCurrentOrderQueueClient(fetcher).load(
+    null,
+    new AbortController().signal,
+  );
+  expect(loaded.items).toHaveLength(150);
+  expect(loaded.unreadable).toEqual([]);
+  expect(loaded.earlierDayNotListedCount).toBe(70);
+  // A later page holds no earlier-day Orders, and more than both allowances is still refused.
+  const more = busyStoreFirstPage({ seated: 50, earlierOthers: 51, today: 50, ...dates });
+  expect(() => parseCurrentOrderQueue(more)).toThrow(CurrentOrderQueueError);
+  expect(() => parseCurrentOrderQueue(tm2, id(1))).toThrow(CurrentOrderQueueError);
+});
+it("batch 78: a first page of long tables at every allowance stays within the read's byte bound", () => {
+  // TM2's real first page: 186 KB for 101 Orders, its longest table 5.3 KB with 7 rounds. At every
+  // allowance (150 Orders) a busy evening of long tables (20 rounds each, as a hotpot table orders)
+  // passes 1 MiB; the bound only stops a runaway body, never a real page.
+  const page = busyStoreFirstPage({
+    seated: 50,
+    earlierOthers: 50,
+    today: 50,
+    today_date: "2026-12-01",
+    earlier_date: "2026-11-28",
+    now: "2026-12-01T23:00:00.000Z",
+  });
+  const long = (row: (typeof page.items)[number]) => ({
+    ...row,
+    batches: Array.from({ length: 20 }, (_, k) => ({
+      ...row.batches[0],
+      orderBatchReference:
+        row.batches[0]?.orderBatchReference.slice(0, -2) + k.toString(16).padStart(2, "0"),
+      sequence: k + 1,
+    })),
+  });
+  const body = JSON.stringify({
+    ...page,
+    earlierDayItems: page.earlierDayItems.map(long),
+    items: page.items.map(long),
+  });
+  expect(body.length).toBeGreaterThan(1_048_576);
+  expect(body.length).toBeLessThan(orderQueueMaximumResponseBytes);
 });
