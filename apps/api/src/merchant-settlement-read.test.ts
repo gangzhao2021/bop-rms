@@ -376,6 +376,7 @@ it("b66: says what Reports lists apart only when there is some, from the day's o
       channel: "Online" as const,
       orderCount: 3,
       amountMinor: "4239",
+      cashRoundingMinor: "0",
       currencyCode: "CAD" as const,
     },
   ]);
@@ -397,7 +398,13 @@ it("b66: says what Reports lists apart only when there is some, from the day's o
     businessDate: "2026-09-21",
   });
   expect(view.reportsLeftOut).toEqual([
-    { channel: "Online", orderCount: 3, amountMinor: "4239", currencyCode: "CAD" },
+    {
+      channel: "Online",
+      orderCount: 3,
+      amountMinor: "4239",
+      cashRoundingMinor: "0",
+      currencyCode: "CAD",
+    },
   ]);
   expect(leftOut.mock.calls[0]?.[2]).toEqual(window);
   const none = await createMerchantSettlementRead({ ...options, reportsLeftOut: async () => [] })({

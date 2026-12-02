@@ -418,8 +418,13 @@ export function SettlementReport({
               </strong>
               <span className="overview-count__detail">
                 {(() => {
-                  // b76: the rounding inside Net cash, the cash refunds' with the payments'.
-                  const rounding = netCashRoundingMinor(view.cash, cashRefundRoundingMinor);
+                  // b76: the rounding inside Net cash, the cash refunds' with the payments' (b77: less
+                  // what Reports lists apart, whose give-back handed its rounding back).
+                  const rounding = netCashRoundingMinor(
+                    view.cash,
+                    cashRefundRoundingMinor,
+                    view.reportsLeftOut,
+                  );
                   return rounding === null
                     ? t("Cash rounding on payments {roundingMinor}", {
                         roundingMinor: formatSettlementMoney(view.cash.roundingMinor),

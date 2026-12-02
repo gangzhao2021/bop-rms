@@ -51,6 +51,7 @@ const nov30 = {
     netMinor: "2940",
     recordedAfterOutageCount: 0,
   },
+  reportsLeftOut: [],
 };
 const render = (refundRoundingMinor: string | null, view: unknown = nov30) =>
   renderToStaticMarkup(
@@ -78,11 +79,11 @@ describe("b76: the cash rounding inside Net cash", () => {
     const cash = parseSettlementView(nov30).cash;
     if (!cash) throw new Error("cash");
     // +$0.01 taken, $0.01 less given back (Reports: −$0.01): +$0.02 in Net cash.
-    expect(netCashRoundingMinor(cash, "-1")).toBe("2");
+    expect(netCashRoundingMinor(cash, "-1", [])).toBe("2");
     // Unknown refunds' rounding: no figure that leaves it out.
-    expect(netCashRoundingMinor(cash, null)).toBeNull();
+    expect(netCashRoundingMinor(cash, null, [])).toBeNull();
     // No cash refund that day: the payments' rounding, nothing more to read.
-    expect(netCashRoundingMinor({ ...cash, refunded: cad(0, "0") } as never, null)).toBe("1");
+    expect(netCashRoundingMinor({ ...cash, refunded: cad(0, "0") } as never, null, null)).toBe("1");
   });
 
   it("Settlement says $0.02 under Net cash, or the payments' alone said as such", () => {

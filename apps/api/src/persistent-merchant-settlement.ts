@@ -760,6 +760,7 @@ export function createPersistentMerchantSettlement(options: {
             channel: entry.channel,
             orderCount: entry.orderCount,
             amountMinor: entry.amountMinor.toString(),
+            cashRoundingMinor: entry.cashRoundingMinor.toString(),
             currencyCode: "CAD" as const,
           }));
         }),

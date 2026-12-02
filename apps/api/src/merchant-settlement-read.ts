@@ -198,6 +198,11 @@ export interface MerchantSettlementReportsLeftOut {
   readonly channel: "Online" | "CardMachine" | "Cash";
   readonly orderCount: number;
   readonly amountMinor: string;
+  /**
+   * Batch 77: the cash rounding inside amountMinor, signed ("0" off cash). Their give-back handed
+   * it back, so it is not in Net cash.
+   */
+  readonly cashRoundingMinor: string;
   readonly currencyCode: "CAD";
 }
 export interface MerchantSettlementUnmatchedCharges {

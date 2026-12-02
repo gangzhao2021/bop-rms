@@ -261,6 +261,11 @@ export interface SettlementReportsLeftOut {
   readonly channel: "Online" | "CardMachine" | "Cash";
   readonly orderCount: number;
   readonly amountMinor: string;
+  /**
+   * Batch 77: the cash rounding inside amountMinor, signed; its give-back handed it back. Undefined
+   * from older servers.
+   */
+  readonly cashRoundingMinor?: string;
   readonly currencyCode: "CAD";
 }
 
@@ -594,7 +599,17 @@ export function parseSettlementView(value: unknown): SettlementView {
             const seen = new Set<string>();
             return Object.freeze(
               raw.reportsLeftOut.map((entry: unknown) => {
-                const e = exact(entry, ["channel", "orderCount", "amountMinor", "currencyCode"]);
+                const withRounding =
+                  entry !== null &&
+                  typeof entry === "object" &&
+                  Object.hasOwn(entry, "cashRoundingMinor");
+                const e = exact(entry, [
+                  "channel",
+                  "orderCount",
+                  "amountMinor",
+                  ...(withRounding ? ["cashRoundingMinor"] : []),
+                  "currencyCode",
+                ]);
                 if (
                   (e.channel !== "Online" && e.channel !== "CardMachine" && e.channel !== "Cash") ||
                   seen.has(e.channel) ||
@@ -605,10 +620,15 @@ export function parseSettlementView(value: unknown): SettlementView {
                 const orderCount = count(e.orderCount),
                   amountMinor = minor(e.amountMinor);
                 if (orderCount === 0 || amountMinor === "0") return fail();
+                const cashRoundingMinor = withRounding ? signedMinor(e.cashRoundingMinor) : null;
+                // Only cash is rounded.
+                if (cashRoundingMinor !== null && e.channel !== "Cash" && cashRoundingMinor !== "0")
+                  return fail();
                 return Object.freeze({
                   channel: e.channel,
                   orderCount,
                   amountMinor,
+                  ...(cashRoundingMinor === null ? {} : { cashRoundingMinor }),
                   currencyCode: "CAD" as const,
                 });
               }),
@@ -716,10 +736,23 @@ export function netCashRoundingMinor(
   cash: Pick<SettlementCash, "roundingMinor" | "refunded">,
   /** The rounding the day's cash refunds handed back, signed as Reports says it (null: unknown). */
   refundRoundingMinor: string | null,
+  /**
+   * Batch 77 (v15 b76 live, DEMO Store 2 Dec 1): what Reports lists apart, taken and given back the
+   * same day. Reports counts no refund for them, so their payments' rounding (−$0.02 for $7.77
+   * taken as $7.75, all of it given back) went back with them, not into Net cash: −$0.22 said where
+   * −$0.04 was in the drawer. Null or undefined: not known (never a figure that leaves part out).
+   */
+  reportsLeftOut: readonly SettlementReportsLeftOut[] | null | undefined,
 ): string | null {
   if (cash.refunded.count === 0) return cash.roundingMinor;
-  if (refundRoundingMinor === null) return null;
-  return (BigInt(cash.roundingMinor) - BigInt(refundRoundingMinor)).toString();
+  if (refundRoundingMinor === null || reportsLeftOut == null) return null;
+  const leftOut = reportsLeftOut.find((entry) => entry.channel === "Cash");
+  if (leftOut !== undefined && leftOut.cashRoundingMinor === undefined) return null;
+  return (
+    BigInt(cash.roundingMinor) -
+    BigInt(refundRoundingMinor) -
+    BigInt(leftOut?.cashRoundingMinor ?? "0")
+  ).toString();
 }
 
 /**

@@ -94,6 +94,8 @@ interface CancelledInFullLine {
   readonly channel: StoreSalesChannel;
   readonly takenAt: string;
   readonly amountMinor: bigint;
+  /** The cash rounding inside amountMinor (0 off cash). */
+  readonly roundingMinor: bigint;
 }
 
 interface Totals {
@@ -302,6 +304,12 @@ export function storeSalesLeftOutByChannel(input: StoreSalesCancelledInFullInput
   readonly channel: StoreSalesChannel;
   readonly orderCount: number;
   readonly amountMinor: bigint;
+  /**
+   * Batch 77 (v15 b76 live, DEMO Store 2 Dec 1): the cash rounding these payments took, which
+   * their give-back handed back with them ($7.77 taken as $7.75, $7.75 given back). Reports counts
+   * neither, so Settlement takes it off its payments' rounding to say the rounding in Net cash.
+   */
+  readonly cashRoundingMinor: bigint;
 }[] {
   const { lines } = cancelledInFull(input);
   return storeSalesChannels.flatMap((channel) => {
@@ -312,6 +320,7 @@ export function storeSalesLeftOutByChannel(input: StoreSalesCancelledInFullInput
         channel,
         orderCount: new Set(listed.map((line) => line.orderReference)).size,
         amountMinor: listed.reduce((sum, line) => sum + line.amountMinor, 0n),
+        cashRoundingMinor: listed.reduce((sum, line) => sum + line.roundingMinor, 0n),
       }),
     ];
   });
@@ -368,6 +377,7 @@ function cancelledInFull(
       channel: payment.channel,
       takenAt: payment.takenAt,
       amountMinor: payment.totalMinor + payment.roundingMinor,
+      roundingMinor: payment.channel === "Cash" ? payment.roundingMinor : 0n,
     });
   }
   // A payment taken before the range (refunded within it) keeps its refund a refund.

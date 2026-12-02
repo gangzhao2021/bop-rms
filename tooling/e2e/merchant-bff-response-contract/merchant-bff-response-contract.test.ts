@@ -1142,7 +1142,15 @@ const settlementView = {
     },
   },
   // Batch 66: what Reports lists apart that this day counts (same-day taken and given back).
-  reportsLeftOut: [{ channel: "Online", orderCount: 3, amountMinor: "4239", currencyCode: "CAD" }],
+  reportsLeftOut: [
+    {
+      channel: "Online",
+      orderCount: 3,
+      amountMinor: "4239",
+      cashRoundingMinor: "0",
+      currencyCode: "CAD",
+    },
+  ],
   dayEndCheck: null,
   projectedAt: at(30),
 } satisfies Output<"settlement">;

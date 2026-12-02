@@ -3046,6 +3046,7 @@ describe("WP-2423 P1 merchant settlement read route", () => {
         channel: "Online" as const,
         orderCount: 3,
         amountMinor: "4239",
+        cashRoundingMinor: "0",
         currencyCode: "CAD" as const,
       },
     ],

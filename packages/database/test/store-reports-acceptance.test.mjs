@@ -1002,6 +1002,7 @@ it("reports a business day's sales, items, hours and tips, matches the settlemen
           channel: "CardMachine",
           orderCount: storeOne.summary.cancelledInFullCount,
           amountMinor: storeOne.summary.cancelledInFullMinor,
+          cashRoundingMinor: "0",
           currencyCode: "CAD",
         },
       ]);

@@ -1498,7 +1498,7 @@ describe("b66: what Settlement counts that Reports lists apart (v15 b65 live, TM
     const input = withCancelled([c2.orderReference]);
     const report = computeStoreSalesReport(input);
     expect(storeSalesLeftOutByChannel(input)).toEqual([
-      { channel: "CardMachine", orderCount: 1, amountMinor: 396n },
+      { channel: "CardMachine", orderCount: 1, amountMinor: 396n, cashRoundingMinor: 0n },
     ]);
     const machine = report.byChannel.find((entry) => entry.channel === "CardMachine");
     expect(machine).toMatchObject({ cancelledInFullCount: 1, cancelledInFullMinor: "396" });
@@ -1512,6 +1512,73 @@ describe("b66: what Settlement counts that Reports lists apart (v15 b65 live, TM
         today.settlement.onlineRefunded.amountMinor -
         today.settlement.cardMachineRefunded.amountMinor,
     );
+  });
+
+  it("b77: names the cash rounding a same-day cancelled cash round took and handed back", () => {
+    // v15 b76 live, DEMO Store 2 Dec 1 (TEST): a $7.77 table round taken in cash as $7.75,
+    // cancelled when the guests left and $7.75 given back; and a $8.23 counter sale taken as $8.25.
+    const cancelledItems = [item(sku.latteLarge, 1, 688)];
+    const keptItems = [item(sku.muffin, 1, 728)];
+    expect([total(cancelledItems), total(keptItems)]).toEqual([777n, 823n]);
+    const cancelledOrder = {
+      ...order(600, "DineIn", "Qr", [cancelledItems]),
+      cancelled: true as const,
+    };
+    const keptOrder = order(700, "Pickup", "Pos", [keptItems]);
+    const cash = (n: number, items: readonly StoreSalesOrderItem[], rounding: bigint) => ({
+      ...payment("CardMachine", n, 0, items, 0, "2026-10-14T17:00:00.000Z"),
+      channel: "Cash" as const,
+      roundingMinor: rounding,
+    });
+    const cancelledPayment = cash(600, cancelledItems, -2n);
+    const keptPayment = cash(700, keptItems, 2n);
+    const input: StoreSalesReportInput = {
+      ...today,
+      orders: [cancelledOrder, keptOrder],
+      payments: [cancelledPayment, keptPayment],
+      refundedPayments: [],
+      refunds: [
+        {
+          channel: "Cash",
+          kind: "Cash",
+          refundReference: ref(962),
+          orderReference: cancelledPayment.orderReference,
+          paymentIntentReference: cancelledPayment.paymentIntentReference,
+          amountMinor: 775n,
+          refundedAt: "2026-10-14T17:30:00.000Z",
+          items: null,
+        },
+      ],
+      settlement: {
+        onlineCaptured: { count: 0, amountMinor: 0n },
+        onlineRefunded: { count: 0, amountMinor: 0n },
+        cardMachineTaken: { count: 0, amountMinor: 0n, tipMinor: 0n },
+        cardMachineRefunded: { count: 0, amountMinor: 0n },
+        cashTaken: { count: 2, amountMinor: 1600n, tipMinor: 0n, roundingMinor: 0n },
+        cashRefunded: { count: 1, amountMinor: 775n },
+      },
+    };
+    expect(storeSalesLeftOutByChannel(input)).toEqual([
+      { channel: "Cash", orderCount: 1, amountMinor: 775n, cashRoundingMinor: -2n },
+    ]);
+    const report = computeStoreSalesReport(input);
+    const inReports = report.byChannel.find((entry) => entry.channel === "Cash");
+    // Reports counts the kept sale only: +$0.02 of rounding, and no refund.
+    expect(inReports).toMatchObject({ cashRoundingMinor: "2", refundsMinor: "0" });
+    expect(inReports?.refunds.cashRoundingMinor).toBe("0");
+    // Settlement's payments say $0.00 of rounding (−$0.02 + $0.02). Less what Reports says the
+    // refunds handed back and less what went back with the order listed apart: +$0.02, the
+    // rounding inside Net cash $8.25 ($8.23 of sales and tax).
+    expect(
+      input.settlement.cashTaken.roundingMinor -
+        BigInt(inReports?.refunds.cashRoundingMinor ?? "x") -
+        -2n,
+    ).toBe(2n);
+    expect(
+      BigInt(report.summary.netSalesAfterRefundsMinor) +
+        BigInt(report.summary.taxAfterRefundsMinor) +
+        2n,
+    ).toBe(input.settlement.cashTaken.amountMinor - input.settlement.cashRefunded.amountMinor);
   });
 
   it("says nothing on a day the report leaves nothing out", () => {
