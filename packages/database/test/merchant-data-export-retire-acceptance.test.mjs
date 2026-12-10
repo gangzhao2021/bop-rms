@@ -679,6 +679,395 @@ it("exports one merchant and retires it, keeping its records and never touching 
         [onlineRefund, A.brandReference, A.stores[1].ref, ms(now - DAY + 60_000), A.n(0x5e)],
       );
       await admin.query("SET session_replication_role = origin");
+      // Batch 81 review: each refund a guest still waits for refuses on its own, read only, and
+      // stops refusing once it has its result. A.n(0x700…) is this section's.
+      const store0 = A.stores[0].ref;
+      // Whole seconds: the provider dates a refund to the second.
+      const earlier = (offset) => ms(Math.floor((now - DAY) / 1000) * 1000 + offset);
+      const replica = async (work) => {
+        await admin.query("SET session_replication_role = replica");
+        try {
+          await work();
+        } finally {
+          await admin.query("SET session_replication_role = origin");
+        }
+      };
+      const passes = async () => assert.equal((await retire({})).status, "Planned");
+      const refundRequest = (k, legs, version) =>
+        admin.query(
+          "INSERT INTO rms_payment.ordinary_refund_request (tenant_id,brand_id,store_id,order_id,request_id,operation_id,actor_id,audit_id,claim_version,amount_minor,requested_at,record_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$12,$9,$10,$11)",
+          [
+            A.tenantReference,
+            A.brandReference,
+            store0,
+            A.order,
+            A.n(k),
+            A.n(k + 1),
+            A.staff,
+            A.n(k + 2),
+            500 * legs,
+            earlier(0),
+            {
+              tenantReference: A.tenantReference,
+              brandReference: A.brandReference,
+              storeReference: store0,
+              orderReference: A.order,
+              requestReference: A.n(k),
+              operationReference: A.n(k + 1),
+              actorReference: A.staff,
+              auditReference: A.n(k + 2),
+              expectedClaimVersion: String(version - 1),
+              amountMinor: String(500 * legs),
+              currencyCode: "CAD",
+              policyVersion: "PILOT_ORDINARY_REFUND_V1",
+              allocationVersion: "ORDINARY_REFUND_ALLOCATION_V1",
+              requestedAt: earlier(0),
+              payments: Array.from({ length: legs }, (_, leg) => ({ leg })),
+            },
+            version,
+          ],
+        );
+      // One payment of a refund, prepared for the payment provider (k picks its references).
+      const providerOperation = (k) => A.n(k + 1);
+      const attempt = (k) => A.n(k + 2);
+      const refundLeg = (request, k) => {
+        const record = {
+          tenantReference: A.tenantReference,
+          brandReference: A.brandReference,
+          storeReference: store0,
+          orderReference: A.order,
+          requestReference: request,
+          operationReference: A.n(k),
+          providerOperationReference: providerOperation(k),
+          paymentTransactionReference: A.n(k + 3),
+          paymentIntentReference: A.n(k + 4),
+          paymentAttemptReference: attempt(k),
+          firstCaptureReference: A.n(k + 5),
+          providerAccountReference: A.n(0x7f0),
+          executorReference: A.manager,
+          auditReference: A.n(k + 6),
+          approvalReference: A.n(0x7f1),
+          claimVersion: "1",
+          claimsDigest: digest,
+          allocationDigest: digest,
+          preparedAt: earlier(60_000),
+          environment: "Test",
+          amountMinor: "500",
+          currencyCode: "CAD",
+          policyVersion: "PILOT_ORDINARY_REFUND_V1",
+          status: "Prepared",
+        };
+        return admin.query(
+          "INSERT INTO rms_payment.ordinary_refund_operation (tenant_id,brand_id,store_id,order_id,request_id,operation_id,provider_operation_id,payment_transaction_id,payment_intent_id,payment_attempt_id,first_capture_id,provider_account_id,executor_id,audit_id,approval_id,claim_version,claims_digest,allocation_digest,prepared_at,environment,amount_minor,record_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,$16,$16,$17,'Test',500,$18)",
+          [
+            A.tenantReference,
+            A.brandReference,
+            store0,
+            A.order,
+            request,
+            A.n(k),
+            providerOperation(k),
+            A.n(k + 3),
+            A.n(k + 4),
+            attempt(k),
+            A.n(k + 5),
+            A.n(0x7f0),
+            A.manager,
+            A.n(k + 6),
+            A.n(0x7f1),
+            digest,
+            earlier(60_000),
+            record,
+          ],
+        );
+      };
+      // What the payment provider said about one payment of a refund: a refund result with its
+      // status, or only the payment's snapshot (which never settles one refund).
+      const providerSaid = (request, k, o, said) => {
+        const observation = A.n(o),
+          audit = A.n(o + 0x80);
+        const context = {
+          provider: "Stripe",
+          environment: "Test",
+          brandReference: A.brandReference,
+          storeReference: store0,
+          paymentAttemptReference: attempt(k),
+          operationReference: providerOperation(k),
+        };
+        const facts = {
+          kind: "RefundObservation",
+          context,
+          providerRefundReference: "re_synthetic" + o.toString(16),
+          providerIntentReference: "pi_synthetic",
+          amount: { amountMinor: "500", currencyCode: "CAD" },
+          status: said,
+          createdAt: earlier(120_000),
+          observedAt: earlier(120_000),
+          providerRequestDigest: digest,
+        };
+        const outcome =
+          said === "Snapshot"
+            ? {
+                kind: "Snapshot",
+                context,
+                providerIntentReference: "pi_synthetic",
+                providerTransactionReference: "txn_synthetic",
+                paymentMethod: "OnlineCard",
+                captureMode: "Automatic",
+                status: "Captured",
+                requestedAmount: { amountMinor: "500", currencyCode: "CAD" },
+                authorizedAmount: { amountMinor: "500", currencyCode: "CAD" },
+                capturedAmount: { amountMinor: "500", currencyCode: "CAD" },
+                refundedAmount: { amountMinor: "500", currencyCode: "CAD" },
+                observedAt: earlier(120_000),
+                evidenceDigest: digest,
+              }
+            : { ...facts, evidenceDigest: "sha256:" + sha(JSON.stringify(facts)) };
+        return admin.query(
+          "INSERT INTO rms_payment.ordinary_refund_observation (tenant_id,brand_id,store_id,order_id,request_id,operation_id,provider_operation_id,payment_attempt_id,dispatch_id,observation_id,audit_id,provider_request_digest,provider_environment,outcome_kind,recorded_at,record_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'Test',$13,$14,$15)",
+          [
+            A.tenantReference,
+            A.brandReference,
+            store0,
+            A.order,
+            request,
+            A.n(k),
+            providerOperation(k),
+            attempt(k),
+            A.n(k + 7),
+            observation,
+            audit,
+            digest,
+            outcome.kind,
+            earlier(180_000),
+            {
+              tenantReference: A.tenantReference,
+              brandReference: A.brandReference,
+              storeReference: store0,
+              orderReference: A.order,
+              requestReference: request,
+              operationReference: A.n(k),
+              providerOperationReference: providerOperation(k),
+              paymentAttemptReference: attempt(k),
+              dispatchReference: A.n(k + 7),
+              observationReference: observation,
+              auditReference: audit,
+              providerRequestDigest: digest,
+              recordedAt: earlier(180_000),
+              outcome,
+              state: "NeedsReconciliation",
+            },
+          ],
+        );
+      };
+      // A refund split over two cards: the first card refunded, the second never prepared.
+      const split = A.n(0x700);
+      await replica(async () => {
+        await refundRequest(0x700, 2, 1);
+        await refundLeg(split, 0x710);
+        await providerSaid(split, 0x710, 0x790, "succeeded");
+      });
+      await refused(retire({}), "refunds-in-progress");
+      // The second card sent: only the payment's snapshot, then pending, then requires_action.
+      await replica(async () => {
+        await refundLeg(split, 0x740);
+        await providerSaid(split, 0x740, 0x791, "Snapshot");
+      });
+      await refused(retire({}), "refunds-in-progress");
+      for (const [observation, said] of [
+        [0x792, "pending"],
+        [0x793, "requires_action"],
+      ]) {
+        await replica(() => providerSaid(split, 0x740, observation, said));
+        await refused(retire({}), "refunds-in-progress");
+      }
+      await replica(() => providerSaid(split, 0x740, 0x794, "succeeded"));
+      await passes();
+      // A request no one approved or declined: refused until it is declined.
+      const undecided = A.n(0x720);
+      await replica(() => refundRequest(0x720, 1, 2));
+      await refused(retire({}), "refunds-in-progress");
+      await replica(() =>
+        admin.query(
+          "INSERT INTO rms_payment.ordinary_refund_decline (tenant_id,brand_id,store_id,order_id,request_id,decline_id,operation_id,requester_id,decliner_id,reason_code,claim_count,declined_at,decliner_mfa_at,audit_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'ENTERED_IN_ERROR',1,$10,$10,$11)",
+          [
+            A.tenantReference,
+            A.brandReference,
+            store0,
+            A.order,
+            undecided,
+            A.n(0x723),
+            A.n(0x724),
+            A.staff,
+            A.manager,
+            earlier(240_000),
+            A.n(0x725),
+          ],
+        ),
+      );
+      await passes();
+      // Staff cancelled a paid round. Paid online: owed before Payment opens its compensation
+      // case, then while that case has no refund, until the refund is confirmed.
+      const cancelled = (c, batch, paymentAttempt, paymentTransaction) =>
+        admin.query(
+          "INSERT INTO rms_ordering.order_staff_cancellation (cancellation_id,operation_id,brand_id,store_id,order_id,order_batch_id,submission_id,order_type,expected_order_version,cancelled_order_version,expected_source_checkpoint,previous_phase,actor_id,permission_code,reason_code,payment_disposition_id,payment_transaction_id,payment_intent_id,payment_attempt_id,payment_event_id,order_item_ids,kitchen_evidence_digest,source_digest,audit_id,cancelled_at,refund_disposition) VALUES ($1,$2,$3,$4,$5,$6,$7,'DineIn',2,3,$8,'Accepted',$9,'ordering.order.cancel','CUSTOMER_REQUEST',$10,$11,$12,$13,$14,ARRAY[$15]::uuid[],$16,$16,$17,$18,'Refund')",
+          [
+            A.n(c),
+            A.n(c + 1),
+            A.brandReference,
+            store0,
+            A.n(0x7a0),
+            batch,
+            A.n(c + 2),
+            A.n(c + 3),
+            A.staff,
+            A.n(c + 4),
+            paymentTransaction,
+            A.n(c + 5),
+            paymentAttempt,
+            A.n(c + 6),
+            A.n(c + 7),
+            digest,
+            A.n(c + 8),
+            earlier(300_000),
+          ],
+        );
+      const onlineAttempt = A.n(0x7b0);
+      await replica(() => cancelled(0x7c0, A.n(0x7a1), onlineAttempt, A.n(0x7b1)));
+      await refused(retire({}), "refunds-in-progress");
+      const compensationCase = A.n(0x7b2);
+      await replica(() =>
+        admin.query(
+          "INSERT INTO rms_payment.payment_compensation_case_history (brand_id,store_id,case_id,version,operation_id,payment_attempt_id,order_id,fence_id,fence_version,audit_id,updated_at,recorded_at,record_json) VALUES ($1,$2,$3,1,$4,$5,$6,$7,1,$8,$9,$9,$10)",
+          [
+            A.brandReference,
+            store0,
+            compensationCase,
+            A.n(0x7b3),
+            onlineAttempt,
+            A.n(0x7a0),
+            A.n(0x7b4),
+            A.n(0x7b5),
+            earlier(330_000),
+            {
+              brandReference: A.brandReference,
+              storeReference: store0,
+              caseReference: compensationCase,
+              version: 1,
+              operationReference: A.n(0x7b3),
+              paymentAttemptReference: onlineAttempt,
+              orderReference: A.n(0x7a0),
+            },
+          ],
+        ),
+      );
+      await refused(retire({}), "refunds-in-progress");
+      await replica(() =>
+        admin.query(
+          "INSERT INTO rms_payment.payment_compensation_refund (brand_id,store_id,refund_id,case_id,order_id,payment_attempt_id,event_id,audit_id,fence_id,fence_version,amount_minor,recorded_at,record_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,1,500,$10,$11)",
+          [
+            A.brandReference,
+            store0,
+            A.n(0x7b6),
+            compensationCase,
+            A.n(0x7a0),
+            onlineAttempt,
+            A.n(0x7b7),
+            A.n(0x7b8),
+            A.n(0x7b4),
+            earlier(360_000),
+            {
+              fact: {
+                brandReference: A.brandReference,
+                storeReference: store0,
+                refundReference: A.n(0x7b6),
+                compensationCaseReference: compensationCase,
+                orderReference: A.n(0x7a0),
+                paymentAttemptReference: onlineAttempt,
+                eventReference: A.n(0x7b7),
+                amount: { amountMinor: "500", currencyCode: "CAD" },
+              },
+              event: {
+                eventId: A.n(0x7b7),
+                tenantId: A.brandReference,
+                storeId: store0,
+                payload: { amountMinor: "500" },
+              },
+            },
+          ],
+        ),
+      );
+      await passes();
+      // Paid on the card machine: owed until staff record that refund.
+      const machineBatch = A.n(0x7d1),
+        machinePayment = A.n(0x7d2),
+        machineCancellation = 0x7e0;
+      await replica(async () => {
+        await admin.query(
+          `INSERT INTO rms_payment.card_machine_payment VALUES
+           ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,1000,0,1000,'CAD','Test',NULL,'AtCounter',$14,$14,$15,$16,$17)`,
+          [
+            A.tenantReference,
+            A.brandReference,
+            store0,
+            machinePayment,
+            A.n(0x7d3),
+            A.n(0x7d4),
+            A.n(0x7d5),
+            A.n(0x7d6),
+            digest,
+            A.n(0x7a0),
+            machineBatch,
+            A.n(0x7d7),
+            JSON.stringify({
+              preparationReference: A.n(0x7d8),
+              orderReference: A.n(0x7a0),
+              orderBatchReference: machineBatch,
+              submissionReference: A.n(0x7d7),
+              sourceCartReference: A.n(0x7d9),
+              sourceCartVersion: 1,
+              brandReference: A.brandReference,
+              storeReference: store0,
+              guestSessionReference: A.n(0x7da),
+              quoteReference: A.n(0x7db),
+              capacityAllocationReference: A.n(0x7dc),
+              readiness: "PaymentPending",
+              transactionBoundary: "OrderSubmissionPaymentPreparation",
+              orderAllocation: { amountMinor: "1000", currencyCode: "CAD" },
+              tip: { amountMinor: "0", currencyCode: "CAD" },
+              total: { amountMinor: "1000", currencyCode: "CAD" },
+              committedAt: earlier(270_000),
+              capacityExpiresAt: earlier(270_000 + 30 * 60_000),
+              sourceDigest: digest,
+            }),
+            earlier(280_000),
+            A.staff,
+            A.n(0x7dd),
+            A.n(0x7de),
+          ],
+        );
+        await cancelled(machineCancellation, machineBatch, A.n(0x7d4), machinePayment);
+      });
+      await refused(retire({}), "refunds-in-progress");
+      await replica(() =>
+        admin.query(
+          "INSERT INTO rms_payment.card_machine_refund (tenant_id,brand_id,store_id,card_machine_refund_id,card_machine_payment_id,order_id,operation_id,intent_digest,source_kind,source_id,amount_minor,currency_code,slip_reference,refunded_at,recorded_at,actor_id,audit_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'StaffCancellation',$9,1000,'CAD',NULL,$10,$10,$11,$12)",
+          [
+            A.tenantReference,
+            A.brandReference,
+            store0,
+            A.n(0x7ea),
+            machinePayment,
+            A.n(0x7a0),
+            A.n(0x7eb),
+            digest,
+            A.n(machineCancellation),
+            earlier(400_000),
+            A.staff,
+            A.n(0x7ec),
+          ],
+        ),
+      );
       // An export made before this pause misses what staff did during it (refunds, day close).
       const stale = await exportMerchantData({
         ...common,
@@ -705,8 +1094,17 @@ it("exports one merchant and retires it, keeping its records and never touching 
         "platform_audit.audit_chain_head",
         "platform_audit.audit_record",
         "rms_dining.dining_session",
+        "rms_ordering.order_staff_cancellation",
         "rms_ordering.order_termination_record",
+        "rms_payment.card_machine_payment",
+        "rms_payment.card_machine_refund",
         "rms_payment.dining_table_online_refund_outcome",
+        "rms_payment.ordinary_refund_decline",
+        "rms_payment.ordinary_refund_observation",
+        "rms_payment.ordinary_refund_operation",
+        "rms_payment.ordinary_refund_request",
+        "rms_payment.payment_compensation_case_history",
+        "rms_payment.payment_compensation_refund",
       ]);
 
       // ---- Dry run: counts, rolled back.

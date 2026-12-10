@@ -149,6 +149,42 @@ export async function readStaffOrderCancellations(
   );
 }
 
+/**
+ * Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): every round staff cancelled at this Store, oldest
+ * reference first, read in pages of 1000 in the caller's transaction. A merchant's retirement asks
+ * Payment which of them still owe the guest a refund. Read only.
+ */
+export async function listStoreStaffOrderCancellations(
+  tx: ConsumerTransaction,
+  scope: Scope,
+): Promise<readonly StaffOrderCancellationRecord[]> {
+  const brand = parseOrderingReference(scope.brandReference),
+    store = parseOrderingReference(scope.storeReference);
+  const found: StaffOrderCancellationRecord[] = [];
+  for (let after: string | null = null; ;) {
+    await setScope(tx, { brandReference: brand, storeReference: store });
+    const page = await tx.query(
+      "SELECT " +
+        selection +
+        " FROM rms_ordering.order_staff_cancellation WHERE brand_id=$1 AND store_id=$2 AND ($3::uuid IS NULL OR cancellation_id>$3::uuid) ORDER BY cancellation_id LIMIT 1000",
+      [brand, store, after],
+    );
+    if (!Array.isArray(page.rows) || page.rows.length > 1000) return unavailable();
+    for (const row of page.rows) {
+      const record = bind(row);
+      if (
+        record.brandReference !== brand ||
+        record.storeReference !== store ||
+        (after !== null && record.cancellationReference <= after)
+      )
+        return unavailable();
+      after = record.cancellationReference;
+      found.push(record);
+    }
+    if (page.rows.length < 1000) return Object.freeze(found);
+  }
+}
+
 export type StaffOrderCancellationNotEligibleReason =
   "NotFound" | "VersionConflict" | "NotConfirmed" | "AlreadyCancelled" | "Completed" | "Closed";
 

@@ -1189,6 +1189,28 @@ const databaseAccessManifestInput = {
         "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
     },
     {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): compensation refunds still owed before a merchant leaves.
+      id: "merchant-retirement-refund.read.payment_compensation_case_history",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "payment_compensation_case_history" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
+    },
+    {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): compensation refunds still owed before a merchant leaves.
+      id: "merchant-retirement-refund.read.payment_compensation_refund",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "payment_compensation_refund" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
+    },
+    {
       id: "refund-recovery.read",
       operation: "read",
       readPattern: "owner-repository",

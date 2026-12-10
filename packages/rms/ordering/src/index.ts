@@ -499,6 +499,7 @@ export {
   createPostgresStaffOrderCancellationStore,
   createPostgresStaffOrderCancellationReader,
   readStaffOrderCancellations,
+  listStoreStaffOrderCancellations,
   type StaffOrderCancellationPreparation,
   type StaffOrderCancellationNotEligibleReason,
 } from "./infrastructure/persistence/staff-order-cancellation-store.js";

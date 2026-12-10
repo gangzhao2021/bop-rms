@@ -385,6 +385,9 @@ export const merchantRetireGrants = Object.freeze([
   ["rms_payment.dining_table_online_refund_outcome", "SELECT"],
   ["rms_payment.unmatched_capture_refund_approval", "SELECT"],
   ["rms_payment.unmatched_capture_refund_outcome", "SELECT"],
+  ["rms_payment.card_machine_payment", "SELECT"],
+  ["rms_payment.payment_compensation_case_history", "SELECT"],
+  ["rms_payment.payment_compensation_refund", "SELECT"],
   ["rms_loyalty.loyalty_account", "SELECT"],
   [
     "rms_loyalty.loyalty_account",
@@ -959,7 +962,17 @@ export async function retireMerchantData({
       const owed = await readOrdersStillOwed(tx, scope, retiredAt, { ordering, fulfillment });
       if (owed > 0) openOrders.push(`${store.displayName}：${owed} 单`);
       await scopeTo(tx, merchant, store.storeReference);
-      const refunds = await payment.countStoreRefundsInProgress(tx, scope);
+      const staffCancellations = await ordering.listStoreStaffOrderCancellations(tx, scope);
+      await scopeTo(tx, merchant, store.storeReference);
+      const refunds = await payment.countStoreRefundsInProgress(tx, scope, {
+        staffCancellations: staffCancellations.map((record) => ({
+          cancellationReference: String(record.cancellationReference),
+          orderReference: String(record.orderReference),
+          orderBatchReference: String(record.orderBatchReference),
+          paymentAttemptReference: String(record.paymentAttemptReference),
+          refundDisposition: record.refundDisposition,
+        })),
+      });
       if (refunds > 0) openRefunds.push(`${store.displayName}：${refunds} 笔`);
     }
     if (openOrders.length > 0)
@@ -970,7 +983,7 @@ export async function retireMerchantData({
     if (openRefunds.length > 0)
       refuse(
         "refunds-in-progress",
-        `还有退款没有处理完（${openRefunds.join("，")}）：等批准，或还在等付款服务商的结果。请先让员工批准或拒绝，等退款有了结果，再退出。`,
+        `还有退款没有处理完（${openRefunds.join("，")}）：在等批准，取消后还没在刷卡机上退或退现金，或还在等付款服务商的结果。请先让员工批准或拒绝、在刷卡机上退款或退现金并记下来，等线上退款有了结果，再退出。`,
       );
     await scopeTo(tx, merchant, null);
     // Only an export made during this pause holds what staff did in it (last orders, refunds,

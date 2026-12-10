@@ -2467,6 +2467,8 @@ async function scanUnsupported(root, module, diagnostics) {
               "dining_table_online_refund_outcome",
               "unmatched_capture_refund_approval",
               "unmatched_capture_refund_outcome",
+              "payment_compensation_case_history",
+              "payment_compensation_refund",
             ],
           },
           // WP-2423 M163: money taken back after a refund made by mistake.
