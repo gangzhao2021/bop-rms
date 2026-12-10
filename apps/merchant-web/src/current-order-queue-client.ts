@@ -2050,8 +2050,11 @@ export type OrderPickupContact =
   | {
       readonly status: "Removed";
       readonly removedAt: string;
-      /** v15 b12: the retention period, the guest's own request, or staff at their request. */
-      readonly because: "Retention" | "GuestAsked" | "StaffOnGuestRequest";
+      /**
+       * v15 b12: the retention period, the guest's own request, or staff at their request; batch
+       * 81: or the merchant left BOP.
+       */
+      readonly because: "Retention" | "GuestAsked" | "StaffOnGuestRequest" | "MerchantRetired";
     }
   | { readonly status: "NotGiven" };
 function parsePickupContact(value: unknown, orderType: string): OrderPickupContact | null {
@@ -2070,7 +2073,8 @@ function parsePickupContact(value: unknown, orderType: string): OrderPickupConta
     if (
       raw.because !== "Retention" &&
       raw.because !== "GuestAsked" &&
-      raw.because !== "StaffOnGuestRequest"
+      raw.because !== "StaffOnGuestRequest" &&
+      raw.because !== "MerchantRetired"
     )
       return fail();
     return Object.freeze({ status: "Removed", removedAt: raw.removedAt, because: raw.because });

@@ -2544,10 +2544,14 @@ export function pickupContactRemovedText(
     ? t("The customer removed their contact on {value}, from their order page.", { value })
     : contact.because === "StaffOnGuestRequest"
       ? t("Staff removed the customer's contact on {value}, at the customer's request.", { value })
-      : t(
-          "The customer's contact was removed on {value} (contacts are kept only for a limited time).",
-          { value },
-        );
+      : contact.because === "MerchantRetired"
+        ? t("The customer's contact was removed on {value}, when the restaurant left BOP.", {
+            value,
+          })
+        : t(
+            "The customer's contact was removed on {value} (contacts are kept only for a limited time).",
+            { value },
+          );
 }
 
 /**

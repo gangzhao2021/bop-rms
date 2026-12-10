@@ -26,16 +26,19 @@ export type OrderPickupContact =
       readonly removedAt: string;
       /**
        * v15 b12: why, from the evidence row's policy, so staff tell the guest the true reason:
-       * the retention period, the guest's own request, or staff at the guest's request.
+       * the retention period, the guest's own request, or staff at the guest's request; batch 81:
+       * or the merchant left BOP (DEC-MERCHANT-DATA-EXPORT-RETIRE), which removes every contact.
        */
       readonly because: OrderPickupContactRemovedBecause;
     }
   | { readonly status: "NotGiven" };
-export type OrderPickupContactRemovedBecause = "Retention" | "GuestAsked" | "StaffOnGuestRequest";
+export type OrderPickupContactRemovedBecause =
+  "Retention" | "GuestAsked" | "StaffOnGuestRequest" | "MerchantRetired";
 const removedBecause: Readonly<Record<string, OrderPickupContactRemovedBecause>> = Object.freeze({
   CHECKOUT_CONTACT_RETENTION: "Retention",
   CUSTOMER_REQUEST: "GuestAsked",
   STAFF_ON_CUSTOMER_REQUEST: "StaffOnGuestRequest",
+  MERCHANT_RETIRED: "MerchantRetired",
 });
 
 const fail = (): never => {

@@ -4647,6 +4647,8 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "顾客已于 {value} 在自己的订单页删除了联系方式。",
   "Staff removed the customer's contact on {value}, at the customer's request.":
     "员工已于 {value} 应顾客要求删除了联系方式。",
+  "The customer's contact was removed on {value}, when the restaurant left BOP.":
+    "顾客的联系方式已于 {value} 删除（这家餐厅已停止使用 BOP）。",
   "The customer's name and phone were deleted after the retention period.":
     "顾客的名字和手机号已在保留期满后删除。",
   "The customer's pickup code has expired.": "顾客的取餐码已过期。",

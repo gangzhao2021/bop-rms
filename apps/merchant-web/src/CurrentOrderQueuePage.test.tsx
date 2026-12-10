@@ -2019,7 +2019,9 @@ it("WP-2423 Q10: shows who the pickup is for and how to reach them, only from th
     />,
   );
   expect(email).toContain('href="mailto:guest@example.test"');
-  const removed = (because: "Retention" | "GuestAsked" | "StaffOnGuestRequest") =>
+  const removed = (
+    because: "Retention" | "GuestAsked" | "StaffOnGuestRequest" | "MerchantRetired",
+  ) =>
     renderToStaticMarkup(
       <PickupContactPanel
         contact={{ status: "Removed", removedAt: "2026-11-10T12:00:00.000Z", because }}
@@ -2038,6 +2040,11 @@ it("WP-2423 Q10: shows who the pickup is for and how to reach them, only from th
     "Staff removed the customer&#x27;s contact on Nov 10, 2026, at the customer&#x27;s request.",
   );
   expect(removed("StaffOnGuestRequest")).not.toContain("limited time");
+  // Batch 81: a merchant that left BOP removed every contact; staff never read a retention reason.
+  expect(removed("MerchantRetired")).toContain(
+    "contact was removed on Nov 10, 2026, when the restaurant left BOP.",
+  );
+  expect(removed("MerchantRetired")).not.toContain("limited time");
   expect(renderToStaticMarkup(<PickupContactPanel contact={{ status: "NotGiven" }} />)).toContain(
     "No contact was given",
   );
