@@ -944,8 +944,11 @@ test("@production past the end staff are told it has stopped, in Chinese too", a
   await page.goto("/operations/dining");
   await expect(orderingNotice(page)).toContainText("Ordering at this Store has stopped");
   await expect(orderingNotice(page)).not.toContainText("If it stops");
-  // Tables moves its language switch from the top bar into the page header once the floor has
-  // loaded; click the one that is on screen when the layout has settled (CI flake at 9061a47b7).
+  // The notice is up while the Tables page itself is still loading, with the language switch in
+  // the top bar; once Tables is on screen the switch is in its header and the top bar's is hidden.
+  // A click that took the top bar's switch then waits on a hidden button (CI flakes at 9061a47b7
+  // and 24391e015), so the switch is chosen once Tables is on screen.
+  await expect(page.getByRole("heading", { level: 1, name: "Tables" })).toBeVisible();
   const toChinese = page.getByRole("button", { name: "切换到中文" }).filter({ visible: true });
   await expect(toChinese).toHaveCount(1);
   await toChinese.click();

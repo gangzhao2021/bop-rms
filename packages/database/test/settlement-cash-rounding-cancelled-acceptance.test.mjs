@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import pg from "pg";
 import { it, vi } from "vitest";
 import { withPaidBatchAcceptance } from "../../../apps/api/src/merchant-card-machine-payment.ts";
+import { createMerchantBusinessDayWindows } from "../../../apps/api/src/merchant-business-day-window.ts";
 import { createMerchantCardMachineCancellationRefund } from "../../../apps/api/src/merchant-card-machine-refund.ts";
 import { createMerchantDiningTableClosePlan } from "../../../apps/api/src/merchant-dining-table-close-plan.ts";
 import { createMerchantOrderStaffCancellation } from "../../../apps/api/src/merchant-order-staff-cancellation.ts";
@@ -319,13 +320,36 @@ it("Settlement's cash rounding leaves out what same-day cancelled cash rounds ha
         persistence: readPersistence,
         resolveConfiguration: configuration,
       });
+      // The business day the drawer took and gave back this money in, by the Store's own
+      // business-day owner: asked by date, not "the last closed day" (null), which is the day
+      // before whenever the Store's setup began before today's 04:00 start (CI 2026-12-10 at
+      // 05:01 Toronto read the empty day before).
+      const businessDays = createMerchantBusinessDayWindows({
+        persistence: readPersistence,
+        scope: store.ownerScope,
+        timeZone: "America/Toronto",
+        authorize: async () => true,
+      });
+      const paidDays = await store.asApi(async (tx) => {
+        const recorded = await tx.query(
+          "SELECT recorded_at AS at FROM rms_payment.card_machine_payment WHERE tender='Cash' UNION ALL SELECT recorded_at FROM rms_payment.card_machine_refund",
+          [],
+        );
+        const dates = new Set();
+        for (const { at } of recorded.rows)
+          dates.add((await businessDays.dayOf(tx, new Date(at).toISOString())).businessDate);
+        return [...dates];
+      });
+      assert.equal(paidDays.length, 1, "every payment and give-back in one business day");
+      const [businessDate] = paidDays;
       const day = parseSettlementView(
         JSON.parse(
           JSON.stringify(
-            await settlementRead({ sessionCookie: server.sessionCookie, businessDate: null }),
+            await settlementRead({ sessionCookie: server.sessionCookie, businessDate }),
           ),
         ),
       );
+      assert.equal(day.businessDate, businessDate);
       const report = JSON.parse(
         JSON.stringify(
           await reportsRead.read({
