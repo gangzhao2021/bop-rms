@@ -169,18 +169,23 @@ it("preserves configured refund roles, provider and Pickup workstation without g
   );
   expect(dependencies.publicOrigin).toBe("https://127.0.0.1:4443");
   expect(typeof dependencies.refundUnmatchedCapture).toBe("function");
-  expect(dependencies.operationsAlertAudience).toBe("Installation");
+  // DEC-MERCHANT-OPENING-COMMAND rule 4: a root Store not proven BOP's own TEST Store reads as a merchant.
+  expect(dependencies.operationsAlertAudience).toBe("Merchant");
 });
 it("DEC-PILOT-ALERTS-BACKUP correction 2: a Store below stores/ reads as a merchant, the runtime root as the installation", () => {
   for (const directory of ["/app/.local/pilot-v15/stores/tea", ".local/pilot-v15/stores/demo-2/"])
     expect(operationsAlertAudienceOf(directory)).toBe("Merchant");
+  const own = {
+    environment: "InternalTest",
+    scope: { brandReference: "00000000-0000-7000-8000-000000000002" },
+  };
   for (const directory of [
     "/app/.local/pilot-v15",
     "/app/.local/stores",
     "/app/.local/pilot-v15/stores/tea/ops",
     "/app/.local/pilot-v15/stores/../x",
   ])
-    expect(operationsAlertAudienceOf(directory)).toBe("Installation");
+    expect(operationsAlertAudienceOf(directory, own)).toBe("Installation");
 });
 it("accepts only an explicit safe installation", () => {
   expect(parsePilotHttpsArguments([".local/pilot-example"])).toBe(".local/pilot-example");

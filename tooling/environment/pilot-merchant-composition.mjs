@@ -30,13 +30,23 @@ import { createInternalOpenPaymentResolution } from "./pilot-open-payment-resolu
 import { INTERNAL_CUSTOMER_ORIGIN } from "./pilot-hosting.mjs";
 import { createPilotStaffSessionFactory } from "./pilot-staff-session.mjs";
 import { createMerchantRequestReporter, storeOfDirectory } from "./pilot-unexpected.mjs";
+/** BOP's own DEMO Brand on an InternalTest installation: a synthetic reference, never a merchant's. */
+const OWN_TEST_BRAND = /^[0-9a-f]{8}-0000-7000-8000-[0-9a-f]{12}$/u;
 /**
  * DEC-PILOT-ALERTS-BACKUP correction 2: a Store below `stores/` is a merchant on this installation;
  * the runtime root is whoever runs it. Decided by where the Store lives, never by the signed-in
  * person: platform support hold no Store role, and every merchant's Owner holds the same permission.
+ * DEC-MERCHANT-OPENING-COMMAND rule 4: the root reads as the installation only when its Store is
+ * BOP's own TEST Store (an InternalTest runtime of the synthetic DEMO Brand). Any other Brand at the
+ * root, a merchant's Store placed there by mistake included, reads as a merchant: its staff never see
+ * installation alerts or other merchants' Store names.
  */
-export function operationsAlertAudienceOf(directory) {
-  return /\/stores\/[a-z0-9][a-z0-9-]{0,62}\/?$/u.test(directory) ? "Merchant" : "Installation";
+export function operationsAlertAudienceOf(directory, config) {
+  if (/\/stores\/[a-z0-9][a-z0-9-]{0,62}\/?$/u.test(directory)) return "Merchant";
+  return config?.environment === "InternalTest" &&
+    OWN_TEST_BRAND.test(String(config?.scope?.brandReference ?? ""))
+    ? "Installation"
+    : "Merchant";
 }
 const factories = {
   createInternalRefundReconciliation,
@@ -87,7 +97,7 @@ export function composeMerchantDependencies(
     onUnexpectedFailure: createMerchantRequestReporter({ store: storeOfDirectory(directory) }),
     // WP-2423 Q13: the operations monitor's alert board (ops container) for the Home.
     readOperationsAlertBoard: createPilotAlertBoardReader(directory),
-    operationsAlertAudience: operationsAlertAudienceOf(directory),
+    operationsAlertAudience: operationsAlertAudienceOf(directory, config),
     // WP-2423 (settlement-coverage): where this Store's day-end checks start (Settlement page).
     dayEndCheckCoveredFrom: createDayEndCheckCoveredFrom({ installation }),
     expectedDatabaseName: installation.database,
