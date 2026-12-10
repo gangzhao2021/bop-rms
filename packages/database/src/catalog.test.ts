@@ -864,6 +864,7 @@ describe("migration catalog", () => {
       "2001_006_create_paper_order_handover",
       "2001_007_alter_pickup_in_person_handed_over_on_paper",
       "2001_008_create_dining_table_paper_slip_difference",
+      "2001_011_alter_role_preset_offer_decision_brand",
     ]);
     expect(
       first.migrations.every((migration) => /^[0-9a-f]{64}$/u.test(migration.checksumSha256)),
@@ -2104,6 +2105,8 @@ describe("migration catalog", () => {
       ],
       // A Store keeping its version without what a BOP preset update offered.
       ["2000_322_create_role_preset_offer_decision", "@bop/permission", "bop_permission"],
+      // A Brand keeping its version of a Brand preset without what a BOP update offered.
+      ["2001_011_alter_role_preset_offer_decision_brand", "@bop/permission", "bop_permission"],
     ]);
     const permission = migrations.find(
       (migration) => migration.id === "0300_001_create_permission",

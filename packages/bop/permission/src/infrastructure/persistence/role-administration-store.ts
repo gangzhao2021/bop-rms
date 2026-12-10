@@ -89,6 +89,24 @@ const latestSql = `SELECT v.* FROM bop_permission.role_administration_version v
    SELECT max(x.version) FROM bop_permission.role_administration_version x
    WHERE x.brand_id=v.brand_id AND x.administration_reference=v.administration_reference)`;
 
+/**
+ * WP-2423 item 19: a Brand role's audit is the Brand's (no Store), so it joins the Brand's audit
+ * chain, which is written with no Store selected; the caller's Store scope is selected again after.
+ */
+async function appendRoleAudit(
+  tx: RoleAdministrationTransaction,
+  scope: RoleAdministrationScope,
+  audit: Parameters<typeof appendAuditRecordInTransaction>[1],
+): Promise<void> {
+  if (audit.storeId !== undefined && audit.storeId !== null) {
+    await appendAuditRecordInTransaction(tx, audit);
+    return;
+  }
+  await tx.query("SELECT set_config('bop.store_id','',true)", []);
+  await appendAuditRecordInTransaction(tx, audit);
+  await tx.query(scopeSql, [scope.brandReference, scope.storeReference]);
+}
+
 async function selections(
   tx: RoleAdministrationTransaction,
   brandReference: string,
@@ -230,8 +248,9 @@ async function declinedOffers(
   return (
     await tx.query(
       `SELECT offer_kind,action_code FROM bop_permission.role_preset_offer_decision
-       WHERE brand_id=$1 AND store_id=$2 AND administration_reference=$3 AND preset_version=$4 ORDER BY action_code COLLATE "C"`,
-      [scope.brandReference, scope.storeReference, preset.administrationReference, preset.version],
+       WHERE brand_id=$1 AND store_id IS NOT DISTINCT FROM $2::uuid AND administration_reference=$3 AND preset_version=$4 ORDER BY action_code COLLATE "C"`,
+      // A Brand role's decisions are the Brand's (no Store), whichever Store it is read at.
+      [scope.brandReference, preset.storeReference, preset.administrationReference, preset.version],
     )
   ).rows.map((row) => ({
     kind: String(row.offer_kind) as RolePresetOfferDecline["kind"],
@@ -294,7 +313,8 @@ export async function declineRolePresetOffer(
      FROM unnest($12::uuid[],$13::text[]) AS t(d,a)`,
     [
       scope.brandReference,
-      scope.storeReference,
+      // WP-2423 item 19: a Brand preset's "keep mine" is the Brand's, recorded with no Store.
+      preset.storeReference,
       input.role.record.roleReference,
       preset.administrationReference,
       preset.version,
@@ -308,10 +328,10 @@ export async function declineRolePresetOffer(
       actions,
     ],
   );
-  await appendAuditRecordInTransaction(tx, {
+  await appendRoleAudit(tx, scope, {
     auditId: input.auditId,
     brandId: scope.brandReference,
-    storeId: scope.storeReference,
+    ...(preset.storeReference === null ? {} : { storeId: preset.storeReference }),
     actor: { type: "User", reference: input.actorReference },
     actionCode: "ROLE_PRESET_OFFER_DECLINED",
     targetType: "Role",
@@ -760,7 +780,7 @@ export function createPostgresRoleAdministrationPorts(options: {
             at,
           ],
         );
-        await appendAuditRecordInTransaction(tx, audit);
+        await appendRoleAudit(tx, options.scope, audit);
       },
     },
   };
