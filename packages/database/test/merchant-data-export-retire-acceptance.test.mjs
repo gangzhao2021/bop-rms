@@ -1,0 +1,694 @@
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import pg from "pg";
+import { it } from "vitest";
+import { appendAuditRecordInTransaction } from "../../bop/audit/src/index.ts";
+import { decryptFile } from "../../../tooling/environment/pilot-ops-backup.mjs";
+import { parseTarHeader } from "../../../tooling/environment/pilot-runtime-archive.mjs";
+import {
+  MERCHANT_DATA_OPERATOR_ACTOR,
+  MerchantDataError,
+  exportMerchantData,
+  merchantExportRoleName,
+  merchantRetireGrants,
+  merchantRetireRoleName,
+  readMerchantTables,
+  retireMerchantData,
+} from "../../../tooling/environment/pilot-merchant-data.mjs";
+import { withIsolatedDatabase } from "../test-support/isolated-database.mjs";
+
+const { Client } = pg;
+const id = (n) => "0193d0a0-0000-7000-8000-" + n.toString(16).padStart(12, "0");
+const DAY = 86_400_000;
+const ms = (value) => new Date(Math.floor(value)).toISOString();
+const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+/** One synthetic merchant: Brand, Stores and every kind of fact export and retirement touch. */
+function merchantOf(base, code, storeCount) {
+  const n = (k) => id(base + k);
+  return {
+    tenantReference: n(1),
+    brandReference: n(2),
+    code,
+    stores: Array.from({ length: storeCount }, (_, i) => ({ ref: n(3 + i), code: `S${i + 1}` })),
+    staff: n(10),
+    manager: n(11),
+    membership: n(12),
+    member: n(13),
+    order: n(14),
+    phone: `+1416555${String(base).slice(-4).padStart(4, "0")}`,
+    n,
+  };
+}
+const A = merchantOf(0x1000, "SYNTHETIC_LEAVE_A", 2);
+const B = merchantOf(0x2000, "SYNTHETIC_STAY_B", 1);
+
+async function seedMerchant(admin, m, { pausedAt, now }) {
+  const created = ms(now - 30 * DAY);
+  await admin.query(
+    "INSERT INTO bop_tenant.brand (brand_id,code,display_name,default_locale,currency_code,lifecycle,version,created_at,updated_at) VALUES ($1,$2,$2,'zh-CN','CAD','Active',1,$3,$3)",
+    [m.brandReference, m.code, created],
+  );
+  for (const store of m.stores)
+    await admin.query(
+      "INSERT INTO bop_tenant.store (store_id,brand_id,code,display_name,time_zone,locale,currency_code,lifecycle,version,created_at,updated_at) VALUES ($1,$2,$3,$4,'America/Toronto','zh-CN','CAD','Active',1,$5,$5)",
+      [store.ref, m.brandReference, store.code, m.code + " " + store.code, created],
+    );
+  if (pausedAt !== null)
+    await admin.query(
+      "INSERT INTO bop_tenant.brand_guest_intake (tenant_id,brand_id,version,state,reason,actor_id,recorded_at,operation_id) VALUES ($1,$2,1,'Paused','TEST: leaving BOP',$3,$4,$5)",
+      [m.tenantReference, m.brandReference, MERCHANT_DATA_OPERATOR_ACTOR, ms(pausedAt), m.n(0x90)],
+    );
+  await admin.query("SET session_replication_role = replica");
+  try {
+    await admin.query(
+      "INSERT INTO bop_membership.membership (membership_id,actor_id,brand_id,workforce_relationship_reference,lifecycle,effective_from,version,created_at,updated_at) VALUES ($1,$2,$3,$5,'Active',$4,1,$4,$4)",
+      [m.membership, m.staff, m.brandReference, created, m.n(0x15)],
+    );
+    await admin.query(
+      "INSERT INTO bop_membership.member_profile_version (membership_id,version,brand_id,actor_id,display_name,operation_id,changed_by,changed_at,data_classification) VALUES ($1,1,$2,$3,$4,$5,$6,$7,'PersonalData'),($1,2,$2,$3,$8,$9,$6,$10,'PersonalData')",
+      [
+        m.membership,
+        m.brandReference,
+        m.staff,
+        "Synthetic Staff " + m.code,
+        m.n(0x91),
+        m.manager,
+        created,
+        "合成员工 " + m.code,
+        m.n(0x92),
+        ms(now - 20 * DAY),
+      ],
+    );
+    for (const [i, store] of m.stores.entries()) {
+      const s = (k) => m.n(0x100 * (i + 1) + k);
+      await admin.query(
+        "INSERT INTO bop_membership.store_assignment (assignment_id,membership_id,actor_id,brand_id,store_id,lifecycle,effective_from,version,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,'Active',$6,1,$6,$6)",
+        [s(1), m.membership, m.staff, m.brandReference, store.ref, created],
+      );
+      await admin.query(
+        "INSERT INTO bop_identity.store_sign_in_device (brand_id,store_id,device_id,device_selector_hash,label,status,registered_by_actor_id,registered_by_session_id,registered_at,version,data_classification) VALUES ($1,$2,$3,$4,'Counter tablet','Active',$5,$6,$7,1,'RestrictedCredential')",
+        [m.brandReference, store.ref, s(2), randomBytes(32), m.manager, s(3), created],
+      );
+      await admin.query(
+        "INSERT INTO bop_identity.staff_pin_credential (brand_id,store_id,actor_id,credential_version,status,kdf_algorithm,kdf_memory_kib,kdf_passes,kdf_parallelism,pepper_version,pin_salt,pin_hash,changed_by_actor_id,changed_at,data_classification) VALUES ($1,$2,$3,1,'Active','argon2id',19456,2,1,1,$4,$5,$3,$6,'RestrictedCredential')",
+        [m.brandReference, store.ref, m.staff, randomBytes(16), randomBytes(32), created],
+      );
+      const signedIn = ms(now - 2 * 3_600_000);
+      await admin.query(
+        "INSERT INTO bop_identity.authentication_session (session_id,actor_id,session_selector_hash,csrf_selector_hash,policy_code,status,encrypted_secret,cipher_algorithm,key_reference,encryption_context,authenticated_at,created_at,last_seen_at,idle_expires_at,absolute_expires_at,version) VALUES ($1,$2,$3,$4,'WorkforceStandard','Active',$5,'SYNTHETIC_AES_256_GCM','synthetic','synthetic',$6,$6,$6,$7,$8,1)",
+        [
+          s(4),
+          m.staff,
+          randomBytes(32),
+          randomBytes(32),
+          randomBytes(40),
+          signedIn,
+          ms(now + 3_600_000),
+          ms(now + 8 * 3_600_000),
+        ],
+      );
+      await admin.query(
+        "INSERT INTO bop_identity.staff_pin_attempt (brand_id,store_id,attempt_id,device_id,actor_id,credential_version,outcome,attempted_at,audit_id,data_classification) VALUES ($1,$2,$3,$4,$5,1,'Verified',$6,$7,'IndirectIdentifier')",
+        [m.brandReference, store.ref, s(5), s(2), m.staff, signedIn, s(6)],
+      );
+      await admin.query(
+        "INSERT INTO bop_identity.staff_pin_session (brand_id,store_id,session_id,attempt_id,device_id,actor_id,issued_at,data_classification) VALUES ($1,$2,$3,$4,$5,$6,$7,'IndirectIdentifier')",
+        [m.brandReference, store.ref, s(4), s(5), s(2), m.staff, signedIn],
+      );
+      const invited = ms(now - 2 * DAY);
+      await admin.query(
+        "INSERT INTO bop_identity.store_staff_invitation (brand_id,store_id,invitation_id,actor_id,membership_id,store_assignment_id,invited_by_actor_id,invitation_kind,environment,issuer,client_id,intent_digest,email_digest,email_hint,status,delivery,send_count,created_at,last_sent_at,expires_at,version,updated_at,data_classification) VALUES ($1,$2,$3,$4,$5,$6,$7,'Staff','internal-test','https://cognito-idp.ca-central-1.amazonaws.com/ca-central-1_Synthetic','Synthetic',$8,$9,'s•••@example.com','Pending','Sent',1,$10,$10,$11,1,$10,'PersonalData')",
+        [
+          m.brandReference,
+          store.ref,
+          s(7),
+          s(8),
+          s(9),
+          s(10),
+          m.manager,
+          "sha256:" + "a".repeat(64),
+          "b".repeat(64),
+          invited,
+          ms(Date.parse(invited) + 7 * DAY),
+        ],
+      );
+      const visit = ms(now - 3_600_000);
+      await admin.query(
+        "INSERT INTO bop_identity.guest_session (guest_session_id,session_selector_hash,csrf_selector_hash,operation_id,operation_intent_hash,brand_id,store_id,public_store_id,channel,locale,qr_id,qr_revocation_version,dining_state,status,created_at,last_seen_at,idle_expires_at,absolute_expires_at,version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Pickup','zh-CN',$12,1,'ContextOnly','Active',$9,$9,$10,$11,1)",
+        [
+          s(11),
+          randomBytes(32),
+          randomBytes(32),
+          s(12),
+          randomBytes(32),
+          m.brandReference,
+          store.ref,
+          s(13),
+          visit,
+          ms(Date.parse(visit) + 4 * 3_600_000),
+          ms(Date.parse(visit) + 24 * 3_600_000),
+          s(20),
+        ],
+      );
+      // A pickup order with a contact, as the checkout writes it.
+      const recordedAt = ms(now - 3 * DAY);
+      const order = i === 0 ? m.order : s(14);
+      const details = s(15);
+      await admin.query(
+        "INSERT INTO rms_ordering.order_header (order_id,brand_id,store_id,business_date,order_number,order_type,source_channel,created_by_actor_id,submitted_by_actor_id,aggregate_version,canonical_phase,closure_status,payment_status,created_at) VALUES ($1,$2,$3,$4,'7','Pickup','Qr',$6,$6,1,'Submitted','Open','NotReported',$5)",
+        [
+          order,
+          m.brandReference,
+          store.ref,
+          recordedAt.slice(0, 10),
+          recordedAt,
+          MERCHANT_DATA_OPERATOR_ACTOR,
+        ],
+      );
+      await admin.query(
+        "INSERT INTO rms_ordering.order_submission_record (submission_id,brand_id,store_id,order_id,guest_session_id,intent_digest,source_cart_id,source_cart_version,quote_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8,$9)",
+        [
+          s(16),
+          m.brandReference,
+          store.ref,
+          order,
+          s(11),
+          "sha256:" + "d".repeat(64),
+          s(17),
+          s(18),
+          recordedAt,
+        ],
+      );
+      await admin.query(
+        "INSERT INTO rms_ordering.checkout_details_record (brand_id,store_id,details_id,details_version,operation_id,guest_session_id,cart_id,snapshot_json,recorded_at) VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8)",
+        [
+          m.brandReference,
+          store.ref,
+          details,
+          s(19),
+          s(11),
+          s(17),
+          {
+            schemaVersion: 1,
+            detailsReference: details,
+            detailsVersion: 1,
+            guestSessionReference: s(11),
+            brandReference: m.brandReference,
+            storeReference: store.ref,
+            cartReference: s(17),
+            cartVersion: 1,
+            quoteReference: s(18),
+            quoteVersion: 2,
+            orderType: "Pickup",
+            pickupContact: { name: "Synthetic Guest", channel: "Phone", value: m.phone },
+            receipt: { choice: "Email", email: `guest.${m.code.toLowerCase()}@example.com` },
+            policies: [],
+            recordedAt,
+          },
+          recordedAt,
+        ],
+      );
+      await admin.query(
+        "INSERT INTO rms_ordering.order_checkout_details_link (brand_id,store_id,submission_id,order_id,details_id,details_version) VALUES ($1,$2,$3,$4,$5,1)",
+        [m.brandReference, store.ref, s(16), order, details],
+      );
+    }
+    // A member with points, a waiting sign-in code and a member session.
+    await admin.query(
+      "INSERT INTO rms_loyalty.loyalty_account (account_id,brand_id,status,available_points,points_debt,lifetime_earned_points,aggregate_version,created_at,updated_at,last_activity_at) VALUES ($1,$2,'Active',120,0,120,2,$3,$3,$3)",
+      [m.member, m.brandReference, created],
+    );
+    await admin.query(
+      "INSERT INTO rms_loyalty.loyalty_member_contact (account_id,brand_id,phone_lookup_hash,phone_ciphertext,phone_last4,joined_at,data_classification) VALUES ($1,$2,$3,$4,$5,$6,'PersonalData')",
+      [m.member, m.brandReference, randomBytes(32), randomBytes(40), m.phone.slice(-4), created],
+    );
+    await admin.query(
+      "INSERT INTO rms_loyalty.loyalty_member_session (session_id,brand_id,account_id,selector_hash,expires_at,created_at) VALUES ($1,$2,$3,$4,$5,$6)",
+      [m.n(0x20), m.brandReference, m.member, randomBytes(32), ms(now + DAY), ms(now - DAY)],
+    );
+    await admin.query(
+      "INSERT INTO rms_loyalty.loyalty_phone_challenge (challenge_id,brand_id,phone_lookup_hash,code_hash,attempts,expires_at,created_at) VALUES ($1,$2,$3,$4,0,$5,$6)",
+      [m.n(0x21), m.brandReference, randomBytes(32), randomBytes(32), ms(now + 600_000), ms(now)],
+    );
+    await admin.query(
+      "INSERT INTO rms_loyalty.loyalty_points_transaction (transaction_id,brand_id,account_id,type,points,source_type,source_reference,source_store_id,order_id,rule_version,reason_code,idempotency_reference,occurred_at) VALUES ($1,$2,$3,'Earn',120,'Order',$4,$5,$4,1,'ORDER_PAID',$6,$7)",
+      [m.n(0x22), m.brandReference, m.member, m.order, m.stores[0].ref, m.n(0x23), created],
+    );
+  } finally {
+    await admin.query("SET session_replication_role = origin");
+  }
+  // The merchant's own audit trail before it leaves (kept as it is).
+  await admin.query("BEGIN");
+  await admin.query(
+    "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
+    [m.brandReference, m.stores[0].ref],
+  );
+  await appendAuditRecordInTransaction(admin, {
+    auditId: m.n(0x30),
+    brandId: m.brandReference,
+    storeId: m.stores[0].ref,
+    actor: { type: "User", reference: m.staff },
+    actionCode: "ORDER_ACCEPTED",
+    targetType: "Order",
+    targetId: m.order,
+    reasonCode: "STAFF_ACCEPTED",
+    correlationId: m.n(0x31),
+    occurredAt: ms(now - 3 * DAY),
+    sourceChannel: "MERCHANT_WEB",
+    dataClassification: "Restricted",
+    retentionPolicyCode: "AUDIT_DEFAULT",
+    retentionPolicyVersion: 1,
+  });
+  await admin.query("COMMIT");
+}
+
+/**
+ * Every merchant table's rows of one merchant, as a digest per table (owner client, which reads
+ * across row security): a merchant that must not change compares equal before and after.
+ */
+async function fingerprint(admin, tables, m) {
+  const stores = m.stores.map((store) => store.ref);
+  const result = {};
+  for (const table of tables) {
+    const where =
+      [
+        table.brand ? "t.brand_id=$1::uuid" : null,
+        table.store ? "t.store_id=ANY($2::uuid[])" : null,
+      ]
+        .filter(Boolean)
+        .join(" OR ") + " OR ($1::uuid IS NULL AND $2::uuid[] IS NULL)";
+    const { rows } = await admin.query(
+      `SELECT count(*)::int AS n, md5(coalesce(string_agg(t::text, E'\\n' ORDER BY t::text),'')) AS d FROM "${table.schema}"."${table.name}" t WHERE ${where}`,
+      [m.brandReference, stores],
+    );
+    result[table.schema + "." + table.name] = rows[0].n + ":" + rows[0].d;
+  }
+  const sessions = m.stores.map((_, i) => m.n(0x100 * (i + 1) + 4));
+  const { rows } = await admin.query(
+    "SELECT md5(string_agg(t::text, E'\\n' ORDER BY t::text)) AS d FROM bop_identity.authentication_session t WHERE session_id=ANY($1::uuid[])",
+    [sessions],
+  );
+  result["bop_identity.authentication_session"] = rows[0].d;
+  return result;
+}
+const changedTables = (before, after) =>
+  Object.keys(after)
+    .filter((key) => before[key] !== after[key])
+    .sort();
+
+/** Reads the decrypted export archive (ustar) into name → bytes. */
+async function readArchive(file) {
+  const bytes = await readFile(file);
+  const entries = new Map();
+  for (let offset = 0; offset + 512 <= bytes.length;) {
+    const header = parseTarHeader(bytes.subarray(offset, offset + 512));
+    if (header === null) break;
+    offset += 512;
+    entries.set(header.name, bytes.subarray(offset, offset + header.size));
+    offset += Math.ceil(header.size / 512) * 512;
+  }
+  return entries;
+}
+
+/**
+ * WP-2423 item 13 ② (DEC-MERCHANT-DATA-EXPORT-RETIRE): BOP exports everything of one merchant and
+ * retires it, with two merchants in one database. The commands run as their own NOLOGIN NOBYPASSRLS
+ * roles (created by the command, as in v15); only seeds and the cross-merchant fingerprints use the
+ * owner client. Merchant B never changes; merchant A keeps every order, payment and audit record,
+ * and loses its guests' contacts, its members' phones, its staff's names, PINs, tablets, sessions
+ * and invitations, and stops taking orders.
+ */
+it("exports one merchant and retires it, keeping its records and never touching another merchant", async () => {
+  await withIsolatedDatabase({ caseId: "wp2423_merchant_data" }, async (context) => {
+    const admin = new Client(context.clientConfig);
+    const tool = new Client(context.clientConfig);
+    await admin.connect();
+    await tool.connect();
+    const out = await mkdtemp(path.join(tmpdir(), "merchant-export-"));
+    try {
+      // Before the database clock: audit records are never dated after they are recorded.
+      const now = Date.now() - 10 * 60_000;
+      const retainedUntil = `${new Date(now).getUTCFullYear() + 7}-12-31`;
+      await seedMerchant(admin, A, { pausedAt: now - 2 * DAY, now });
+      await seedMerchant(admin, B, { pausedAt: null, now });
+      // A table still open at A's first Store.
+      const table = A.n(0x40),
+        party = A.n(0x41);
+      await admin.query("SET session_replication_role = replica");
+      const started = ms(now - 3_600_000);
+      const partySnapshot = (phase) => ({
+        diningSessionReference: party,
+        brandReference: A.brandReference,
+        storeReference: A.stores[0].ref,
+        tableReference: table,
+        tableAssignmentVersion: 1,
+        phase,
+        version: 1,
+        startedByActorReference: A.staff,
+        startedAt: started,
+        hostParticipantReference: null,
+      });
+      await admin.query(
+        "INSERT INTO rms_dining.dining_session (session_id,tenant_id,brand_id,store_id,table_id,version,phase,session_snapshot,started_at) VALUES ($1,$2,$3,$4,$5,1,'Active',$6,$7)",
+        [
+          party,
+          A.tenantReference,
+          A.brandReference,
+          A.stores[0].ref,
+          table,
+          partySnapshot("Active"),
+          started,
+        ],
+      );
+      await admin.query("SET session_replication_role = origin");
+
+      const tables = await readMerchantTables(admin);
+      assert.ok(tables.length > 400, "every merchant table is covered: " + tables.length);
+      const exportRole = merchantExportRoleName(context.databaseName);
+      const retireRole = merchantRetireRoleName(context.databaseName);
+      const key = randomBytes(32);
+      const merchantA = { tenantReference: A.tenantReference, brandReference: A.brandReference };
+      const merchantB = { tenantReference: B.tenantReference, brandReference: B.brandReference };
+      let next = 0x5000;
+      const nextReference = () => id(next++);
+      const common = { client: tool, operator: "TEST Operator", nextReference };
+      const B0 = await fingerprint(admin, tables, B);
+
+      // ---- Export A.
+      const exported = await exportMerchantData({
+        ...common,
+        role: exportRole,
+        merchant: merchantA,
+        key,
+        out,
+        reason: "TEST: owner asked for their data",
+        now: () => now,
+        fetchSize: 3,
+      });
+      assert.equal(exported.status, "Exported");
+      const plainManifest = await readFile(exported.manifest);
+      assert.equal(sha(plainManifest), exported.manifestSha256);
+      const decrypted = path.join(out, "archive.tar");
+      await decryptFile(exported.archive, decrypted, key, path.basename(exported.archive, ".enc"));
+      const archive = await readArchive(decrypted);
+      assert.ok(archive.has("README.txt"));
+      assert.deepEqual(Buffer.from(archive.get("manifest.json")), plainManifest);
+      const manifest = JSON.parse(plainManifest.toString("utf8"));
+      assert.equal(manifest.merchant.brandCode, A.code);
+      assert.deepEqual(
+        manifest.merchant.stores.map((store) => store.storeReference),
+        A.stores.map((store) => store.ref),
+      );
+      assert.equal(manifest.tables.length, tables.length);
+      let all = "";
+      for (const entry of manifest.tables) {
+        const body = archive.get(entry.file);
+        assert.ok(body, "archived: " + entry.file);
+        assert.equal(sha(body), entry.sha256, entry.file);
+        const lines = body.toString("utf8").split("\n").filter(Boolean);
+        assert.equal(lines.length, entry.rows, entry.file);
+        all += body.toString("utf8");
+      }
+      const rowsOf = (name) =>
+        archive
+          .get(`tables/${name}.jsonl`)
+          .toString("utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line));
+      // Orders of both Stores, contacts still held, staff, members (last 4 only), audit, Stores.
+      assert.deepEqual(rowsOf("rms_ordering.order_header").length, 2);
+      assert.ok(all.includes(A.phone), "the guest contacts still held are the merchant's");
+      assert.equal(rowsOf("bop_membership.member_profile_version").length, 2);
+      assert.equal(rowsOf("rms_loyalty.loyalty_member_contact")[0].phone_last4, A.phone.slice(-4));
+      assert.equal("phone_ciphertext" in rowsOf("rms_loyalty.loyalty_member_contact")[0], false);
+      assert.equal("pin_hash" in rowsOf("bop_identity.staff_pin_credential")[0], false);
+      assert.equal(rowsOf("bop_identity.staff_pin_credential").length, 2);
+      assert.equal(rowsOf("platform_audit.audit_record").length, 1);
+      assert.equal(rowsOf("bop_tenant.store_reference_projection").length, 2);
+      assert.equal(rowsOf("bop_tenant.brand")[0].code, A.code);
+      // Nothing of merchant B anywhere in A's archive.
+      for (const value of [B.brandReference, B.stores[0].ref, B.code, B.phone, B.order, B.staff])
+        assert.equal(all.includes(value), false, "B's " + value + " is not in A's export");
+      const exportAudit = await admin.query(
+        "SELECT actor_type,actor_reference::text AS actor,after_summary_json AS after_summary FROM platform_audit.audit_record WHERE brand_id=$1 AND action_code='MERCHANT_DATA_EXPORTED'",
+        [A.brandReference],
+      );
+      assert.equal(exportAudit.rows.length, 1);
+      assert.equal(exportAudit.rows[0].after_summary.manifestSha256, exported.manifestSha256);
+      assert.equal(exportAudit.rows[0].actor, MERCHANT_DATA_OPERATOR_ACTOR);
+      // The export role reads only: no write on any merchant table but the audit append.
+      const exportWrites = await admin.query(
+        "SELECT DISTINCT table_schema||'.'||table_name AS t FROM information_schema.role_table_grants WHERE grantee=$1 AND privilege_type<>'SELECT' ORDER BY 1",
+        [exportRole],
+      );
+      assert.deepEqual(
+        exportWrites.rows.map((row) => row.t),
+        ["platform_audit.audit_chain_head", "platform_audit.audit_record"],
+      );
+      assert.deepEqual(await fingerprint(admin, tables, B), B0, "exporting A changes nothing of B");
+
+      // ---- Refusals, in plain words, changing nothing.
+      const A1 = await fingerprint(admin, tables, A);
+      const retire = (overrides) =>
+        retireMerchantData({
+          ...common,
+          role: retireRole,
+          merchant: merchantA,
+          exportManifest: exported.manifest,
+          reason: "TEST: merchant closed",
+          now: () => now,
+          ...overrides,
+        });
+      const refused = async (promise, reason) => {
+        await assert.rejects(promise, (error) => {
+          assert.ok(error instanceof MerchantDataError, String(error?.stack ?? error));
+          assert.equal(error.kind, "Refused");
+          assert.equal(error.reason, reason, error.message);
+          assert.match(error.message, /\p{Script=Han}/u);
+          assert.doesNotMatch(error.message, /[0-9a-f]{8}-[0-9a-f]{4}-7/u);
+          return true;
+        });
+      };
+      await refused(retire({}), "open-tables");
+      await admin.query("SET session_replication_role = replica");
+      await admin.query(
+        "UPDATE rms_dining.dining_session SET phase='Closed',session_snapshot=$2 WHERE session_id=$1",
+        [party, partySnapshot("Closed")],
+      );
+      await admin.query("SET session_replication_role = origin");
+      const A2 = await fingerprint(admin, tables, A);
+      await refused(retire({ now: () => now - DAY - 3_600_000 }), "paused-too-recently");
+      const tampered = path.join(out, "tampered.manifest.json");
+      await writeFile(tampered, Buffer.concat([plainManifest, Buffer.from(" ")]));
+      await refused(retire({ exportManifest: tampered }), "export-mismatch");
+      await refused(retire({ apply: true, confirm: B.code }), "confirm-mismatch");
+      await refused(
+        retire({ merchant: merchantB, exportManifest: exported.manifest }),
+        "not-paused",
+      );
+      assert.deepEqual(await fingerprint(admin, tables, A), A2, "a refusal changes nothing");
+      assert.deepEqual(changedTables(A1, A2), ["rms_dining.dining_session"]);
+
+      // ---- Dry run: counts, rolled back.
+      const planned = await retire({});
+      assert.equal(planned.status, "Planned");
+      assert.deepEqual(planned.removed, {
+        guestContacts: 2,
+        guestVisitsEnded: 2,
+        membersLeft: 1,
+        memberCodesDeleted: 1,
+        staffNamesRemoved: 2,
+        membershipsEnded: 1,
+        storePlacesEnded: 2,
+        pinsCleared: 2,
+        tabletsRevoked: 2,
+        staffSignInsEnded: 2,
+        invitationsWithdrawn: 2,
+        storesArchived: 2,
+      });
+      assert.equal(planned.retentionUntil, retainedUntil);
+      assert.deepEqual(await fingerprint(admin, tables, A), A2, "a dry run changes nothing");
+
+      // ---- Retire A.
+      // Two operators at once: one retires, the other waits and finds it retired.
+      const second = new Client(context.clientConfig);
+      await second.connect();
+      let results;
+      try {
+        results = await Promise.all([
+          retire({ apply: true, confirm: A.code }),
+          retire({ apply: true, confirm: A.code, client: second }),
+        ]);
+      } finally {
+        await second.end();
+      }
+      assert.deepEqual(results.map((result) => result.status).sort(), [
+        "AlreadyRetired",
+        "Retired",
+      ]);
+      const retired = results.find((result) => result.status === "Retired");
+      assert.deepEqual(retired.removed, planned.removed);
+      const A3 = await fingerprint(admin, tables, A);
+      assert.deepEqual(changedTables(A2, A3), [
+        "bop_identity.authentication_session",
+        "bop_identity.guest_session",
+        "bop_identity.staff_pin_credential",
+        "bop_identity.store_sign_in_device",
+        "bop_identity.store_staff_invitation",
+        "bop_membership.member_profile_erasure",
+        "bop_membership.member_profile_version",
+        "bop_membership.membership",
+        "bop_membership.store_assignment",
+        "bop_tenant.brand",
+        "bop_tenant.store",
+        "bop_tenant.store_reference_generation",
+        "bop_tenant.store_reference_projection",
+        "platform_audit.audit_chain_head",
+        "platform_audit.audit_record",
+        "rms_loyalty.loyalty_account",
+        "rms_loyalty.loyalty_member_contact",
+        "rms_loyalty.loyalty_member_session",
+        "rms_loyalty.loyalty_phone_challenge",
+        "rms_loyalty.loyalty_points_transaction",
+        "rms_ordering.checkout_contact_redaction",
+        "rms_ordering.checkout_details_record",
+      ]);
+      // Merchant B: every table exactly as before.
+      assert.deepEqual(await fingerprint(admin, tables, B), B0, "retiring A changes nothing of B");
+
+      // Kept: orders, the earlier ledger entry and the earlier audit record, unchanged.
+      const kept = await admin.query(
+        "SELECT (SELECT count(*)::int FROM rms_ordering.order_header WHERE brand_id=$1) AS orders,(SELECT count(*)::int FROM rms_loyalty.loyalty_points_transaction WHERE brand_id=$1 AND type='Earn') AS earned,(SELECT count(*)::int FROM platform_audit.audit_record WHERE brand_id=$1 AND action_code='ORDER_ACCEPTED') AS audit",
+        [A.brandReference],
+      );
+      assert.deepEqual(kept.rows[0], { orders: 2, earned: 1, audit: 1 });
+      // Removed: contacts, member phone, staff names; each with evidence that holds no value.
+      const text = async (sql) =>
+        (await admin.query(sql, [A.brandReference])).rows.map((row) => JSON.stringify(row)).join();
+      const remaining = await text(
+        "SELECT snapshot_json FROM rms_ordering.checkout_details_record WHERE brand_id=$1",
+      );
+      assert.equal(remaining.includes(A.phone), false);
+      assert.equal(remaining.includes("@example.com"), false);
+      const redactions = await admin.query(
+        "SELECT policy_code,removed_by_actor_id::text AS actor FROM rms_ordering.checkout_contact_redaction WHERE brand_id=$1",
+        [A.brandReference],
+      );
+      assert.deepEqual(
+        redactions.rows,
+        A.stores.map(() => ({
+          policy_code: "MERCHANT_RETIRED",
+          actor: MERCHANT_DATA_OPERATOR_ACTOR,
+        })),
+      );
+      assert.equal(
+        (
+          await admin.query("SELECT 1 FROM rms_loyalty.loyalty_member_contact WHERE brand_id=$1", [
+            A.brandReference,
+          ])
+        ).rows.length,
+        0,
+      );
+      const account = await admin.query(
+        "SELECT a.status,a.available_points,(SELECT reason_code FROM rms_loyalty.loyalty_points_transaction t WHERE t.account_id=a.account_id AND t.type='Expire') AS expired FROM rms_loyalty.loyalty_account a WHERE brand_id=$1",
+        [A.brandReference],
+      );
+      assert.deepEqual(account.rows, [
+        { status: "Closed", available_points: "0", expired: "LEFT_PROGRAM" },
+      ]);
+      const names = await admin.query(
+        "SELECT DISTINCT display_name FROM bop_membership.member_profile_version WHERE brand_id=$1",
+        [A.brandReference],
+      );
+      assert.deepEqual(names.rows, [{ display_name: "已删除的员工" }]);
+      const access = await admin.query(
+        "SELECT (SELECT array_agg(DISTINCT status) FROM bop_identity.store_sign_in_device WHERE brand_id=$1) AS tablets,(SELECT array_agg(DISTINCT status) FROM bop_identity.staff_pin_credential WHERE brand_id=$1 AND pin_hash IS NULL) AS pins,(SELECT array_agg(DISTINCT status) FROM bop_identity.store_staff_invitation WHERE brand_id=$1) AS invitations,(SELECT array_agg(DISTINCT status) FROM bop_identity.guest_session WHERE brand_id=$1) AS guests,(SELECT array_agg(DISTINCT lifecycle) FROM bop_membership.membership WHERE brand_id=$1) AS memberships,(SELECT lifecycle FROM bop_tenant.brand WHERE brand_id=$1) AS brand,(SELECT array_agg(DISTINCT lifecycle) FROM bop_tenant.store WHERE brand_id=$1) AS stores",
+        [A.brandReference],
+      );
+      assert.deepEqual(access.rows[0], {
+        tablets: ["Revoked"],
+        pins: ["Reset"],
+        invitations: ["Revoked"],
+        guests: ["Revoked"],
+        memberships: ["Ended"],
+        brand: "Archived",
+        stores: ["Archived"],
+      });
+      const retiredAudit = await admin.query(
+        "SELECT after_summary_json AS after_summary FROM platform_audit.audit_record WHERE brand_id=$1 AND action_code='MERCHANT_RETIRED'",
+        [A.brandReference],
+      );
+      assert.equal(retiredAudit.rows.length, 1);
+      assert.equal(retiredAudit.rows[0].after_summary.retentionUntil, retainedUntil);
+      assert.equal(
+        retiredAudit.rows[0].after_summary.exportManifestSha256,
+        exported.manifestSha256,
+      );
+      assert.equal(JSON.stringify(retiredAudit.rows[0].after_summary).includes(A.phone), false);
+
+      // The retire role holds exactly the listed privileges.
+      const granted = await admin.query(
+        "SELECT table_schema||'.'||table_name AS t,privilege_type AS p FROM information_schema.role_table_grants WHERE grantee=$1 UNION SELECT table_schema||'.'||table_name,privilege_type FROM information_schema.column_privileges WHERE grantee=$1 ORDER BY 1,2",
+        [retireRole],
+      );
+      const listed = new Set(
+        merchantRetireGrants.flatMap(([t, privileges]) =>
+          privileges.split(",").map((p) => t + " " + p),
+        ),
+      );
+      for (const row of granted.rows)
+        assert.ok(listed.has(row.t + " " + row.p), "listed: " + row.t + " " + row.p);
+      // Erasure evidence and profiles stay append-only, even for the retire role.
+      for (const sql of [
+        "UPDATE bop_membership.member_profile_version SET display_name='Someone' WHERE brand_id=$1",
+        "DELETE FROM bop_membership.member_profile_erasure WHERE brand_id=$1",
+        "UPDATE bop_tenant.brand SET lifecycle='Active',version=version+1 WHERE brand_id=$1",
+      ]) {
+        await tool.query("BEGIN");
+        try {
+          await tool.query(`SET LOCAL ROLE ${retireRole}`);
+          await tool.query("SELECT set_config('bop.brand_id',$1,true)", [A.brandReference]);
+          await assert.rejects(
+            tool.query(sql, [A.brandReference]),
+            /append-only|terminal|permission denied/u,
+          );
+        } finally {
+          await tool.query("ROLLBACK");
+        }
+      }
+
+      // ---- Again: already retired, nothing written.
+      const again = await retire({ apply: true, confirm: A.code, now: () => now + 1000 });
+      assert.equal(again.status, "AlreadyRetired");
+      assert.deepEqual(await fingerprint(admin, tables, A), A3);
+
+      // ---- Kept records can still be exported (e.g. for a CRA review), without the contacts.
+      const later = await exportMerchantData({
+        ...common,
+        role: exportRole,
+        merchant: merchantA,
+        key,
+        out,
+        reason: "TEST: records request",
+        now: () => now + 2000,
+      });
+      const laterFile = path.join(out, "later.tar");
+      await decryptFile(later.archive, laterFile, key, path.basename(later.archive, ".enc"));
+      const laterArchive = await readArchive(laterFile);
+      const laterText = [...laterArchive.values()].map((bytes) => bytes.toString("utf8")).join();
+      assert.equal(laterText.includes(A.phone), false);
+      assert.ok(laterText.includes(A.order));
+      assert.deepEqual(await fingerprint(admin, tables, B), B0);
+    } finally {
+      await rm(out, { recursive: true, force: true });
+      await tool.end();
+      await admin.end();
+    }
+  });
+});
