@@ -68,6 +68,24 @@ describe("DEC-BRAND-MULTI-STORE-ONE-INSTALLATION: staff requests go to their Ses
     expect(handler).toBe(only);
     expect(resolve).not.toHaveBeenCalled();
   });
+  it("batch 81: with no other Store served now, a Session of another Store still gets no data", async () => {
+    const bound = new Map([
+      ["first-session", store(1)],
+      ["retired-session", store(2)],
+    ]);
+    const handler = createMerchantStoreRouting({
+      primaryStoreReference: store(1),
+      routers: new Map([[store(1), router("first")]]),
+      resolve: async (cookie) => bound.get(String(cookie)) ?? null,
+      multiStore: true,
+    });
+    expect((await call(handler, "first-session")).body).toEqual({ served: "first" });
+    expect((await call(handler)).body).toEqual({ served: "first" });
+    const refused = await call(handler, "retired-session");
+    expect(refused.status).toBe(403);
+    expect(refused.body).toEqual({ code: "MERCHANT_STORE_NOT_SERVED" });
+    expect(refused.headers["Cache-Control"]).toBe("no-store");
+  });
   it("routes by the Store the server bound to the Session; signed out goes to the first Store", async () => {
     const bound = new Map([
       ["first-session", store(1)],

@@ -71,11 +71,17 @@ export function createMerchantStoreRouting(options: {
   readonly resolve: (sessionCookie: unknown) => Promise<string | null>;
   readonly resolveDevice?: (deviceCookie: unknown) => Promise<string | null>;
   readonly onUnexpected?: (error: unknown) => void;
+  /**
+   * WP-2423 batch 81: the installation lists other Stores (stores.json), even if none of them is
+   * served now (retired, or not started). A Session bound to one of them still gets no data from
+   * the first Store's routes, so each request is still routed by its Session.
+   */
+  readonly multiStore?: boolean;
 }): RequestHandler {
   const primary = options.routers.get(options.primaryStoreReference);
   if (primary === undefined) throw new Error("MERCHANT_STORE_ROUTING_INVALID");
   // A single-Store installation reads nothing extra per request.
-  if (options.routers.size === 1) return primary;
+  if (options.routers.size === 1 && options.multiStore !== true) return primary;
   return (request: Request, response: Response, next: NextFunction) => {
     // Segment 7: another Store's summary is read by that Store's composition, which authorizes
     // the person at that Store itself; a Store this installation does not serve gets no data.

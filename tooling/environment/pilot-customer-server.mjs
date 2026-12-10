@@ -566,17 +566,35 @@ export async function startInternalCustomerServer({
     const reportRouting = createMerchantRequestReporter({
       event: "PILOT_MERCHANT_STORE_ROUTING_UNAVAILABLE",
     });
-    // Made once, when a second Store is first served (a single Store never needs it).
+    // Made once, when another Store is first listed (a single Store never needs it).
     let resolveSessionStore = null;
     const retiredRouting = () => (retiredNow.size === 0 ? {} : { retiredPublicStores: retiredNow });
+    // A request goes to the composition of the Store its Session is bound to (server-side).
+    const staffRouting = () =>
+      createMerchantStoreRouting({
+        primaryStoreReference: resources.scope.storeReference,
+        routers,
+        resolve: (resolveSessionStore ??= createMerchantSessionStoreResolver(merchant.persistence)),
+        ...(merchant.bff.staffPin === undefined
+          ? {}
+          : { resolveDevice: merchant.bff.staffPin.storeOfDevice }),
+        // Every request asks this first, so a broken read is one line a minute, not one per poll.
+        onUnexpected: (error) => reportRouting("/store-routing", error),
+        // Batch 81: stores.json lists other Stores, so a Session of one of them (retired, or not
+        // started) is refused here even when this Store is the only one served now.
+        multiStore: multiStoreNow,
+      });
     /** Every routing from the Stores served now; requests already routed keep what they had. */
     const route = () => {
       // M02 (v15 07b7a1b7): every other Store in stores.json failed to start, so only this one is
       // served; a scan of one of the others is still a retryable outage, never this Store's refusal.
       if (served.length === 0) {
-        staffRoutes = merchantRouter;
         routers.clear();
         ports.clear();
+        routers.set(resources.scope.storeReference, merchantRouter);
+        // Batch 81: another merchant's staff still holding a Session after their Store retired
+        // never reach this Store's composition (MERCHANT_STORE_NOT_SERVED, no data).
+        staffRoutes = multiStoreNow ? staffRouting() : merchantRouter;
         customerStore = multiStoreNow
           ? createStoreRouting({
               stores: [routedStore(resources)],
@@ -598,17 +616,7 @@ export async function startInternalCustomerServer({
         ...retiredRouting(),
       });
       callbackStore = callbackRouting(all);
-      // A request goes to the composition of the Store its Session is bound to (server-side).
-      staffRoutes = createMerchantStoreRouting({
-        primaryStoreReference: resources.scope.storeReference,
-        routers,
-        resolve: (resolveSessionStore ??= createMerchantSessionStoreResolver(merchant.persistence)),
-        ...(merchant.bff.staffPin === undefined
-          ? {}
-          : { resolveDevice: merchant.bff.staffPin.storeOfDevice }),
-        // Every request asks this first, so a broken read is one line a minute, not one per poll.
-        onUnexpected: (error) => reportRouting("/store-routing", error),
-      });
+      staffRoutes = staffRouting();
     };
     route();
     /** Batch 79: a Store no longer served leaves every routing now; its own work drains first. */
