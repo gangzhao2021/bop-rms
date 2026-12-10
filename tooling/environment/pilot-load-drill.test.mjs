@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  assignKitchenDisplays,
   createDrillRecorder,
   drillBudget,
   drillDigest,
+  isTestPickupContact,
   kitchenDisplayForms,
   loadDrillTargets,
   parseDrill,
@@ -41,9 +43,30 @@ describe("batch 81 load drill: what it may run against", () => {
     expect(() => parseDrill(drillText({ pickupContact: { name: "Ann Lee" } }))).toThrow(
       expect.objectContaining({ reason: "pickup-contact-not-test" }),
     );
-    expect(
-      parseDrill(drillText({ pickupContact: { name: "TEST drill guest" } })).pickupContact,
-    ).toEqual({ name: "TEST drill guest" });
+    const contact = { name: "TEST drill guest", channel: "Phone", value: "+14165550123" };
+    expect(parseDrill(drillText({ pickupContact: contact })).pickupContact).toEqual(contact);
+  });
+  // Review of batch 81: every field of the contact is a TEST one, not only its name.
+  it("takes only a pickup contact that is TEST in every field", () => {
+    const test = { name: "TEST drill guest", channel: "Email", value: "drill@guest.test" };
+    expect(isTestPickupContact(test)).toBe(true);
+    expect(isTestPickupContact({ ...test, value: "drill@example.com" })).toBe(true);
+    expect(isTestPickupContact({ ...test, channel: "Phone", value: "+16475550199" })).toBe(true);
+    for (const bad of [
+      { name: "TEST drill guest" },
+      { ...test, value: "ann.lee@gmail.com" },
+      { ...test, value: "ann@test.example.ca" },
+      { ...test, channel: "Phone", value: "+14165551234" },
+      { ...test, channel: "Phone", value: "4165550123" },
+      { ...test, channel: "Sms" },
+      { ...test, name: "Ann Lee" },
+      { ...test, note: "x" },
+    ]) {
+      expect(isTestPickupContact(bad)).toBe(false);
+      expect(() => parseDrill(drillText({ pickupContact: bad }))).toThrow(
+        expect.objectContaining({ reason: "pickup-contact-not-test" }),
+      );
+    }
   });
   it("runs only after the dry run, against the named InternalTest database, by an operator", () => {
     expect(
@@ -147,8 +170,11 @@ describe("batch 81 load drill: the budget and the numbers", () => {
 });
 
 /** The guest and staff routes the drill uses, answering as the entry does (TEST values only). */
-function fakeEntry({ refuse = null } = {}) {
+function fakeEntry({ refuse = null, storeOf = () => UUID(20) } = {}) {
   const calls = [];
+  // A kitchen sign-in's session is for the Store its form names (`storeOf`), by its cookie.
+  const sessions = new Map();
+  const sessionStore = (cookie) => sessions.get(cookie) ?? null;
   const json = (status, value, headers = {}) => ({ status, headers, text: JSON.stringify(value) });
   const call = async (pathname, method, body, headers) => {
     calls.push({ pathname, method, body: body === null ? null : body, headers });
@@ -206,13 +232,23 @@ function fakeEntry({ refuse = null } = {}) {
       return json(201, { session: { checkoutSessionReference: UUID(8) } });
     if (pathname.endsWith("/payment-intents") || pathname.endsWith("/simulation-confirm"))
       return json(201, { payment: {} });
-    if (pathname === "/merchant/internal-test/login")
+    if (pathname === "/merchant/internal-test/login") {
+      const form = new globalThis.URLSearchParams(body);
+      const store = storeOf(form.get("store"), form.get("staffSelector"));
+      if (store === null) return json(503, { error: "retry_later" });
+      const cookie = "m" + (sessions.size + 1);
+      sessions.set("__Host-bop-merchant=" + cookie, store);
       return {
         status: 303,
-        headers: { "set-cookie": ["__Host-bop-merchant=m1; Path=/"] },
+        headers: { "set-cookie": [`__Host-bop-merchant=${cookie}; Path=/`] },
         text: "",
       };
-    if (pathname === "/merchant/session") return json(200, { csrf: "s".repeat(43) });
+    }
+    if (pathname === "/merchant/session")
+      return json(200, {
+        csrf: "s".repeat(43),
+        workspace: { selectedScope: { storeReference: sessionStore(headers?.cookie) } },
+      });
     if (pathname === "/merchant/kitchen/query") return json(200, { items: [] });
     return json(404, {});
   };
@@ -306,6 +342,25 @@ describe("batch 81 load drill: a guest's visit and a kitchen display", () => {
       { store: "1", selector: "kitchen-1" },
       { store: "2", selector: "kitchen-3" },
     ]);
+    // A single-Store page draws its one kitchen start without a Store choice.
+    const single = `<form method="post" action="/merchant/internal-test/login">${hidden}<input type="hidden" name="purpose" value="KitchenDisplay"><button name="staffSelector" value="kitchen-1" type="submit">x</button></form>`;
+    expect(kitchenDisplayForms(single)).toEqual([{ store: null, selector: "kitchen-1" }]);
+  });
+  // Review of batch 81: each drilled Store's kitchen display is the one whose session is for that
+  // Store, never the first forms on the page; a Store none is for is named.
+  it("gives each drilled Store the kitchen display whose session is for it", async () => {
+    const byPlace = { 1: UUID(30), 2: UUID(31), 3: UUID(32), 4: null };
+    const { call } = fakeEntry({ storeOf: (store) => byPlace[store] });
+    const targets = [
+      { relative: "stores/tea", profile: { binding: { storeReference: UUID(32) } } },
+      { relative: "stores/hotpot", profile: { binding: { storeReference: UUID(33) } } },
+      { relative: ".", profile: { binding: { storeReference: UUID(30) } } },
+    ];
+    const forms = ["1", "2", "3", "4"].map((store) => ({ store, selector: "k" + store }));
+    const kitchen = await assignKitchenDisplays({ call, forms, targets });
+    expect(kitchen.displays.map((display) => display.relative)).toEqual([".", "stores/tea"]);
+    expect(kitchen.missing).toEqual(["stores/hotpot"]);
+    expect(kitchen.refused).toBe(1);
   });
 });
 
@@ -325,7 +380,11 @@ describe("batch 81 load drill: every Store at once", () => {
       targets: [{ relative: "." }, { relative: "stores/tea" }],
       call,
       pickupToken: async () => "q",
-      kitchenForms: [{ store: "1", selector: "k" }],
+      kitchen: {
+        displays: [{ relative: "stores/tea", cookie: "__Host-bop-merchant=m1", csrf: "s" }],
+        missing: ["."],
+        refused: 0,
+      },
       queryConnections: async () => counts.shift() ?? { api: 5 },
       budget: drillBudget({ plannedStores: 18, servedStores: 2 }),
       wait,
@@ -336,6 +395,11 @@ describe("batch 81 load drill: every Store at once", () => {
     expect(result.visits.paid).toBe(2);
     expect(result.visits.browsed).toBeGreaterThan(0);
     expect(result.steps.kitchenPoll.count).toBeGreaterThan(0);
+    expect(result).toMatchObject({
+      kitchenDisplays: 1,
+      storesWithoutKitchenDisplay: ["."],
+      kitchenSignInsRefused: 0,
+    });
     expect(result.connections.peak).toEqual({ api: 20, worker: 3 });
     expect(result.connections).toMatchObject({ apiWithinRoleLimit: true, apiWithinPlan: true });
     expect(result.budget.plannedStoresFit).toBe(true);

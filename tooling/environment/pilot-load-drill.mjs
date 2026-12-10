@@ -29,7 +29,9 @@ import { parsePilotRuntimeDirectory } from "./pilot-service.mjs";
  * - guests scan the Store's pickup code (the same signed code its poster carries) and read the
  *   menu; up to `ordersPerStore` of them also order one dish, quote, save the checkout
  *   details, start the payment and confirm it with the payment simulator (never a real card);
- * - one kitchen display per Store (its TEST kitchen sign-in) asks for its work every few seconds;
+ * - one kitchen display per Store asks for its work every few seconds: a TEST kitchen sign-in from
+ *   the staff page whose session is for that Store (shared DEMO identities); a Store none could be
+ *   signed in for is named in the result (`storesWithoutKitchenDisplay`), never polled as another;
  * - the api role's connections are counted every second (pg_stat_activity, counts only).
  *
  * Its orders are TEST orders of TEST Stores and are kept as every order is (append-only): unaccepted
@@ -71,6 +73,26 @@ export function uuidV7(now = Date.now(), random = randomBytes(10)) {
   return `${time.slice(0, 8)}-${time.slice(8, 12)}-7${hex.slice(0, 3)}-${variant}${hex.slice(4, 7)}-${hex.slice(7, 19)}`;
 }
 
+/**
+ * Review of batch 81: a drill's pickup contact is a TEST one in every field, never a person's: only
+ * `name`, `channel` and `value`; the name starts with TEST; an email is at a domain reserved for
+ * tests (RFC 2606/6761: `.test`, `.invalid`, `example.com|net|org`); a phone number is one of the
+ * North American numbers reserved for fiction (555-0100 to 555-0199).
+ */
+export function isTestPickupContact(contact) {
+  if (contact === null || typeof contact !== "object" || Array.isArray(contact)) return false;
+  const keys = Object.keys(contact).sort().join(",");
+  if (keys !== "channel,name,value") return false;
+  const { name, channel, value } = contact;
+  if (typeof name !== "string" || name.length > 120 || !/^TEST\b/u.test(name)) return false;
+  if (typeof value !== "string" || value.length > 254) return false;
+  if (channel === "Email")
+    return /^[a-z0-9._+-]{1,64}@(?:[a-z0-9-]{1,63}\.)*(?:[a-z0-9-]{1,63}\.(?:test|invalid)|example\.(?:com|net|org))$/iu.test(
+      value,
+    );
+  if (channel === "Phone") return /^\+1[2-9][0-9]{2}55501[0-9]{2}$/u.test(value);
+  return false;
+}
 /** The drill file: which Stores, how many guests, for how long. Unknown fields are refused. */
 export function parseDrill(text) {
   let value;
@@ -104,14 +126,7 @@ export function parseDrill(text) {
   )
     throw refuse("drill-invalid");
   const contact = value.pickupContact ?? null;
-  if (
-    contact !== null &&
-    (typeof contact !== "object" ||
-      Array.isArray(contact) ||
-      // Only a contact the drill file labels TEST: never a person's name or number.
-      !/^TEST\b/u.test(String(contact.name ?? "")))
-  )
-    throw refuse("pickup-contact-not-test");
+  if (contact !== null && !isTestPickupContact(contact)) throw refuse("pickup-contact-not-test");
   return Object.freeze({
     stores: Object.freeze([...value.stores]),
     durationSeconds: integer(value.durationSeconds, 300, 10, 3600),
@@ -411,7 +426,10 @@ export async function runGuestVisit({
   return captured === null ? "simulatedCapture" : "paid";
 }
 
-/** One kitchen display's sign-in forms on the TEST staff page: purpose, staff and Store choice. */
+/**
+ * The kitchen display sign-ins on the TEST staff page: one per Store choice (`store` is the page's
+ * position of the Store), or, on a single-Store page, its one start (`store` null).
+ */
 export function kitchenDisplayForms(html) {
   const forms = [];
   for (const match of String(html).matchAll(
@@ -419,26 +437,19 @@ export function kitchenDisplayForms(html) {
   )) {
     const form = match[1];
     if (!form.includes('name="purpose" value="KitchenDisplay"')) continue;
-    const store = /name="store" value="([1-9][0-9]?)"/u.exec(form)?.[1];
+    const store = /name="store" value="([1-9][0-9]?)"/u.exec(form)?.[1] ?? null;
     const selector = /name="staffSelector" value="([^"]{1,80})"/u.exec(form)?.[1];
-    if (store !== undefined && selector !== undefined && !forms.some((f) => f.store === store))
+    if (selector !== undefined && !forms.some((f) => f.store === store))
       forms.push({ store, selector });
   }
   return forms;
 }
 
-/** A kitchen display signed in with its TEST kitchen sign-in, asking for its work until `until`. */
-export async function runKitchenDisplay({
-  call,
-  form,
-  record,
-  until,
-  intervalMs,
-  wait = delay,
-  clock = Date.now,
-  now = () => globalThis.performance.now(),
-}) {
-  const store = "kitchen-" + form.store;
+/**
+ * One kitchen display signed in from a form: its cookie, CSRF value and the Store the session is
+ * for (as the session itself says), or null when the sign-in or the session read is refused.
+ */
+export async function signInKitchenDisplay({ call, form }) {
   const login = await call(
     "/merchant/internal-test/login",
     "POST",
@@ -446,26 +457,72 @@ export async function runKitchenDisplay({
       confirmation: "DEMO_STAFF_LOGIN",
       purpose: "KitchenDisplay",
       staffSelector: form.selector,
-      store: form.store,
+      ...(form.store === null ? {} : { store: form.store }),
     }).toString(),
     { "content-type": "application/x-www-form-urlencoded" },
   ).catch(() => null);
   const cookie = cookieOf(login?.headers, "__Host-bop-merchant");
-  if (login?.status !== 303 || cookie === null) {
-    record(store, "kitchenPoll", 0, "sign-in-refused");
-    return;
-  }
+  if (login?.status !== 303 || cookie === null) return null;
   const session = await call("/merchant/session", "GET", null, { cookie }).catch(() => null);
-  let csrf;
+  let value;
   try {
-    csrf = JSON.parse(session?.text ?? "null")?.csrf ?? null;
+    value = JSON.parse(session?.text ?? "null");
   } catch {
-    csrf = null;
+    value = null;
   }
-  if (typeof csrf !== "string") {
-    record(store, "kitchenPoll", 0, "sign-in-refused");
-    return;
+  const csrf = value?.csrf;
+  const storeReference = value?.workspace?.selectedScope?.storeReference;
+  if (session?.status !== 200 || typeof csrf !== "string" || typeof storeReference !== "string")
+    return null;
+  return { cookie, csrf, storeReference };
+}
+
+/**
+ * Review of batch 81: each drilled Store's own kitchen display. Every form is signed in once and
+ * kept only when its session is for a drilled Store that has none yet (matched by the Store's
+ * reference from its profile, never by place on the page). The Stores left without one are named,
+ * and so are the sign-ins refused (DEMO identities are shared: a refusal is a finding, not a fault
+ * of the drill).
+ */
+export async function assignKitchenDisplays({ call, forms, targets }) {
+  const wanted = new Map(
+    targets.map((target) => [target.profile?.binding?.storeReference, target.relative]),
+  );
+  const displays = [];
+  let refused = 0;
+  for (const form of forms) {
+    if (displays.length === targets.length) break;
+    const signedIn = await signInKitchenDisplay({ call, form });
+    if (signedIn === null) {
+      refused += 1;
+      continue;
+    }
+    const relative = wanted.get(signedIn.storeReference);
+    if (relative === undefined || displays.some((display) => display.relative === relative))
+      continue;
+    displays.push({ relative, cookie: signedIn.cookie, csrf: signedIn.csrf });
   }
+  return Object.freeze({
+    displays,
+    missing: targets
+      .map((target) => target.relative)
+      .filter((relative) => !displays.some((display) => display.relative === relative)),
+    refused,
+  });
+}
+
+/** A drilled Store's kitchen display, signed in, asking for its work until `until`. */
+export async function runKitchenDisplay({
+  call,
+  display,
+  record,
+  until,
+  intervalMs,
+  wait = delay,
+  clock = Date.now,
+  now = () => globalThis.performance.now(),
+}) {
+  const store = "kitchen:" + display.relative;
   const body = JSON.stringify({
     kind: "List",
     filters: {
@@ -482,8 +539,8 @@ export async function runKitchenDisplay({
     const started = now();
     try {
       const response = await call("/merchant/kitchen/query", "POST", body, {
-        cookie,
-        "x-bop-csrf": csrf,
+        cookie: display.cookie,
+        "x-bop-csrf": display.csrf,
         "content-type": "application/json",
       });
       record(store, "kitchenPoll", now() - started, String(response.status));
@@ -528,7 +585,7 @@ export async function runLoadDrill({
   targets,
   call,
   pickupToken,
-  kitchenForms,
+  kitchen = { displays: [], missing: [], refused: 0 },
   queryConnections,
   budget,
   wait = delay,
@@ -561,10 +618,10 @@ export async function runLoadDrill({
       }
     });
   });
-  const kitchens = kitchenForms.map((form) =>
+  const kitchens = kitchen.displays.map((display) =>
     runKitchenDisplay({
       call,
-      form,
+      display,
       record,
       until,
       intervalMs: drill.kitchenPollMs,
@@ -582,7 +639,10 @@ export async function runLoadDrill({
     startedAt: new Date(startedAt).toISOString(),
     endedAt: new Date(clock()).toISOString(),
     stores: targets.length,
-    kitchenDisplays: kitchenForms.length,
+    kitchenDisplays: kitchen.displays.length,
+    // The drilled Stores no kitchen display could be signed in for, and the sign-ins refused.
+    storesWithoutKitchenDisplay: [...kitchen.missing],
+    kitchenSignInsRefused: kitchen.refused,
     drill: {
       durationSeconds: drill.durationSeconds,
       guestsPerStore: drill.guestsPerStore,
@@ -737,7 +797,11 @@ async function main(args) {
     return tokens.get(target.relative);
   };
   const staffPage = await call("/merchant/internal-test/staff");
-  const kitchenForms = kitchenDisplayForms(staffPage.text).slice(0, targets.length);
+  const kitchen = await assignKitchenDisplays({
+    call,
+    forms: kitchenDisplayForms(staffPage.text),
+    targets,
+  });
   const { createRequire } = await import("node:module");
   const { Client } = createRequire(
     new URL("../../packages/database/package.json", import.meta.url),
@@ -774,7 +838,7 @@ async function main(args) {
       targets,
       call,
       pickupToken,
-      kitchenForms,
+      kitchen,
       queryConnections,
       budget: { ...budget, roleLimitNow: measuredLimit },
     });
