@@ -116,6 +116,8 @@ describe("customer entry browser boundary", () => {
       }).start();
     await expect(start()).resolves.toMatchObject({ kind: "Established" });
     expect(onEntered).toHaveBeenCalledTimes(1);
+    // Batch 81: with the entered Store, so a form known to be its own stays meanwhile.
+    expect(onEntered).toHaveBeenCalledWith(established.publicStoreReference);
     await expect(start()).resolves.toEqual({ kind: "EntryUnavailable" });
     await expect(start()).resolves.toEqual({ kind: "CommandFailed" });
     expect(onEntered).toHaveBeenCalledTimes(1);

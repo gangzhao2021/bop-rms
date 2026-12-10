@@ -3,6 +3,7 @@ import { paymentConfiguration } from "./payment-configuration.js";
 import {
   loadRuntimePaymentConfiguration,
   paymentConfigurationPath,
+  rememberStartupPaymentStore,
   reloadStorePaymentConfiguration,
   resetRuntimePaymentConfiguration,
   runtimePaymentConfiguration,
@@ -335,6 +336,146 @@ describe("the payment form of the Store the guest entered", () => {
       ...noWait,
     });
     expect(paymentConfiguration()).toMatchObject({ publishableKey: "pk_test_Build1" });
+  });
+
+  // Batch 81: a busy moment never takes the card form from a guest of the Store whose form it is.
+  const publicA = "019a0000-0000-7000-8000-00000000000a";
+  const publicB = "019a0000-0000-7000-8000-00000000000b";
+  const keyOf = () => {
+    const form = paymentConfiguration();
+    return form?.mode === "stripe" ? form.publishableKey : null;
+  };
+  const never = () => answers(null, new TypeError("offline"), byStore, null);
+
+  it("one Store: entering it keeps its form while it is asked and when it can't answer", async () => {
+    vi.stubGlobal("window", { location: hosted });
+    await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(storeA) });
+    // The page loaded with a form and no visit: only a one-Store installation answers that.
+    rememberStartupPaymentStore(null);
+    let release: () => void = () => undefined;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetcher = never();
+    const reload = reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher,
+      enteredStore: publicA,
+      waitsMilliseconds: [1, 1, 1],
+      wait: () => waiting,
+    });
+    expect(keyOf()).toBe("pk_test_MerchantA");
+    release();
+    await reload;
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(keyOf()).toBe("pk_test_MerchantA");
+    // Its own later answer still replaces it, and it stays the only Store's.
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: answers({ ...storeA, publishableKey: "pk_test_MerchantA2" }),
+      enteredStore: publicA,
+      ...noWait,
+    });
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: never(),
+      enteredStore: publicA,
+      ...noWait,
+    });
+    expect(keyOf()).toBe("pk_test_MerchantA2");
+  });
+
+  it("several Stores: a form stays only for the Store it was read for, never for another", async () => {
+    vi.stubGlobal("window", { location: hosted });
+    await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(storeA) });
+    // The page restored a visit at A: the start-up form is A's.
+    rememberStartupPaymentStore(publicA);
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: never(),
+      enteredStore: publicA,
+      ...noWait,
+    });
+    expect(keyOf()).toBe("pk_test_MerchantA");
+    // B entered and B can't answer: no card form, never A's.
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: never(),
+      enteredStore: publicB,
+      ...noWait,
+    });
+    expect(paymentConfiguration()).toBeNull();
+    // B answered once: B's form stays for B, and goes when A is entered again.
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: answers(storeB),
+      enteredStore: publicB,
+      ...noWait,
+    });
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: never(),
+      enteredStore: publicB,
+      ...noWait,
+    });
+    expect(keyOf()).toBe("pk_test_MerchantB");
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: never(),
+      enteredStore: publicA,
+      ...noWait,
+    });
+    expect(paymentConfiguration()).toBeNull();
+  });
+
+  it("several Stores: the page loaded in none, so nothing is kept for the first Store entered", async () => {
+    vi.stubGlobal("window", { location: hosted });
+    await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(byStore) });
+    rememberStartupPaymentStore(null);
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: never(),
+      enteredStore: publicA,
+      ...noWait,
+    });
+    expect(paymentConfiguration()).toBeNull();
+  });
+
+  it("a Store not named (or not known) keeps nothing", async () => {
+    vi.stubGlobal("window", { location: hosted });
+    await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(storeA) });
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: never(),
+      enteredStore: publicA,
+      ...noWait,
+    });
+    // Never told whose the start-up form was.
+    expect(paymentConfiguration()).toBeNull();
+    await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(storeA) });
+    rememberStartupPaymentStore(null);
+    await reloadStorePaymentConfiguration({ location: hosted, fetcher: never(), ...noWait });
+    expect(paymentConfiguration()).toBeNull();
+  });
+
+  it("the start-up Store is not taken for a read started after the page loaded", async () => {
+    vi.stubGlobal("window", { location: hosted });
+    await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(storeA) });
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: answers(storeB),
+      enteredStore: publicB,
+      ...noWait,
+    });
+    // Too late: B's form was read for B, not "the only Store's".
+    rememberStartupPaymentStore(null);
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: never(),
+      enteredStore: publicA,
+      ...noWait,
+    });
+    expect(paymentConfiguration()).toBeNull();
   });
 
   it.each([

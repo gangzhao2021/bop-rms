@@ -63,6 +63,12 @@ interface RuntimeLocation {
 export const paymentConfigurationPath = "/bff/customer/payment-configuration";
 
 let loaded: RuntimePaymentConfiguration | undefined;
+/**
+ * Batch 81: whose form `loaded` is. A public Store reference: that Store's own answer. Null: the
+ * page loaded with a form and no visit, which only a one-Store installation answers (several
+ * Stores answer "chosen by the Store you enter" to a browser in no Store). Undefined: not known.
+ */
+let loadedStore: string | null | undefined;
 /** The latest read: an earlier, slower one never replaces its answer. */
 let generation = 0;
 
@@ -73,8 +79,19 @@ export function runtimePaymentConfiguration(): RuntimePaymentConfiguration | und
 /** Test seam: forget the configuration loaded by a previous test. */
 export function resetRuntimePaymentConfiguration(): void {
   loaded = undefined;
+  loadedStore = undefined;
   generation += 1;
 }
+
+/**
+ * Batch 81: the page has restored this browser's visit (or found none) after the start-up read.
+ * The start-up answer is read with the same Session, so it is that visit's Store's form, or, with
+ * no visit, the only Store's. A read started since then decides for itself.
+ */
+export function rememberStartupPaymentStore(publicStoreReference: string | null): void {
+  if (startupGeneration === generation) loadedStore = publicStoreReference;
+}
+let startupGeneration = -1;
 
 function hasExactKeys(value: object, keys: readonly string[]): boolean {
   const actual = Object.keys(value);
@@ -163,7 +180,9 @@ export async function loadRuntimePaymentConfiguration(
   read: RuntimeRead,
 ): Promise<RuntimePaymentConfiguration | undefined> {
   loaded = undefined;
+  loadedStore = undefined;
   const mine = ++generation;
+  startupGeneration = mine;
   const answer = await readRuntimePaymentConfiguration(read);
   if (mine === generation) loaded = answer;
   return loaded;
@@ -178,8 +197,12 @@ export const storePaymentConfigurationWaitsMs: readonly number[] = Object.freeze
  * Batch 79 (DEC-PER-STORE-PAYMENT-KEY): the guest has just entered a Store (a scan, a pickup
  * link, a visit going on), possibly another merchant's than the one this page loaded with. The
  * form is read again from the entered Store (the request carries its new visit); until it answers,
- * and if it never does, there is no card form, never the earlier Store's. A page that never had a
+ * and if it never does, there is no card form, never another Store's. A page that never had a
  * runtime answer (a development or test build) keeps its build-time form when no answer comes.
+ *
+ * Batch 81: a form already known to be the entered Store's own (read for it before, or the only
+ * Store's at a one-Store installation) stays while the Store is asked and when it can't answer, so
+ * a busy moment never takes the card form away from a guest of that Store.
  */
 export async function reloadStorePaymentConfiguration({
   waitsMilliseconds = storePaymentConfigurationWaitsMs,
@@ -187,22 +210,36 @@ export async function reloadStorePaymentConfiguration({
     new Promise<void>((resolve) => {
       setTimeout(resolve, milliseconds);
     }),
+  enteredStore,
   ...read
 }: RuntimeRead & {
   readonly waitsMilliseconds?: readonly number[];
   readonly wait?: (milliseconds: number) => Promise<void>;
+  /** The public reference of the Store just entered (unknown: undefined, nothing is kept). */
+  readonly enteredStore?: string;
 }): Promise<RuntimePaymentConfiguration | undefined> {
   const mine = ++generation;
-  if (loaded !== undefined) loaded = { payment: null, internalTestEntry: loaded.internalTestEntry };
+  const own =
+    loaded !== undefined &&
+    loaded.payment !== null &&
+    enteredStore !== undefined &&
+    (loadedStore === null || loadedStore === enteredStore);
+  if (loaded !== undefined && !own) {
+    loaded = { payment: null, internalTestEntry: loaded.internalTestEntry };
+    loadedStore = undefined;
+  }
   for (let attempt = 0; ; attempt += 1) {
     const answer = await readRuntimePaymentConfiguration(read);
     if (mine !== generation) return loaded;
     // The Store's own answer; "chosen by the Store you enter" means the visit isn't found yet.
     if (answer !== undefined && answer.payment !== null) {
       loaded = answer;
+      // A one-Store installation's form stays the only Store's.
+      if (loadedStore !== null) loadedStore = enteredStore;
       return loaded;
     }
-    if (answer !== undefined) loaded = answer;
+    // The visit isn't found yet: a form already known to be this Store's stays.
+    if (answer !== undefined && !own) loaded = answer;
     const milliseconds = waitsMilliseconds[attempt];
     if (milliseconds === undefined) return loaded;
     await wait(milliseconds);

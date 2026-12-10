@@ -9,6 +9,7 @@ import { isEntryLinkAddress } from "./entry/entry-address.js";
 import type { CustomerEntryResumedContext } from "./entry/types.js";
 import {
   loadRuntimePaymentConfiguration,
+  rememberStartupPaymentStore,
   reloadStorePaymentConfiguration,
 } from "./payment/payment-runtime-configuration.js";
 import type { MenuJourneyContext } from "./menu/types.js";
@@ -172,6 +173,9 @@ async function start() {
     },
   });
   const runtimePayment = await runtimePaymentLoad;
+  // Batch 81: the start-up form is this visit's Store's (read with the same Session), or with no
+  // visit the only Store's; entering that Store again keeps it while the Store is asked.
+  rememberStartupPaymentStore(initialMenuContext?.publicStoreReference ?? null);
   const pickupEnabled =
     runtimePayment?.internalTestEntry ??
     import.meta.env.VITE_BOP_INTERNAL_SIMULATED_PAYMENT === "1";
@@ -222,8 +226,8 @@ async function start() {
     replaceState: () => undefined,
     online: () => window.navigator.onLine,
     // Batch 79: the Store just entered (maybe another merchant's) gives its own payment form.
-    onEntered: () => {
-      void reloadStorePaymentConfiguration({ location: window.location, fetcher });
+    onEntered: (enteredStore: string) => {
+      void reloadStorePaymentConfiguration({ location: window.location, fetcher, enteredStore });
     },
   };
   // Batch 43 (v15 b42 verify): a reload of Your table or Cart (or a tab the phone discarded) while
