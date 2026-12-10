@@ -545,25 +545,267 @@ export function stepCommand(step, { opening, runtime, references, now, generate 
   };
 }
 
-/** The code a step's command printed first: a store-open reason, or an upper-case code. */
-export function printedCodeOf(stderr) {
-  const text = String(stderr ?? "");
-  const storeOpen = /PILOT_INTERNAL_TEST_STORE_OPEN_UNAVAILABLE \(([a-z0-9-]{1,80})\)/u.exec(text);
-  if (storeOpen !== null) return storeOpen[1];
-  const code = /^([A-Z0-9][A-Z0-9_]{2,80})\b/mu.exec(text);
-  return code === null ? null : code[1];
+const STORE_OPEN_TOOL = "pilot-internal-test-store-open.mjs";
+const STORE_ROLE_TOOL = "store-role-provisioning.mjs";
+const BRAND_ROLE_TOOL = "brand-role-provisioning.mjs";
+const WORKFLOW_TOOL = "workflow-release-install.mjs";
+
+/** The child tool a step runs (the same one stepCommand names). */
+export function stepToolOf(step) {
+  if (step.startsWith("store-roles-")) return STORE_ROLE_TOOL;
+  if (step.startsWith("brand-roles-")) return BRAND_ROLE_TOOL;
+  if (step.startsWith("workflow-")) return WORKFLOW_TOOL;
+  return STORE_OPEN_TOOL;
 }
 
-/** The tools' own refusal codes; anything else (ECONNREFUSED, SQLSTATE, …) is a failure. */
-const REFUSAL_CODE =
-  /^(?:STORE_ROLE|BRAND_ROLE|ROLE_ASSIGNMENT|WORKFLOW_RELEASE)_[A-Z0-9_]{1,80}$/u;
-const STORE_OPEN_REASON = /^[a-z0-9][a-z0-9-]{0,79}$/u;
+/**
+ * What each child tool prints when a rule refuses, read from the tool and the Domain code it calls
+ * (merchant-opening.test.mjs checks every code those sources throw is listed here or as an outage).
+ * Refused means nothing was written and running the same step again gets the same answer.
+ */
+const ROLE_REFUSALS = [
+  // permission: store-role-provisioning contracts and stores (Brand roles reuse them)
+  "STORE_ROLE_PROVISIONING_PLAN_INVALID",
+  "STORE_ROLE_PROVISIONING_APPROVAL_UNAVAILABLE",
+  "STORE_ROLE_PROVISIONING_CONFLICT",
+  "STORE_ROLE_PROVISIONING_CATALOG_MISMATCH",
+  "STORE_ROLE_PROVISIONING_IDEMPOTENCY_CONFLICT",
+  // permission: role assignments and their approval
+  "ROLE_ASSIGNMENT_NOT_PENDING",
+  "ROLE_ASSIGNMENT_APPROVAL_UNAVAILABLE",
+  "ROLE_ASSIGNMENT_CONFLICT",
+  "ROLE_ASSIGNMENT_IDEMPOTENCY_CONFLICT",
+  "ROLE_ASSIGNMENT_INVALID",
+  "ROLE_ASSIGNMENT_LAST_OWNER",
+  "ROLE_ASSIGNMENT_NOT_FOUND",
+  "ROLE_ASSIGNMENT_SELF",
+  "ROLE_ADMIN_VERSION_CONFLICT",
+  // permission: the catalog the templates are read from
+  "PERMISSION_CATALOG_INPUT_INVALID",
+  "PERMISSION_CATALOG_VERSION_CONFLICT",
+  "PERMISSION_CATALOG_IDEMPOTENCY_CONFLICT",
+  "PERMISSION_CATALOG_RETIRED_CODE",
+  "PERMISSION_CONTEXT_INVALID",
+  "PERMISSION_REQUEST_INVALID",
+  "BRAND_ACTION_HOLDERS_UNAVAILABLE",
+  "STORE_ACTION_CANDIDATES_UNAVAILABLE",
+  "TENANT_CONTEXT_STORE_DENIED",
+];
+/** tenant: Brand and Store references and shapes, and the Brand context; database: unsafe env file. */
+const SHARED_REFUSALS = [
+  "BRAND_REFERENCE_INVALID",
+  "STORE_REFERENCE_INVALID",
+  "BRAND_SHAPE_INVALID",
+  "STORE_SHAPE_INVALID",
+  "ORGANIZATION_INPUT_INVALID",
+  "ORGANIZATION_VERSION_CONFLICT",
+  "ORGANIZATION_TRANSITION_INVALID",
+  "TENANT_CONTEXT_BRAND_DENIED",
+  "MIGRATION_CONFIG_UNSAFE",
+];
+const STORE_OPEN_REFUSALS = [
+  // pilot-internal-test-store-open.mjs
+  "account-disagrees",
+  "arguments-invalid",
+  "backup-unavailable",
+  "coverage-differs",
+  "database-mismatch",
+  "file-unavailable",
+  "identity-not-synthetic",
+  "installation-account",
+  "merchant-invalid",
+  "merchant-codetaken",
+  "merchant-conflict",
+  "merchant-not-labelled-test",
+  "no-closed-business-day",
+  "not-a-store-directory",
+  "not-development-mode",
+  "not-internal-test",
+  "owner-is-operator",
+  "read-check-failed",
+  "roster-invalid",
+  "settlement-window-unavailable",
+  "stock-site-missing-run-stock-site-first",
+  "stock-site-not-this-store",
+  "store-directory-missing",
+  "store-not-own-merchant",
+  "store-not-served",
+  "store-not-served-run-directory-first",
+  "store-unavailable",
+  "stores-list-invalid",
+  "window-mismatch",
+  "worker-invalid",
+  // pilot-internal-test-store-setup.mjs
+  "approver-is-opener",
+  "expected-database-invalid",
+  "grant-invalid",
+  "input-invalid",
+  "internal-test-only",
+  "merchant-not-opened-by-test-tooling",
+  "merchant-not-served",
+  "merchant-owner-not-placed-by-opening",
+  "source-store-unavailable",
+  "store-already-set-up",
+  "store-not-active",
+  "store-not-labelled-test",
+  "store-not-opened-in-product",
+  "live-gate-input-invalid",
+  "live-gate-not-synthetic",
+  "live-gate-changed-try-again",
+  // pilot-internal-test-stock-site.mjs
+  "store-has-other-stock-sites",
+  // pilot-internal-test-store-tax.mjs
+  "store-address-not-set-in-store-setup",
+  "store-profile-out-of-step",
+  "store-province-differs",
+  "installation-tax-not-synthetic",
+  "installation-tax-differs",
+  "evidence-window-differs-renew-first",
+  "store-has-other-tax-configuration",
+  "tax-changed-try-again",
+  // pilot-internal-test-renew-database.mjs
+  "env-file-invalid",
+  "read-role-invalid",
+  "test-owner-not-member",
+  "test-owner-validity-shares-expiry",
+  "test-owner-unproven",
+  "test-support-not-labelled",
+  "test-support-window-mismatch",
+  // pilot-internal-test-store-directory.mjs
+  "directory-exists",
+  "installation-file-missing",
+  "name-invalid",
+  "stock-site-required",
+  "store-already-served",
+  "symbolic-link",
+];
+export const REFUSAL_CODES = Object.freeze({
+  [STORE_OPEN_TOOL]: Object.freeze(STORE_OPEN_REFUSALS),
+  [STORE_ROLE_TOOL]: Object.freeze([
+    "STORE_ROLE_PROVISIONING_TARGET_NOT_CONFIRMED",
+    ...ROLE_REFUSALS,
+    ...SHARED_REFUSALS,
+  ]),
+  [BRAND_ROLE_TOOL]: Object.freeze([
+    "BRAND_ROLE_PROVISIONING_TARGET_NOT_CONFIRMED",
+    ...ROLE_REFUSALS,
+    ...SHARED_REFUSALS,
+  ]),
+  [WORKFLOW_TOOL]: Object.freeze([
+    "WORKFLOW_RELEASE_APPROVER_NOT_INDEPENDENT",
+    "WORKFLOW_RELEASE_OUTPUT_MISMATCH",
+    "WORKFLOW_RELEASE_DUPLICATE_FAMILIES",
+    "WORKFLOW_RELEASE_ALREADY_INSTALLED_DIFFERENT",
+    "WORKFLOW_RELEASE_OPERATION_NOT_FRESH",
+    "WORKFLOW_RELEASE_BINDING_UNAVAILABLE",
+    "WORKFLOW_RELEASE_BINDING_UNREADABLE",
+    "WORKFLOW_RELEASE_BINDING_CONFLICT",
+    "WORKFLOW_RELEASE_STORE_ON_OTHER_PURPOSE",
+    "WORKFLOW_RELEASE_PROFILE_UNREADABLE",
+    "WORKFLOW_RELEASE_PROFILE_MISMATCH",
+    "WORKFLOW_RELEASE_TARGET_NOT_CONFIRMED",
+    // workflow: a Workflow rule refused (any rule but Dependency; see classifyFailure)
+    "WORKFLOW_DEFINITION_UNAVAILABLE",
+    // publishing: contract and service refusals
+    "PUBLISHING_INPUT_INVALID",
+    "PUBLISHING_SCOPE_INVALID",
+    "PUBLISHING_EVIDENCE_INVALID",
+    "PUBLISHING_RELEASE_INVALID",
+    "PUBLISHING_MUTATION_INVALID",
+    "PUBLISHING_PERMISSION_DENIED",
+    "PUBLISHING_VALIDATION_DENIED",
+    "PUBLISHING_APPROVAL_DENIED",
+    "PUBLISHING_RELEASE_DENIED",
+    "PUBLISHING_SCHEDULE_UNSUPPORTED",
+    ...SHARED_REFUSALS,
+  ]),
+});
+
+/**
+ * Named failures that are not refusals: the database, network, container or the tool itself failed,
+ * and the same step may well succeed once that is fixed. Besides these, a Node system error code
+ * (ECONNREFUSED, ETIMEDOUT, …), a SQLSTATE (57P01, 08006, …), FAILED and nothing printed at all.
+ */
+const COMMON_OUTAGES = [
+  "FAILED",
+  "AUDIT_PERSISTENCE_FAILED",
+  "COMMIT_OUTCOME_UNKNOWN",
+  "ROLE_ADMIN_COMMIT_FAILED",
+];
+export const OUTAGE_CODES = Object.freeze({
+  [STORE_OPEN_TOOL]: Object.freeze([
+    "unexpected-error",
+    "database-unreachable",
+    "database-check-failed",
+    "database-history-check-failed",
+    "live-gate-renewal-failed",
+    "store-operating-status-unreadable",
+    "coverage-unwritable",
+  ]),
+  [STORE_ROLE_TOOL]: Object.freeze(COMMON_OUTAGES),
+  [BRAND_ROLE_TOOL]: Object.freeze(COMMON_OUTAGES),
+  [WORKFLOW_TOOL]: Object.freeze([...COMMON_OUTAGES, "PUBLISHING_COMMIT_FAILED"]),
+});
+const NODE_SYSTEM_CODE = /^E[A-Z0-9_]{2,40}$/u;
+const SQLSTATE = /^(?=[0-9A-Z]{5}$)[0-9A-Z]*[0-9][0-9A-Z]*$/u;
+/** The plain messages the role and Workflow tools print for a refused input (no code). */
+const INPUT_REFUSAL =
+  /^(?:usage: |unknown template|the Store has not been opened|--valid-hours must be|the approver must|not an approval request|not a Brand role assignment approval|no pending (?:Brand )?role assignment)/u;
+
+/**
+ * What a step's command printed first. The store-open tool prints its reason in brackets; the role
+ * and Workflow tools print a code (the Workflow tool then the rule and what failed), or a message.
+ */
+export function printedCodeOf(stderr, tool = STORE_OPEN_TOOL) {
+  const text = String(stderr ?? "");
+  if (tool === STORE_OPEN_TOOL) {
+    const reason = /PILOT_INTERNAL_TEST_STORE_OPEN_UNAVAILABLE \(([a-z0-9-]{1,80})\)/u.exec(text);
+    return reason === null ? null : { code: reason[1], line: reason[0] };
+  }
+  const line =
+    text
+      .split("\n")
+      .find((value) => value.trim() !== "")
+      ?.trim() ?? "";
+  const code = /^([A-Z0-9][A-Z0-9_]{2,80})(?: ([A-Za-z]{1,40}))?(?: ([A-Za-z0-9_]{1,80}))?$/u.exec(
+    line,
+  );
+  return code === null
+    ? { code: null, line }
+    : { code: code[1], rule: code[2], cause: code[3], line };
+}
+
+/**
+ * A failed step is a refusal (its tool's or a Domain's own code: fix what it names, then run again)
+ * or an outage (the database, network or container, or an unexpected error). Classified by the
+ * lists above; a code no list names yet is read as a refusal, since only a refusal prints one.
+ */
+export function classifyFailure(step, stderr) {
+  const tool = stepToolOf(step);
+  const printed = printedCodeOf(stderr, tool);
+  if (printed === null || printed.code === null) {
+    if (printed !== null && INPUT_REFUSAL.test(printed.line))
+      return { kind: "refusal", code: "input-refused" };
+    return { kind: "outage", code: "step-failed" };
+  }
+  const { code, rule, cause } = printed;
+  if (tool === WORKFLOW_TOOL && code === "WORKFLOW_DEFINITION_UNAVAILABLE")
+    return rule === "Dependency"
+      ? { kind: "outage", code: [code, rule, ...(cause ? [cause] : [])].join(" ") }
+      : { kind: "refusal", code: rule ? code + " " + rule : code };
+  if (REFUSAL_CODES[tool].includes(code)) return { kind: "refusal", code };
+  if (
+    OUTAGE_CODES[tool].includes(code) ||
+    (tool !== STORE_OPEN_TOOL && (NODE_SYSTEM_CODE.test(code) || SQLSTATE.test(code)))
+  )
+    return { kind: "outage", code };
+  return { kind: "refusal", code };
+}
 
 /** The refusal code a step's command printed, or null when it failed without refusing. */
-export function refusalCodeOf(stderr) {
-  const code = printedCodeOf(stderr);
-  if (code === null || code === "unexpected-error") return null;
-  return REFUSAL_CODE.test(code) || STORE_OPEN_REASON.test(code) ? code : null;
+export function refusalCodeOf(step, stderr) {
+  const failure = classifyFailure(step, stderr);
+  return failure.kind === "refusal" ? failure.code : null;
 }
 
 /** The statuses a step's command printed, never its references or anything else. */
@@ -589,7 +831,8 @@ const OWNER_SAVES_DETAILS =
  */
 export function outcomeOf(step, { code, stdout, stderr }) {
   if (code === 0) return { outcome: "Done", status: statusOf(stdout) };
-  const refusal = refusalCodeOf(stderr);
+  const failure = classifyFailure(step, stderr);
+  const refusal = failure.kind === "refusal" ? failure.code : null;
   if ((step === "setup" || step === "setup-rehearsal") && refusal === "store-already-set-up")
     return { outcome: "Done", status: "AlreadySetUp" };
   if (step === "tax" && refusal === "store-address-not-set-in-store-setup")
@@ -597,7 +840,7 @@ export function outcomeOf(step, { code, stdout, stderr }) {
   if (refusal === null)
     return {
       outcome: "Stop",
-      code: printedCodeOf(stderr) ?? "step-failed",
+      code: failure.code,
       words:
         "这一步没有完成，也没有给出拒绝原因：多半是数据库、网络或容器出了问题。查明后再运行同一条 run，已完成的步骤不会重做。",
     };

@@ -1,11 +1,16 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  classifyFailure,
   MerchantOpeningRefusal,
   OPENING_STEPS,
+  OUTAGE_CODES,
   outcomeOf,
+  REFUSAL_CODES,
+  refusalCodeOf,
   parseMerchantOpeningArguments,
   planCommand,
   readProgress,
@@ -384,7 +389,6 @@ it("DEC-MERCHANT-OPENING-COMMAND: a database, network or container failure never
     "ENOTFOUND\n",
     "57P01\n",
     "FAILED\n",
-    "PILOT_INTERNAL_TEST_STORE_OPEN_UNAVAILABLE (unexpected-error): …\n",
     "",
   ])
     for (const step of [
@@ -396,6 +400,14 @@ it("DEC-MERCHANT-OPENING-COMMAND: a database, network or container failure never
         outcome: "Stop",
         words: expect.stringContaining(FAILURE),
       });
+  for (const step of ["merchant", "setup", "stock-site", "directory", "tax"])
+    expect(
+      outcomeOf(step, {
+        code: 1,
+        stdout: "",
+        stderr: "PILOT_INTERNAL_TEST_STORE_OPEN_UNAVAILABLE (unexpected-error): …\n",
+      }),
+    ).toMatchObject({ outcome: "Stop", words: expect.stringContaining(FAILURE) });
   expect(outcomeOf("store-roles-apply", { code: 1, stdout: "", stderr: "ETIMEDOUT\n" }).code).toBe(
     "ETIMEDOUT",
   );
@@ -474,4 +486,191 @@ it("DEC-MERCHANT-OPENING-COMMAND: a progress line torn by a crash does not stop 
   expect([...(await readProgress(folder)).keys()]).toEqual(["merchant", "store-roles-prepare"]);
   const text = await readFile(file, "utf8");
   expect(text.startsWith(done("merchant") + '{"step":"store-roles-prepare","outc\n')).toBe(true);
+});
+
+const REFUSED = "这一步被拒绝";
+const FAILED = "没有给出拒绝原因";
+const failure = (step, stderr) => outcomeOf(step, { code: 1, stdout: "", stderr });
+const storeOpenLine = (reason) =>
+  "PILOT_INTERNAL_TEST_STORE_OPEN_UNAVAILABLE (" + reason + "): InternalTest only; …\n";
+
+it("DEC-MERCHANT-OPENING-COMMAND: the store-open tool's own refusals stay refusals, its database failures are outages", () => {
+  // A reason the merchant step prints when another opening already took the Brand code.
+  expect(failure("merchant", storeOpenLine("merchant-codetaken"))).toMatchObject({
+    outcome: "Stop",
+    code: "merchant-codetaken",
+    words: expect.stringContaining(REFUSED),
+  });
+  expect(refusalCodeOf("stock-site", storeOpenLine("store-has-other-stock-sites"))).toBe(
+    "store-has-other-stock-sites",
+  );
+  // The setup/stock-site/tax catch-all for a PostgreSQL error, and a database that cannot be reached.
+  for (const reason of ["database-check-failed", "database-unreachable"])
+    for (const step of ["setup", "stock-site", "tax"])
+      expect(failure(step, storeOpenLine(reason)), step + " " + reason).toMatchObject({
+        outcome: "Stop",
+        code: reason,
+        words: expect.stringContaining(FAILED),
+      });
+});
+
+it("DEC-MERCHANT-OPENING-COMMAND: Store role refusals from the permission and tenant Domains stay refusals", () => {
+  for (const code of ["PERMISSION_CATALOG_VERSION_CONFLICT", "TENANT_CONTEXT_STORE_DENIED"])
+    expect(failure("store-roles-apply", code + "\n"), code).toMatchObject({
+      outcome: "Stop",
+      code,
+      words: expect.stringContaining(REFUSED),
+    });
+  // The tool's plain refusal of an input, printed without a code.
+  expect(classifyFailure("store-roles-sign", "the approver must not be the operator\n")).toEqual({
+    kind: "refusal",
+    code: "input-refused",
+  });
+  for (const code of ["ECONNREFUSED", "57P01", "53300", "AUDIT_PERSISTENCE_FAILED"])
+    expect(failure("store-roles-apply", code + "\n"), code).toMatchObject({
+      outcome: "Stop",
+      code,
+      words: expect.stringContaining(FAILED),
+    });
+  expect(classifyFailure("store-roles-apply", "Connection terminated unexpectedly\n")).toEqual({
+    kind: "outage",
+    code: "step-failed",
+  });
+});
+
+it("DEC-MERCHANT-OPENING-COMMAND: Brand role refusals from the permission and tenant Domains stay refusals", () => {
+  for (const code of ["ROLE_ADMIN_VERSION_CONFLICT", "TENANT_CONTEXT_BRAND_DENIED"])
+    expect(failure("brand-roles-apply", code + "\n"), code).toMatchObject({
+      outcome: "Stop",
+      code,
+      words: expect.stringContaining(REFUSED),
+    });
+  for (const code of ["ETIMEDOUT", "08006", "COMMIT_OUTCOME_UNKNOWN"])
+    expect(failure("brand-roles-apply", code + "\n"), code).toMatchObject({
+      outcome: "Stop",
+      code,
+      words: expect.stringContaining(FAILED),
+    });
+});
+
+it("DEC-MERCHANT-OPENING-COMMAND: a Workflow rule's refusal stays a refusal, a failed dependency is an outage", () => {
+  // workflow-release-install.mjs failureLine: code, rule, then what failed for a Dependency.
+  expect(
+    failure(
+      "workflow-OrderFulfillmentPickup",
+      "WORKFLOW_DEFINITION_UNAVAILABLE FamilyAlreadyExists\n",
+    ),
+  ).toMatchObject({
+    outcome: "Stop",
+    code: "WORKFLOW_DEFINITION_UNAVAILABLE FamilyAlreadyExists",
+    words: expect.stringContaining(REFUSED),
+  });
+  expect(failure("workflow-OrderFulfillmentDineIn", "PUBLISHING_RELEASE_DENIED\n")).toMatchObject({
+    outcome: "Stop",
+    code: "PUBLISHING_RELEASE_DENIED",
+    words: expect.stringContaining(REFUSED),
+  });
+  expect(
+    failure(
+      "workflow-OrderFulfillmentPickup",
+      "WORKFLOW_DEFINITION_UNAVAILABLE Dependency 57P01\n",
+    ),
+  ).toMatchObject({
+    outcome: "Stop",
+    code: "WORKFLOW_DEFINITION_UNAVAILABLE Dependency 57P01",
+    words: expect.stringContaining(FAILED),
+  });
+  expect(classifyFailure("workflow-OrderFulfillmentPickup", "PUBLISHING_COMMIT_FAILED\n")).toEqual({
+    kind: "outage",
+    code: "PUBLISHING_COMMIT_FAILED",
+  });
+});
+
+const REPOSITORY = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const source = (file) => readFile(join(REPOSITORY, file), "utf8");
+const all = (pattern, text) => [...text.matchAll(pattern)].map((match) => match[1]);
+/** The codes a source can throw: literal Error codes, error classes' code unions and code arrays. */
+function thrownCodes(text) {
+  const codes = all(/new \w*Error\("([A-Z][A-Z0-9_]+)"/gu, text);
+  codes.push(...all(/readonly code = "([A-Z][A-Z0-9_]+)"/gu, text));
+  for (const block of all(/class \w+Error extends Error \{([\s\S]*?)super\(/gu, text))
+    codes.push(...all(/"([A-Z][A-Z0-9_]+)"/gu, block));
+  for (const block of all(/\w+ErrorCodes = \[([\s\S]*?)\]/gu, text))
+    codes.push(...all(/"([A-Z][A-Z0-9_]+)"/gu, block));
+  return codes;
+}
+/** The fixed reasons a store-open source can print (a prefix such as "merchant-" is completed below). */
+function storeOpenReasons(text) {
+  const reasons = all(/(?:unavailable|refuse|fail)\(\s*"([a-z][a-z0-9-]*[a-z0-9])"/gu, text);
+  for (const block of all(/Reasons = Object\.freeze\(\{([\s\S]*?)\}\)/gu, text))
+    reasons.push(...all(/:\s*"([a-z][a-z0-9-]+)"/gu, block));
+  return reasons;
+}
+
+it("DEC-MERCHANT-OPENING-COMMAND: every code a child tool's sources throw is listed as a refusal or an outage", async () => {
+  const listed = (tool) => new Set([...REFUSAL_CODES[tool], ...OUTAGE_CODES[tool]]);
+  const missing = [];
+  const check = (tool, codes) => {
+    for (const code of new Set(codes)) if (!listed(tool).has(code)) missing.push(tool + " " + code);
+  };
+  const storeOpen = [];
+  for (const file of [
+    "pilot-internal-test-store-open",
+    "pilot-internal-test-store-setup",
+    "pilot-internal-test-stock-site",
+    "pilot-internal-test-store-tax",
+    "pilot-internal-test-renew-database",
+    "pilot-internal-test-store-directory",
+  ])
+    storeOpen.push(...storeOpenReasons(await source("tooling/environment/" + file + ".mjs")));
+  const opening = await source("apps/api/src/merchant-opening.ts");
+  const merchantCodes = /readonly code: ((?:\s*\|?\s*"[A-Za-z]+")+)/u.exec(opening)[1];
+  storeOpen.push(
+    ...all(/"([A-Za-z]+)"/gu, merchantCodes).map((code) => "merchant-" + code.toLowerCase()),
+  );
+  expect(storeOpen.length).toBeGreaterThan(50);
+  check("pilot-internal-test-store-open.mjs", storeOpen);
+  const domain = [
+    "packages/bop/permission/src/contracts/store-role-provisioning.ts",
+    "packages/bop/permission/src/contracts/brand-role-provisioning.ts",
+    "packages/bop/permission/src/contracts/role-assignment-approval.ts",
+    "packages/bop/permission/src/infrastructure/persistence/store-role-provisioning-store.ts",
+    "packages/bop/permission/src/infrastructure/persistence/brand-role-provisioning-store.ts",
+    "packages/bop/permission/src/infrastructure/persistence/role-assignment-store.ts",
+    "packages/bop/tenant/src/domain/brand-store.ts",
+    "packages/bop/audit/src/infrastructure/persistence/append-audit-record.ts",
+    "packages/database/src/config.ts",
+  ];
+  for (const tool of ["store-role-provisioning.mjs", "brand-role-provisioning.mjs"]) {
+    const codes = thrownCodes(await source("tooling/environment/" + tool));
+    for (const file of domain) codes.push(...thrownCodes(await source(file)));
+    check(tool, codes);
+  }
+  const workflow = thrownCodes(await source("tooling/environment/workflow-release-install.mjs"));
+  for (const file of [
+    "packages/bop/workflow/src/domain/workflow-definition.ts",
+    "packages/bop/publishing/src/contracts/publishing.ts",
+    "packages/bop/publishing/src/application/publishing-service.ts",
+    "packages/bop/tenant/src/domain/brand-store.ts",
+    "packages/bop/audit/src/infrastructure/persistence/append-audit-record.ts",
+    "packages/database/src/config.ts",
+  ])
+    workflow.push(...thrownCodes(await source(file)));
+  expect(workflow).toContain("WORKFLOW_DEFINITION_UNAVAILABLE");
+  check("workflow-release-install.mjs", workflow);
+  expect(missing).toEqual([]);
+  // Every Workflow rule but Dependency is a rule's refusal.
+  const rules = all(
+    /\|\s*"([A-Za-z]+)"/gu,
+    /type WorkflowDefinitionRule =([\s\S]*?);/u.exec(
+      await source("packages/bop/workflow/src/domain/workflow-definition.ts"),
+    )[1],
+  );
+  expect(rules).toContain("FamilyAlreadyExists");
+  for (const rule of rules)
+    expect(
+      classifyFailure("workflow-OrderFulfillmentPickup", "WORKFLOW_DEFINITION_UNAVAILABLE " + rule)
+        .kind,
+      rule,
+    ).toBe(rule === "Dependency" ? "outage" : "refusal");
 });
