@@ -1901,6 +1901,13 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+/* Batch 80 (polish 95): the simulated decline (internal testing; the plain outlined button after
+   the pay action) keeps the standard gap from "Back to checkout" beside it, or above it when they
+   wrap. */
+.customer-page .payment-page__pay + button:not([class]) {
+  margin-block: var(--bop-space-2);
+  margin-inline-end: var(--bop-space-5);
+}
 /* The pay action is the page's one primary action: full width, black. */
 .customer-page .payment-page__pay {
   width: 100%;

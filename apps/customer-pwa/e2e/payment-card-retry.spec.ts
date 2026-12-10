@@ -158,11 +158,10 @@ for (const viewport of [
     await page.goto("/checkout/result");
     await expect(page.getByRole("heading", { name: "Payment declined" })).toBeVisible();
     await expect(
-      page.getByText(
-        "Your card was declined. Try another card or ask staff to pay at the counter.",
-        { exact: true },
-      ),
+      page.getByText("Try another card or ask staff to pay at the counter.", { exact: true }),
     ).toBeVisible();
+    // Batch 80 (polish 88): the decline is said once, in the line under the heading.
+    await expect(page.getByText("Your card was declined", { exact: false })).toHaveCount(1);
     await expect(page.getByText("Amount to pay: $22.60")).toBeVisible();
     // Reading the result never starts another payment.
     expect(api.calls.filter((call) => !call.path.endsWith("/payment-reconciliation"))).toEqual([]);

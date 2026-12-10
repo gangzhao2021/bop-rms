@@ -175,6 +175,10 @@ export function SessionPaymentResultPage({
     result.paymentIntentReference !== null &&
     result.payBy !== null &&
     Date.parse(result.payBy) > Date.now();
+  const resumeOffered = resumable && configuration !== null;
+  const retryOffered =
+    result?.status === "Failed" && !notCompleted && !stopped && !cancelled && !atTable;
+  const payStep = (result?.status === "Pending" && !unprepared) || retryOffered;
   const heading =
     state.status === "loading"
       ? t("Verifying payment")
@@ -283,8 +287,10 @@ export function SessionPaymentResultPage({
       </PageHeading>
       <ol className="checkout-progress" aria-label={t("Checkout progress")}>
         <li>{t("Review")}</li>
-        <li>{t("Pay")}</li>
-        <li aria-current="step">{t("Done")}</li>
+        {/* Batch 80 (polish 94): while the guest can still pay (a payment not confirmed, or a
+            declined card with another to try) "Pay" is the step they are on, not "Done". */}
+        <li aria-current={payStep ? "step" : undefined}>{t("Pay")}</li>
+        <li aria-current={payStep ? undefined : "step"}>{t("Done")}</li>
       </ol>
       <section className="payment-result-page__card" aria-labelledby="page-heading">
         <span className="payment-result-page__badge" data-tone={badgeTone}>
@@ -407,14 +413,14 @@ export function SessionPaymentResultPage({
               ) : null}
             </>
           ) : null}
-          {result?.status === "Failed" && !notCompleted && !stopped && !cancelled && !atTable ? (
+          {retryOffered ? (
             <p>
-              {/* Batch 76 (polish 58, v15 b72 live): staff take payment at a dine-in table. */}
+              {/* Batch 76 (polish 58, v15 b72 live): staff take payment at a dine-in table.
+                  Batch 80 (polish 88): the intro already says the card was declined; this says
+                  what to do next, once. */}
               {pickup
-                ? t("Your card was declined. Try another card or ask staff to pay at the counter.")
-                : t(
-                    "Your card was declined. Try another card or ask staff to take payment at your table.",
-                  )}
+                ? t("Try another card or ask staff to pay at the counter.")
+                : t("Try another card or ask staff to take payment at your table.")}
             </p>
           ) : null}
         </div>
@@ -431,7 +437,7 @@ export function SessionPaymentResultPage({
         {notCompleted && pickup && result?.orderReference ? (
           <RestoreDishesPanel orderReference={result.orderReference} />
         ) : null}
-        {result?.status === "Failed" && !notCompleted && !stopped && !cancelled && !atTable ? (
+        {retryOffered ? (
           <RetryCardPanel
             checkoutSessionReference={result.checkoutSessionReference}
             total={result.total}
@@ -447,9 +453,14 @@ export function SessionPaymentResultPage({
                 ? t("Checking again automatically…")
                 : t("Automatic checks stopped. Check again or contact the store.")}
             </p>
+            {/* Batch 80 (polish 94): "Finish paying" above is the page's one solid action. */}
             <button
               type="button"
-              className="payment-result-page__refresh"
+              className={
+                resumeOffered
+                  ? "payment-result-page__refresh payment-result-page__refresh--secondary"
+                  : "payment-result-page__refresh"
+              }
               onClick={() => void controller.refresh()}
             >
               {t("Check payment status")}

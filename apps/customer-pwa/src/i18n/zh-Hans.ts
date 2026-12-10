@@ -1066,6 +1066,9 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Try again later or ask a staff member for help.": "请稍后再试，或向店员求助。",
   "Try again{value1}.": "请{value1}后重试。",
   "Try another card": "换一张卡",
+  "Try another card or ask staff to pay at the counter.": "请换一张卡，或到柜台请店员收款。",
+  "Try another card or ask staff to take payment at your table.":
+    "请换一张卡，或让店员在桌边收款。",
   "Try loading status": "重新加载状态",
   "Two discounts can’t be combined on this order.": "这笔订单不能同时使用两个折扣。",
   "Two of the chosen options can’t be combined.": "所选的两个选项不能同时选择。",
@@ -1177,10 +1180,6 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Your Store session expired. Scan the location QR code again.":
     "您的门店会话已过期，请重新扫描门店二维码。",
   "Your card was declined. Nothing was charged.": "您的银行卡被拒，没有扣款。",
-  "Your card was declined. Try another card or ask staff to pay at the counter.":
-    "您的银行卡被拒。请换一张卡，或到柜台请店员收款。",
-  "Your card was declined. Try another card or ask staff to take payment at your table.":
-    "您的银行卡被拒。请换一张卡，或让店员在桌边收款。",
   "Your cart": "您的购物车",
   "Your cart can’t be changed from this session. See the message on this page.":
     "这个会话无法修改您的购物车，请查看本页提示。",
