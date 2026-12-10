@@ -1,6 +1,15 @@
 import { wordGap } from "./word-gap.js";
 import { keepRowRingInView } from "./row-ring-in-view.js";
-import { systemText, displayLocale, listSeparator, t, saidTable } from "./i18n/i18n.js";
+import {
+  systemText,
+  displayLocale,
+  forgetKeptThroughLanguageSwitch,
+  keepThroughLanguageSwitch,
+  listSeparator,
+  t,
+  saidTable,
+  takeKeptThroughLanguageSwitch,
+} from "./i18n/i18n.js";
 import { formatContactPhone } from "./contact-phone.js";
 import { noAccessHeading } from "./access-denied.js";
 import { NoAccessNotice } from "./NoAccessNotice.js";
@@ -5133,6 +5142,17 @@ export function acceptRoundNumber(orderNumber: string, sequence: number): string
   return sequence === 1 ? orderNumber : orderNumber + t(" · round {round}", { round: sequence });
 }
 
+/** Batch 80: the order open in the Orders side panel, kept through the language switch. */
+export const ORDERS_OPENED_KEPT_KEY = "orders:opened";
+const orderReferenceShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+/** What the page kept as opened (an order reference or none); anything else opens nothing. */
+export function keptOpenedOrders(value: unknown): ReadonlySet<string> {
+  return Array.isArray(value) &&
+    value.length <= 1 &&
+    value.every((entry) => typeof entry === "string" && orderReferenceShape.test(entry))
+    ? new Set(value as string[])
+    : new Set();
+}
 export function CurrentOrderQueuePage({
   storeLabel,
   csrf,
@@ -5406,8 +5426,21 @@ export function CurrentOrderQueuePage({
     setActionDone({});
     setActionFailed({});
   }, [after]);
-  // WP-2423: opened list orders and the refund totals read for them outlive a refresh.
-  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  // WP-2423: opened list orders and the refund totals read for them outlive a refresh. Batch 80
+  // (b78 live, DEMO Store 2): and the language switch's reload, which had closed the side panel.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() =>
+    keptOpenedOrders(takeKeptThroughLanguageSwitch(ORDERS_OPENED_KEPT_KEY)),
+  );
+  useEffect(() => forgetKeptThroughLanguageSwitch(ORDERS_OPENED_KEPT_KEY), []);
+  const openedNow = useRef(opened);
+  openedNow.current = opened;
+  useEffect(
+    () =>
+      keepThroughLanguageSwitch(ORDERS_OPENED_KEPT_KEY, () =>
+        openedNow.current.size === 0 ? null : [...openedNow.current],
+      ),
+    [],
+  );
   const expanded = useMemo(() => ({ opened, setOpened }), [opened]);
   const [positions, setPositions] = useState<
     ReadonlyMap<string, CurrentOrderDetail["paymentPosition"]>
