@@ -47,15 +47,26 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+/*
+ * Batch 80 review: "Served x/y" and the state run as one line of text, so a long state wraps word by
+ * word after "Served x/y"; the "·" is held to the word before it and never starts a line.
+ */
 .order-round--lines .dining-round__progress {
   grid-area: progress;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 8px;
+  display: block;
   color: var(--bop-color-text-muted);
   font-size: 14px;
 }
+.order-round--lines .dining-round__state {
+  margin-left: 4px;
+}
+.order-round--lines .dining-round__state:first-child {
+  margin-left: 0;
+}
 .order-round--lines .dining-round__state::before {
+  content: "\00a0· ";
+}
+.order-round--lines .dining-round__state:first-child::before {
   content: "· ";
 }
 .order-round--lines ul {

@@ -784,11 +784,14 @@ export function DiningRoundSummary({ sequence }: { readonly sequence: number }) 
   );
   return (
     <span className="dining-round__progress">
-      {count === null
-        ? null
-        : t("Served {served}/{ordered}", { served: count.served, ordered: count.ordered })}
+      {count === null ? null : (
+        <span>
+          {t("Served {served}/{ordered}", { served: count.served, ordered: count.ordered })}
+        </span>
+      )}
       {state !== null && state !== t("All served") ? (
-        <span className="dining-round__state">{state}</span>
+        // Batch 80 review: a no-break space before each "·" so a wrapped line never starts with it.
+        <span className="dining-round__state">{state.replace(/ ·/gu, "\u00a0·")}</span>
       ) : null}
     </span>
   );

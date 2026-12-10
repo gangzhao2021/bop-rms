@@ -212,6 +212,52 @@ async function orders(page: Page, listed: readonly (readonly [number, string, st
     due(route, true),
   );
 }
+/**
+ * Batch 80 review: the round's "Served x/y · state" may wrap, but no line starts with "·": the
+ * state begins on the line of "Served x/y" (its "·" there), or at the start of the next line after
+ * a "·" that ended the line above; no later line begins with "·".
+ */
+async function stateWrapsWithoutLeadingDot(page: Page) {
+  const look = await page
+    .locator(".order-workbench-detail .dining-round__progress")
+    .filter({ visible: true })
+    .first()
+    .evaluate((node) => {
+      const left = node.getBoundingClientRect().left;
+      const state = node.querySelector(".dining-round__state");
+      // "Served x/y": the first thing in the line that is not the state (a text or its holder).
+      const count = [...node.childNodes].find((child) => child !== state) ?? null;
+      const chars = (holder: Node | null) => {
+        const text = holder instanceof Text ? holder : holder?.firstChild;
+        if (!(text instanceof Text)) return [];
+        return [...(text.data ?? "")].map((char, at) => {
+          const range = document.createRange();
+          range.setStart(text, at);
+          range.setEnd(text, at + 1);
+          const box = range.getBoundingClientRect();
+          return { char, left: box.left, top: box.top };
+        });
+      };
+      const counted = chars(count);
+      const stated = chars(state);
+      const lastCount = counted.at(-1);
+      const first = stated.find((entry) => entry.char.trim() !== "");
+      const lineStarts = stated.filter(
+        (entry, at) => at > 0 && entry.char.trim() !== "" && Math.abs(entry.left - left) <= 0.5,
+      );
+      return {
+        hasCount: lastCount !== undefined,
+        firstOnCountLine:
+          lastCount !== undefined && first !== undefined && Math.abs(first.top - lastCount.top) < 2,
+        firstAtLineStart: first !== undefined && Math.abs(first.left - left) <= 0.5,
+        lineStartChars: lineStarts.map((entry) => entry.char),
+      };
+    });
+  expect(look.hasCount).toBe(true);
+  // Its "·" (drawn before the state) is never alone at the start of a line.
+  expect(look.firstOnCountLine || look.firstAtLineStart).toBe(true);
+  expect(look.lineStartChars).not.toContain("·");
+}
 async function noSideways(page: Page) {
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
@@ -251,6 +297,7 @@ for (const language of ["en", "zh-Hans"] as const)
         : "Taking payment at the table · don't prepare yet";
       // 80: the round's state and its dish, at once (the order was not read again).
       await expect(state).toHaveText(stopped);
+      await stateWrapsWithoutLeadingDot(page);
       await expect(panel.locator(".order-line-cancellation")).toHaveText(stopped);
       await expect(panel.locator(".dining-round-item__state")).toHaveCount(0);
       await expect(panel).not.toContainText(zh ? "等客人付款" : "Waiting for the guest to pay");
