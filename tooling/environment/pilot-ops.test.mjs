@@ -406,6 +406,13 @@ describe("WP-2423 Q13 observations", () => {
         { service: "kitchen-queue-worker", state: "attention_required" },
         // DEC-WORKER-HEALTH-TRUTH: a Store's worker that is not running, by name.
         { service: "stores/tea:dining-exception-worker", state: "down", liveness: "unconfirmed" },
+        // Batch 81: started again by the supervisor after it stopped by itself.
+        {
+          service: "store-workers",
+          state: "running",
+          pid: 12,
+          restartedAt: new Date(T0 - MIN).toISOString(),
+        },
       ],
     });
     expect(writes).toEqual([".local/pilot-test/supervisor.health.json"]);
@@ -416,6 +423,7 @@ describe("WP-2423 Q13 observations", () => {
       reportAgeMs: 30_000,
       attention: ["business-worker:paymentWait", "kitchen-queue-worker"],
       notRunning: ["stores/tea:dining-exception-worker"],
+      restarted: ["store-workers"],
     });
     await fs.writeFile(path.join(dir, "maintenance.lock"), "");
     expect((await observeSupervisor(dir, T0)).maintenance).toBe(true);

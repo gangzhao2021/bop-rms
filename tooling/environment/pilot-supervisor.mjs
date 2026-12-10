@@ -24,6 +24,7 @@ import {
 import { pilotPaymentProviderReady } from "./pilot-payment-config.mjs";
 import { readPilotStaffSignInReadiness } from "./pilot-staff-sign-in.mjs";
 import { SUPERVISOR_HEALTH_FILE, writePrivateJson } from "./pilot-ops-files.mjs";
+import { platformWorkflows } from "./platform-workflows.mjs";
 export async function acquirePilotSupervisorLease(runtimeDirectory) {
   const root = await fs.realpath(process.cwd());
   const directory = path.join(root, parsePilotRuntimeDirectory(runtimeDirectory));
@@ -191,6 +192,7 @@ export function createPilotSupervisorHealthWriter(
           service: entry.service,
           state: entry.state,
           ...(entry.attention ? { attention: [...entry.attention] } : {}),
+          ...(typeof entry.restartedAt === "string" ? { restartedAt: entry.restartedAt } : {}),
         })),
       });
     } catch {
@@ -205,6 +207,54 @@ export function createPilotSupervisorHealthWriter(
  */
 export const HOSTED_STORE_STARTING_MS = 5 * 60_000;
 /**
+ * Batch 81 (shared-process-resilience, coordinator decision, Owner may overrule): how long a Store
+ * just listed in `stores.json` may wait for its Workflow release files before its jobs that are
+ * not running count as down. Opening a merchant takes well under a day; a Store listed a day with
+ * no Workflows is a forgotten step, and a person should look.
+ */
+export const HOSTED_STORE_SETUP_MS = 24 * 60 * 60_000;
+/**
+ * Batch 81: how long the root board names a service the supervisor had to start again after it
+ * stopped by itself (a crash it recovered from in seconds is still a fault BOP must look into).
+ */
+export const SERVICE_RESTART_REPORT_MS = 30 * 60_000;
+/** The Workflow release files the opening tool installs in a Store's directory before it opens. */
+const orderWorkflowFiles = Object.values(platformWorkflows)
+  .filter((workflow) => workflow.binding !== undefined)
+  .map((workflow) => "internal-test-workflow-" + workflow.binding + ".json");
+/**
+ * Batch 81: whether a Store's directory still lacks a Workflow release file its business worker
+ * loads (the order bindings, and the cancellation binding when its batch cancellation is on).
+ * Names only; an unreadable directory says nothing is missing, so the usual states apply.
+ */
+export async function readHostedStoreSetup(directory) {
+  const exists = async (name) =>
+    fs.lstat(path.join(directory, name)).then(
+      (stat) => stat.isFile(),
+      (error) => (error.code === "ENOENT" ? false : true),
+    );
+  // A directory that cannot be read says nothing: its jobs' own states decide.
+  if (
+    !(await fs.lstat(directory).then(
+      (stat) => stat.isDirectory(),
+      () => false,
+    ))
+  )
+    return null;
+  const files = [...orderWorkflowFiles];
+  try {
+    const config = JSON.parse(
+      await fs.readFile(path.join(directory, "business-worker.json"), "utf8"),
+    );
+    if (config?.workloads?.batchCancellation === true)
+      files.push("cancellation-workflow-draft-result.json");
+  } catch {
+    // No worker configuration yet: the order bindings alone decide.
+  }
+  for (const name of files) if (!(await exists(name))) return "workflow";
+  return null;
+}
+/**
  * DEC-BRAND-MULTI-STORE-ONE-INSTALLATION: the installation's own services, then each other Store's
  * workers from its own directory (`stores.json`), each Store's processes started, watched and
  * reported on their own, so one Store's failing worker never stops another's. Every Store's
@@ -216,6 +266,12 @@ export const HOSTED_STORE_STARTING_MS = 5 * 60_000;
  * last two minutes) and every part of it has a current health report (missing, earlier or stale
  * parts are named in `attention`). One the process says is down, or that has not started 5 minutes
  * on, is `down`; a process that says nothing about it counts as not started.
+ *
+ * Batch 81 (shared-process-resilience): a Store's job that is not running while the Store, listed
+ * less than a day ago, still lacks a Workflow release file is `awaiting_setup` (with `setup:
+ * "workflow"`): it is being opened, so no board calls it a fault, and its job starts by itself on
+ * the shared process's next try once the files are installed. A service the supervisor had to start
+ * again after it stopped by itself carries `restartedAt` for 30 minutes, for the root board.
  */
 export function createPilotInstallationSweep({
   runtimeDirectory,
@@ -242,8 +298,40 @@ export function createPilotInstallationSweep({
   admit = async (relatives) => admitConfiguredStores(runtimeDirectory, relatives),
   now = () => Date.now(),
   startingMs = HOSTED_STORE_STARTING_MS,
+  readSetup = readHostedStoreSetup,
+  setupMs = HOSTED_STORE_SETUP_MS,
+  restartReportMs = SERVICE_RESTART_REPORT_MS,
   report = (line) => process.stderr.write(line),
 }) {
+  // Batch 81: when this supervisor first saw each served Store listed.
+  const listedSince = new Map();
+  // Batch 81: the services seen running since their last start, and when each was last started
+  // again after it had stopped by itself.
+  const seenRunning = new Set();
+  const restartedAt = new Map();
+  const noteRestarts = (services) => {
+    const at = now();
+    for (const entry of services) {
+      if (entry.state === "running") seenRunning.add(entry.service);
+      else if (entry.state === "started" && seenRunning.delete(entry.service)) {
+        restartedAt.set(entry.service, at);
+        report(
+          JSON.stringify({
+            level: 40,
+            time: new Date(at).toISOString(),
+            event: "pilot_service_restarted",
+            service: entry.service,
+          }) + "\n",
+        );
+      }
+    }
+    return services.map((entry) => {
+      const last = restartedAt.get(entry.service);
+      return last === undefined || at - last >= restartReportMs
+        ? entry
+        : { ...entry, restartedAt: new Date(last).toISOString() };
+    });
+  };
   // When the shared process (by pid) was first seen without a word about a Store's worker: never
   // dropped from the report, and never running on that silence.
   const unconfirmedSince = new Map();
@@ -294,8 +382,12 @@ export function createPilotInstallationSweep({
   return Object.freeze({
     async sweep(options) {
       const { own, stores, refused, listRefused } = await prepare();
-      const services = [...(await own.sweep(options))];
+      const services = noteRestarts([...(await own.sweep(options))]);
       const host = services.find((entry) => entry.service === "store-workers");
+      for (const relative of [...listedSince.keys()])
+        if (!stores.includes(relative)) listedSince.delete(relative);
+      for (const relative of stores)
+        if (!listedSince.has(relative)) listedSince.set(relative, now());
       for (const relative of stores) {
         if (options?.signal?.aborted) break;
         if (host?.state !== "running") {
@@ -304,6 +396,14 @@ export function createPilotInstallationSweep({
         }
         const directory = path.join(root(), runtimeDirectory, relative);
         const liveness = await readLiveness(directory, host.pid);
+        // Batch 81: a Store just listed whose Workflows are not installed yet is being opened,
+        // not failing: its jobs that are not running say so, until the setup window ends.
+        let setup;
+        const settingUp = async () => {
+          if (now() - listedSince.get(relative) >= setupMs) return false;
+          setup ??= await readSetup(directory).catch(() => null);
+          return setup !== null;
+        };
         for (const service of storeWorkerServices) {
           const name = relative + ":" + service;
           const said =
@@ -315,6 +415,11 @@ export function createPilotInstallationSweep({
               state: "running",
               ...(await readHealth(directory, service, host.pid)),
             });
+            continue;
+          }
+          if (await settingUp()) {
+            unconfirmedSince.delete(name);
+            services.push({ service: name, state: "awaiting_setup", setup });
             continue;
           }
           if (said?.state === "down") {

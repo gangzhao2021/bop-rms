@@ -109,13 +109,14 @@ export async function observeProbes(
 
 /**
  * The supervisor's last sweep: services needing a person, the Store workers that are not running
- * (DEC-WORKER-HEALTH-TRUTH: `down`, names only) and how old the report is.
+ * (DEC-WORKER-HEALTH-TRUTH: `down`, names only), the services it started again after they stopped
+ * by themselves (batch 81, names only) and how old the report is.
  */
 export async function observeSupervisor(runtimeDirectory, now, read = readPrivateJson) {
   try {
     try {
       await fs.lstat(path.join(runtimeDirectory, "maintenance.lock"));
-      return { maintenance: true, reportAgeMs: 0, attention: [], notRunning: [] };
+      return { maintenance: true, reportAgeMs: 0, attention: [], notRunning: [], restarted: [] };
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
@@ -136,11 +137,17 @@ export async function observeSupervisor(runtimeDirectory, now, read = readPrivat
       .filter((entry) => entry.state === "down")
       .map((entry) => String(entry.service))
       .sort();
+    // Batch 81: services the supervisor had to start again after they stopped by themselves.
+    const restarted = health.services
+      .filter((entry) => Number.isFinite(Date.parse(entry.restartedAt)))
+      .map((entry) => String(entry.service))
+      .sort();
     return {
       maintenance: false,
       reportAgeMs: Math.max(0, now - observed),
       attention,
       notRunning,
+      restarted,
     };
   } catch {
     return "unreadable";
