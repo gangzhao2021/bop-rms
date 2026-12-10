@@ -433,6 +433,10 @@ it.each([
             " TO " +
             roles[5],
         );
+        // The case reads this evidence on the real clock (f.setTime(new Date()) before payment and
+        // the second batch), so it must stay valid for as long as the case can run (testTimeout
+        // 120 s); one minute expired on a slow CI runner (73 s) and the second batch's submission
+        // source answered unavailable. Five minutes still ends before the 6-minute expired replay.
         const safety = (request, kind, status) => ({
           kind,
           brandReference: request.brandReference,
@@ -440,7 +444,7 @@ it.each([
           sellableReference: request.sellableReference,
           status,
           observedAt: request.observedAt,
-          expiresAt: after(observedAt, 1),
+          expiresAt: after(observedAt, 5),
           reasonCode: "SYNTHETIC_SAFETY",
         });
         f.options.checkout.catalog = createPostgresCatalogSelectionService(
