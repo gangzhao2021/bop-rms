@@ -2,7 +2,7 @@ import { withPilotMaintenance } from "./pilot-maintenance.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { servedStoreWorkerTargets } from "./pilot-recovery-sweep.mjs";
-import { loadServedStoreDirectories } from "./pilot-served-stores.mjs";
+import { readServedStoresFile } from "./pilot-served-stores.mjs";
 import console from "node:console";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
@@ -17,7 +17,10 @@ export async function stopPilotRuntime({
   maintenance = withPilotMaintenance,
   // DEC-BRAND-MULTI-STORE (v15 2026-10-31): the served Stores, whose workers stop in the same window.
   listStores = async () =>
-    loadServedStoreDirectories(path.join(await fs.realpath(process.cwd()), runtimeDirectory)),
+    // Batch 79: every listed Store, retired ones included: the shared process may still run
+    // (it is started when a Store opens while running and kept until the next planned restart).
+    (await readServedStoresFile(path.join(await fs.realpath(process.cwd()), runtimeDirectory)))
+      .stores,
 } = {}) {
   runtimeDirectory = parsePilotRuntimeDirectory(runtimeDirectory);
   return maintenance(

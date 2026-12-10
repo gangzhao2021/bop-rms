@@ -11,7 +11,12 @@ import { planPilotConnections } from "./pilot-connection-budget.mjs";
  */
 const referencePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 export function servedStoresOf(resources) {
-  const others = resources.servedStores ?? [];
+  // Batch 79 (store-hot-reload): a function is read on every call, so a Store opened or retired
+  // while the installation runs is offered (or no longer offered) without a restart.
+  const others =
+    typeof resources.servedStores === "function"
+      ? resources.servedStores()
+      : (resources.servedStores ?? []);
   if (!Array.isArray(others) || others.length > 99)
     throw new Error("INTERNAL_SERVED_STORES_INVALID");
   const stores = [servedScopeOf(resources), ...others];
@@ -58,11 +63,13 @@ export function servedStoreFor(resources, selected) {
  * when every Store they work in is closed is the first of them chosen, and its selection says so.
  */
 export function createServedStoreTarget({ served, validateAssociation, isOpen, now }) {
+  const current = typeof served === "function" ? served : () => served;
   return async (tx, authenticated, reference) => {
+    const stores = current();
     const candidates =
       reference === undefined
-        ? served
-        : served.filter((store) => store.storeReference === reference);
+        ? stores
+        : stores.filter((store) => store.storeReference === reference);
     let closed = null;
     for (const store of candidates) {
       const at = now();
@@ -115,31 +122,75 @@ export async function servedStoreIsOpen(tx, store, at) {
 /**
  * `stores.json` in the installation directory: {"schemaVersion":1,"stores":["stores/<name>",…]},
  * each a Store runtime directory below this one. Absent: this installation serves one Store.
+ * Batch 79 (store-hot-reload): an optional "retired":["stores/<name>",…] names listed Stores that
+ * are no longer served. A retired Store keeps its place in "stores", so every other Store keeps its
+ * place (and its local API port) while the installation runs; it is removed from the list only at
+ * a planned restart. Its directory, records and history stay as they are.
  */
-export async function loadServedStoreDirectories(directory) {
-  let text;
+const storeEntryPattern = /^stores\/[a-z0-9][a-z0-9-]{0,62}$/u;
+export function parseServedStoresList(text) {
+  let value;
   try {
-    text = await readFile(path.join(directory, "stores.json"), "utf8");
+    value = JSON.parse(text);
   } catch (error) {
-    if (error?.code === "ENOENT") return [];
     throw Error("PILOT_HTTPS_STORES_INVALID", { cause: error });
   }
-  const value = JSON.parse(text);
+  const keys = value === null || typeof value !== "object" ? "" : Object.keys(value).sort().join();
   if (
-    value === null ||
-    typeof value !== "object" ||
-    Object.keys(value).sort().join() !== "schemaVersion,stores" ||
+    (keys !== "schemaVersion,stores" && keys !== "retired,schemaVersion,stores") ||
     value.schemaVersion !== 1 ||
     !Array.isArray(value.stores) ||
     value.stores.length > 99 ||
     new Set(value.stores).size !== value.stores.length ||
-    value.stores.some(
-      (entry) => typeof entry !== "string" || !/^stores\/[a-z0-9][a-z0-9-]{0,62}$/u.test(entry),
-    )
+    value.stores.some((entry) => typeof entry !== "string" || !storeEntryPattern.test(entry)) ||
+    (value.retired !== undefined &&
+      (!Array.isArray(value.retired) ||
+        new Set(value.retired).size !== value.retired.length ||
+        value.retired.some((entry) => !value.stores.includes(entry))))
   )
     throw Error("PILOT_HTTPS_STORES_INVALID");
-  return Object.freeze([...value.stores]);
+  const retired = new Set(value.retired ?? []);
+  return Object.freeze({
+    stores: Object.freeze([...value.stores]),
+    retired: Object.freeze([...retired]),
+    // Each served Store with its place in "stores" (its local API port is 4301 + slot).
+    active: Object.freeze(
+      value.stores.flatMap((relative, slot) =>
+        retired.has(relative) ? [] : [Object.freeze({ relative, slot })],
+      ),
+    ),
+  });
 }
+/** The whole `stores.json` as read now (`text` "" when absent), validated as one file. */
+export async function readServedStoresFile(directory) {
+  let text;
+  try {
+    text = await readFile(path.join(directory, "stores.json"), "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT")
+      return Object.freeze({
+        text: "",
+        stores: Object.freeze([]),
+        retired: Object.freeze([]),
+        active: Object.freeze([]),
+      });
+    throw Error("PILOT_HTTPS_STORES_INVALID", { cause: error });
+  }
+  try {
+    return Object.freeze({ text, ...parseServedStoresList(text) });
+  } catch (error) {
+    // Which file was refused (its digest only), so a refusal is reported once per file.
+    error.digest = createHash("sha256").update(text).digest("hex");
+    throw error;
+  }
+}
+/** The served (not retired) Stores' directories, in `stores.json` order. */
+export async function loadServedStoreDirectories(directory) {
+  const { active } = await readServedStoresFile(directory);
+  return Object.freeze(active.map((entry) => entry.relative));
+}
+/** Each served Store's local customer API port, from its place in `stores.json`. */
+export const servedStoreApiPort = (slot) => 4301 + slot;
 
 /**
  * WP-2423 (2026-11-02): which Stores can be served within the role's connections, and the rest.

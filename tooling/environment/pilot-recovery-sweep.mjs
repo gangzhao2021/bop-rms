@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
-import { loadServedStoreDirectories } from "./pilot-served-stores.mjs";
+import { readServedStoresFile } from "./pilot-served-stores.mjs";
 import { runPilotService, parsePilotRuntimeDirectory } from "./pilot-service.mjs";
 export const allServices = Object.freeze([
   "api",
@@ -58,7 +58,10 @@ export const storeWorkerServices = Object.freeze([
 export async function servedStoreWorkerTargets(
   runtimeDirectory,
   listStores = async () =>
-    loadServedStoreDirectories(path.join(await fs.realpath(process.cwd()), runtimeDirectory)),
+    // Batch 79: every listed Store, retired ones included: the shared process may still run
+    // (it is started when a Store opens while running and kept until the next planned restart).
+    (await readServedStoresFile(path.join(await fs.realpath(process.cwd()), runtimeDirectory)))
+      .stores,
 ) {
   return (await listStores()).length === 0
     ? []

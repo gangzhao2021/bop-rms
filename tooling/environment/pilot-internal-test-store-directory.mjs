@@ -343,7 +343,12 @@ export async function issueInternalTestStoreDirectory({
   // listed, so a Store whose simulator cannot be created is never served.
   await provisionStoreSimulator(target);
   if (merchant !== undefined) await provisionMerchantOwn(directory, target, merchant);
-  const next = { schemaVersion: 1, stores: [...list.stores, relative] };
+  // Batch 79: appended, so every running Store keeps its place; retired Stores stay listed.
+  const next = {
+    schemaVersion: 1,
+    stores: [...list.stores, relative],
+    ...(Array.isArray(list.retired) ? { retired: list.retired } : {}),
+  };
   await writeFile(listPath + ".next", JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
   await rename(listPath + ".next", listPath);
   return Object.freeze({ directory: relative, files: names.length + copies.length + 1 });

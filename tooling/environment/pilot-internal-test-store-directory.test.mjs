@@ -395,3 +395,44 @@ it("DEC-MULTI-MERCHANT-ONE-INSTALLATION A6: a new merchant's first Store names n
     actors: [merchant.owner],
   });
 });
+
+it("batch 79: a new Store is appended after a retired one, which stays listed in its place", async () => {
+  vi.stubEnv("NODE_ENV", "development");
+  const { mkdir } = await import("node:fs/promises");
+  const directory = await mkdtemp(join(tmpdir(), "store-dir-retired-"));
+  try {
+    for (const [name, value] of Object.entries(files()))
+      await writeFile(join(directory, name), JSON.stringify(value));
+    for (const secret of [
+      "api-password",
+      "worker-password",
+      "guest-abuse-pepper",
+      "internal-test-keys.json",
+    ])
+      await writeFile(join(directory, secret), "{}", { mode: 0o600 });
+    await mkdir(join(directory, "stores/old"), { recursive: true, mode: 0o700 });
+    await writeFile(
+      join(directory, "stores/old/internal-test-profile.json"),
+      JSON.stringify({ binding: { storeReference: "01909a2e-1000-7000-8000-000000000099" } }),
+    );
+    await writeFile(
+      join(directory, "stores.json"),
+      JSON.stringify({ schemaVersion: 1, stores: ["stores/old"], retired: ["stores/old"] }),
+    );
+    await issueInternalTestStoreDirectory({
+      directory,
+      name: "demo-2",
+      storeReference: store2,
+      operationReference: operation,
+      stockSiteReference: site2,
+    });
+    expect(JSON.parse(await readFile(join(directory, "stores.json"), "utf8"))).toEqual({
+      schemaVersion: 1,
+      stores: ["stores/old", "stores/demo-2"],
+      retired: ["stores/old"],
+    });
+    expect(await loadServedStoreDirectories(directory)).toEqual(["stores/demo-2"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

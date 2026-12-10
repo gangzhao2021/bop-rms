@@ -36,7 +36,10 @@ export async function admitConfiguredStores(runtimeDirectory, relatives) {
   return result;
 }
 export async function loadAdmittedServedStores(directory) {
-  const relatives = await loadServedStoreDirectories(directory);
+  return admitStoresIn(directory, await loadServedStoreDirectories(directory));
+}
+/** Batch 79: the same admission for an installation's absolute directory and a list read once. */
+export async function admitStoresIn(directory, relatives) {
   if (relatives.length === 0) return relatives;
   const limit = await configuredRoleLimit(directory);
   const result = admitServedStores(relatives, limit);
