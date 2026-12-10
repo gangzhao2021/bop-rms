@@ -359,12 +359,13 @@ it("batch 79: a Store opened while running is supervised and reported, the first
   }
 });
 
-// Batch 81 (shared-process-resilience): a Store listed while it is being opened, before its
-// Workflow release files are installed, is "awaiting_setup", not a fault; once its files are
-// there, or a day after it was listed, its jobs that are not running are down as before.
-it("a Store just listed without its Workflows is awaiting setup, not down", async () => {
+// Batch 81 (shared-process-resilience): a Store being opened, before its Workflow release files
+// are installed, has its business worker "awaiting_setup", not a fault; once its files are there,
+// or a day after its directory was written, the worker not running is down as before. Only the
+// business worker loads Workflows, so the Store's other jobs keep their own states.
+it("a Store being opened without its Workflows is awaiting setup, not down", async () => {
   let at = 1_000_000;
-  let missing = "workflow";
+  let missing = { setup: "workflow", sinceMs: at };
   const sweep = createPilotInstallationSweep({
     runtimeDirectory: ".local/pilot-v15",
     createSweep: () => ({
@@ -381,7 +382,7 @@ it("a Store just listed without its Workflows is awaiting setup, not down", asyn
     readLiveness: async () => ({
       "business-worker": { state: "down", sinceMs: 0 },
       "kitchen-queue-worker": { state: "running", sinceMs: 0 },
-      "reconciliation-worker": { state: "running", sinceMs: 0 },
+      "reconciliation-worker": { state: "down", sinceMs: 0 },
       "daily-settlement-worker": { state: "running", sinceMs: 0 },
       "dining-exception-worker": { state: "running", sinceMs: 0 },
     }),
@@ -396,8 +397,10 @@ it("a Store just listed without its Workflows is awaiting setup, not down", asyn
   });
   // A job that does run is reported running, whatever the setup.
   expect(first).toContainEqual({ service: "stores/new:kitchen-queue-worker", state: "running" });
-  expect(first.some((entry) => entry.state === "down")).toBe(false);
-  // A day after it was listed it is a forgotten step: down, for a person to look at.
+  // Another job down for its own reason is down, setup or not.
+  expect(first).toContainEqual({ service: "stores/new:reconciliation-worker", state: "down" });
+  expect(first.filter((entry) => entry.state === "awaiting_setup")).toHaveLength(1);
+  // A day after its directory was written it is a forgotten step: down, for a person to look at.
   at += 24 * 60 * 60_000;
   expect(await sweep.sweep({})).toContainEqual({
     service: "stores/new:business-worker",
@@ -406,34 +409,67 @@ it("a Store just listed without its Workflows is awaiting setup, not down", asyn
   // Installed but still not running: down at once.
   at = 1_000_000;
   missing = null;
-  const installed = createPilotInstallationSweep({
-    runtimeDirectory: ".local/pilot-v15",
-    createSweep: () => ({
-      sweep: async () => [{ service: "store-workers", state: "running", pid: 42 }],
-    }),
-    root: () => "/app",
-    listStores: async () => ["stores/new"],
-    admit: async (relatives) => ({ admitted: relatives, refused: [] }),
-    now: () => at,
-    readSetup: async () => missing,
-    readLiveness: async () => ({ "business-worker": { state: "down", sinceMs: 0 } }),
-    readHealth: async () => ({}),
-    report: () => undefined,
-  });
-  expect(await installed.sweep({})).toContainEqual({
+  expect(await sweep.sweep({})).toContainEqual({
     service: "stores/new:business-worker",
     state: "down",
   });
 });
 
-it("reads a Store's missing Workflow release files from its directory", async () => {
+// Review of batch 81: the window comes from the Store's directory on disk, not from when this
+// supervisor first saw the Store, so a restart (every deploy) never hides an old Store's outage.
+it("after a supervisor restart, a Store listed long ago missing a Workflow file is down", async () => {
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "store-restart-"));
+  const store = path.join(root, ".local/pilot-v15/stores/old");
+  try {
+    await fs.mkdir(store, { recursive: true });
+    await fs.writeFile(path.join(store, "installation.json"), "{}");
+    const listed = Date.now() - 30 * 24 * 60 * 60_000;
+    await fs.utimes(path.join(store, "installation.json"), listed / 1000, listed / 1000);
+    const start = () =>
+      createPilotInstallationSweep({
+        runtimeDirectory: ".local/pilot-v15",
+        createSweep: () => ({
+          sweep: async () => [{ service: "store-workers", state: "running", pid: 42 }],
+        }),
+        root: () => root,
+        listStores: async () => ["stores/old"],
+        admit: async (relatives) => ({ admitted: relatives, refused: [] }),
+        readLiveness: async () => ({ "business-worker": { state: "down", sinceMs: 0 } }),
+        readHealth: async () => ({}),
+        report: () => undefined,
+      });
+    for (const sweep of [start(), start()])
+      expect(await sweep.sweep({})).toContainEqual({
+        service: "stores/old:business-worker",
+        state: "down",
+      });
+    // Even freshly written, a Store whose business worker has run there before is down.
+    await fs.utimes(path.join(store, "installation.json"), new Date(), new Date());
+    await fs.writeFile(path.join(store, "business-events.health.json"), "{}");
+    expect(await start().sweep({})).toContainEqual({
+      service: "stores/old:business-worker",
+      state: "down",
+    });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it("reads whether a Store is being opened from its directory", async () => {
   const fs = await import("node:fs/promises");
   const os = await import("node:os");
   const path = await import("node:path");
   const { readHostedStoreSetup } = await import("./pilot-supervisor.mjs");
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "store-setup-"));
   try {
-    expect(await readHostedStoreSetup(directory)).toBe("workflow");
+    // Not written by the opening step yet: nothing to say.
+    expect(await readHostedStoreSetup(directory)).toBe(null);
+    await fs.writeFile(path.join(directory, "installation.json"), "{}");
+    const opened = (await fs.stat(path.join(directory, "installation.json"))).mtimeMs;
+    expect(await readHostedStoreSetup(directory)).toEqual({ setup: "workflow", sinceMs: opened });
     for (const binding of ["Pickup", "DineIn", "AdditionalRelease"])
       await fs.writeFile(path.join(directory, `internal-test-workflow-${binding}.json`), "{}");
     expect(await readHostedStoreSetup(directory)).toBe(null);
@@ -441,7 +477,11 @@ it("reads a Store's missing Workflow release files from its directory", async ()
       path.join(directory, "business-worker.json"),
       JSON.stringify({ workloads: { batchCancellation: true } }),
     );
-    expect(await readHostedStoreSetup(directory)).toBe("workflow");
+    expect(await readHostedStoreSetup(directory)).toEqual({ setup: "workflow", sinceMs: opened });
+    // Its business worker has run here before: a missing file is an outage, not an opening.
+    await fs.writeFile(path.join(directory, "business-payment-wait.health.json"), "{}");
+    expect(await readHostedStoreSetup(directory)).toBe(null);
+    await fs.rm(path.join(directory, "business-payment-wait.health.json"));
     await fs.writeFile(path.join(directory, "cancellation-workflow-draft-result.json"), "{}");
     expect(await readHostedStoreSetup(directory)).toBe(null);
   } finally {
