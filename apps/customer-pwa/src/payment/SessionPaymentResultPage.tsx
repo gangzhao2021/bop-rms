@@ -178,7 +178,8 @@ export function SessionPaymentResultPage({
   const resumeOffered = resumable && configuration !== null;
   const retryOffered =
     result?.status === "Failed" && !notCompleted && !stopped && !cancelled && !atTable;
-  const payStep = (result?.status === "Pending" && !unprepared) || retryOffered;
+  // Batch 80 review: a payment not started yet (unprepared) is still at "Pay" too.
+  const payStep = result?.status === "Pending" || retryOffered;
   const heading =
     state.status === "loading"
       ? t("Verifying payment")

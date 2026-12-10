@@ -131,3 +131,31 @@ it("polish 94: a declined card with another to try is still at 'Pay'; a paid one
   // With nothing to finish, checking the status stays the page's solid action.
   expect(paid.querySelector(".payment-result-page__refresh--secondary")).toBeNull();
 });
+
+it("polish 94 review: a payment that hasn't started is still at 'Pay', never 'Done'", async () => {
+  for (const language of ["en", "zh-Hans"] as const) {
+    const page = await show(language, pickup, () =>
+      Response.json(
+        {
+          schemaVersion: 1,
+          payment: {
+            checkoutSessionReference: id(1),
+            paymentIntentReference: null,
+            orderReference: null,
+            status: "Pending",
+            total: null,
+            payBy: null,
+            failure: null,
+          },
+        },
+        { headers: { "cache-control": "no-store" } },
+      ),
+    );
+    expect(page.querySelector("h2")?.textContent).toBe(
+      language === "en" ? "Your payment hasn’t started" : "付款还没有开始",
+    );
+    expect(currentStep(page)).toBe(language === "en" ? "Pay" : "付款");
+    act(() => root.unmount());
+    root = createRoot(container);
+  }
+});
