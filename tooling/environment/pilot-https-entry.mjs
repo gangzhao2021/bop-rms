@@ -228,17 +228,22 @@ export async function startConfiguredPilotHttps(
     // Batch 79 (store-hot-reload): from here on the entry follows stores.json.
     const servedNow = new Set(control.served());
     const started = [...described].filter(([, store]) => servedNow.has(store)).map(([r]) => r);
+    // The file taken last: whether a Store leaving now was retired in it, or only no longer fits
+    // the database role's connections (its codes stay a retryable outage, never a refusal).
+    let taken = file;
     const reconciler = createServedStoresReconciler({
       directory,
       service: "https",
       read: () => readStores(directory),
       admit: (relatives) => admit(directory, relatives),
-      onAccepted: async (next) =>
-        control.configure({
+      onAccepted: async (next) => {
+        taken = next;
+        await control.configure({
           configuredStores: next.active.length,
           multiStore: next.stores.length > 0,
           retiredPublicStores: await retiredCodes(next.retired),
-        }),
+        });
+      },
       attach: async (entry) => {
         let store;
         try {
@@ -254,7 +259,10 @@ export async function startConfiguredPilotHttps(
       detach: async ({ relative }) => {
         const storeReference = described.get(relative);
         described.delete(relative);
-        if (storeReference !== undefined) await control.retireStore(storeReference);
+        if (storeReference !== undefined)
+          await control.retireStore(storeReference, {
+            retired: taken.retired.includes(relative),
+          });
       },
     });
     reconciler.seed({

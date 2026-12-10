@@ -429,6 +429,8 @@ it("batch 79: the entry follows stores.json while running: opens, retires, refus
     };
     const calls = [];
     const served = new Set();
+    // Stores listed and not retired that no longer fit the database role's connections.
+    const squeezed = new Set();
     const control = {
       served: () => [...served],
       openStore: async (store) => {
@@ -436,8 +438,8 @@ it("batch 79: the entry follows stores.json while running: opens, retires, refus
         served.add(store.storeReference);
         return true;
       },
-      retireStore: async (reference) => {
-        calls.push(["retire", reference]);
+      retireStore: async (reference, how) => {
+        calls.push(["retire", reference, how]);
         served.delete(reference);
         return true;
       },
@@ -450,7 +452,7 @@ it("batch 79: the entry follows stores.json while running: opens, retires, refus
       loadInstallation,
       createResources: async () => ({ publicProfile: { binding: scope } }),
       loadHosting: async () => ({}),
-      admit: async (_dir, relatives) => relatives,
+      admit: async (_dir, relatives) => relatives.filter((relative) => !squeezed.has(relative)),
       startServer: async (given) => {
         options = given;
         for (const store of given.additionalStores) served.add(store.storeReference);
@@ -479,27 +481,43 @@ it("batch 79: the entry follows stores.json while running: opens, retires, refus
     expect(logged.mock.calls.map(([line]) => String(line)).join("\n")).toContain(
       "PILOT_HTTPS_STORE_UNAVAILABLE",
     );
-    // demo-2 retired: it alone leaves, and its codes become a refusal.
+    // tea no longer fits the database role's connections: it leaves, but it is not retired, so
+    // its codes stay a retryable outage (never "this Store is not served here").
+    calls.length = 0;
+    squeezed.add("stores/tea");
+    await write({
+      schemaVersion: 1,
+      stores: ["stores/demo-2", "stores/broken", "stores/tea", "stores/later"],
+    });
+    await reconciler.reconcile();
+    expect(calls).toEqual([
+      ["configure", { configuredStores: 4, multiStore: true, retiredPublicStores: [] }],
+      ["retire", "store-tea", { retired: false }],
+      ["open", "store-later", 4304],
+    ]);
+    // demo-2 retired (and tea fits again): demo-2 alone leaves, and its codes become a refusal.
+    squeezed.delete("stores/tea");
     calls.length = 0;
     await write({
       schemaVersion: 1,
-      stores: ["stores/demo-2", "stores/broken", "stores/tea"],
+      stores: ["stores/demo-2", "stores/broken", "stores/tea", "stores/later"],
       retired: ["stores/demo-2"],
     });
     await reconciler.reconcile();
     expect(calls).toEqual([
       [
         "configure",
-        { configuredStores: 2, multiStore: true, retiredPublicStores: ["public-demo-2"] },
+        { configuredStores: 3, multiStore: true, retiredPublicStores: ["public-demo-2"] },
       ],
-      ["retire", "store-demo-2"],
+      ["retire", "store-demo-2", { retired: true }],
+      ["open", "store-tea", 4303],
     ]);
     // A bad file: nothing opened or retired.
     calls.length = 0;
     await writeFile(join(directory, "stores.json"), '{"schemaVersion":1,');
     await reconciler.reconcile();
     expect(calls).toEqual([]);
-    expect([...served]).toEqual(["store-tea"]);
+    expect([...served].sort()).toEqual(["store-later", "store-tea"]);
   } finally {
     logged.mockRestore();
     await rm(directory, { recursive: true, force: true });
