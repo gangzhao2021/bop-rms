@@ -84,6 +84,14 @@ export function createStoreWorkersWorkload({
   repeat = every,
   now = Date.now,
 }) {
+  // Batch 81: reporting and liveness never end a Store's supervision, however they fail.
+  const tell = (...args) => {
+    try {
+      report(...args);
+    } catch {
+      // The log is unwritable; supervision goes on and the liveness file still says the truth.
+    }
+  };
   const stopping = new globalThis.AbortController();
   const running = new Set();
   // Batch 79 (store-hot-reload): each Store's own stop, so one Store leaves service while the
@@ -97,7 +105,11 @@ export function createStoreWorkersWorkload({
   const states = new Map(stores.map((relative) => [relative, createState(relative)]));
   const publish = (relative) => {
     const store = states.get(relative);
-    store?.write({ ...store.services });
+    try {
+      store?.write({ ...store.services });
+    } catch (error) {
+      tell("STORE_WORKLOAD_LIVENESS_UNAVAILABLE", error, { store: relative });
+    }
   };
   const ended = (store) => stopping.signal.aborted || store.stopping.signal.aborted;
   const mark = (relative, service, state) => {
@@ -129,12 +141,12 @@ export function createStoreWorkersWorkload({
           },
         });
       } catch (error) {
-        report("STORE_WORKLOAD_START_UNAVAILABLE", error, details);
+        tell("STORE_WORKLOAD_START_UNAVAILABLE", error, details);
       }
       process.exitCode = exitCode;
       if (workload === null) {
         mark(relative, service, "down");
-        report("STORE_WORKLOAD_START_UNAVAILABLE", Error("STORE_WORKLOAD_NOT_STARTED"), details);
+        tell("STORE_WORKLOAD_START_UNAVAILABLE", Error("STORE_WORKLOAD_NOT_STARTED"), details);
         await pause(restartMs, signal);
         continue;
       }
@@ -147,14 +159,37 @@ export function createStoreWorkersWorkload({
           new Promise((resolve) => signal.addEventListener("abort", resolve)),
         ]);
       } catch (error) {
-        report("STORE_WORKLOAD_FAILED", error, details);
+        tell("STORE_WORKLOAD_FAILED", error, details);
       }
       running.delete(workload);
       mark(relative, service, "down");
-      await workload.stop().catch((error) => report("STORE_WORKLOAD_FAILED", error, details));
+      // Batch 81: a stop that throws at once is the same failure as one that rejects.
+      await Promise.resolve()
+        .then(() => workload.stop())
+        .catch((error) => tell("STORE_WORKLOAD_FAILED", error, details));
       if (signal.aborted) break;
-      report("STORE_WORKLOAD_FAILED", Error("STORE_WORKLOAD_ENDED"), details);
+      tell("STORE_WORKLOAD_FAILED", Error("STORE_WORKLOAD_ENDED"), details);
       await pause(restartMs, signal);
+    }
+  }
+  /**
+   * Batch 81 (shared-process-resilience): whatever breaks one Store's job, even its supervision
+   * loop itself, is reported as that job's failure, marked down and started again after the same
+   * pause. Its promise never rejects: an unawaited rejection ended the loop for good (the job was
+   * never restarted) and, unhandled, ends the whole process with every other Store's work.
+   */
+  async function keepSupervising(relative, service, start, store) {
+    const details = { store: relative + ":" + service };
+    const signal = globalThis.AbortSignal.any([stopping.signal, store.stopping.signal]);
+    while (!signal.aborted) {
+      try {
+        await supervise(relative, service, start, store);
+        return;
+      } catch (error) {
+        tell("STORE_WORKLOAD_FAILED", error, details);
+        mark(relative, service, "down");
+        await pause(restartMs, signal);
+      }
     }
   }
   let started = false;
@@ -168,7 +203,7 @@ export function createStoreWorkersWorkload({
       const position = order++;
       store.tasks.push(
         pause(position * staggerMs, store.stopping.signal).then(() =>
-          ended(store) ? undefined : supervise(relative, service, start, store),
+          ended(store) ? undefined : keepSupervising(relative, service, start, store),
         ),
       );
     }
@@ -235,12 +270,49 @@ export function followServedStores({
   reconciler.seed({ file, admitted: stores, started: stores });
   return { reconciler, stop: watch(reconciler, { signal }) };
 }
+/**
+ * Batch 81 (shared-process-resilience): the process every Store after the first shares. A promise
+ * one Store's job left unhandled is logged by its code and the process carries on: Node's default
+ * ends the process, and with it every other Store's work, for one Store's stray failure. The job it
+ * came from keeps its own health heartbeat, so a job that really stopped is still named by the
+ * supervisor. An exception thrown outside any job leaves the process in an unknown state: it is
+ * logged and the process ends, and the supervisor starts a new one within seconds and reports the
+ * restart on the root board.
+ */
+export function installStoreWorkersCrashGuards({
+  target = process,
+  report = reportUnexpected,
+  exit = (code) => process.exit(code),
+} = {}) {
+  const rejected = (reason) => {
+    try {
+      report("STORE_WORKERS_UNHANDLED_REJECTION", reason);
+    } catch {
+      // Logging failed; the process still keeps serving every Store.
+    }
+  };
+  const thrown = (error) => {
+    try {
+      report("STORE_WORKERS_UNCAUGHT_EXCEPTION", error);
+      console.error("STORE_WORKERS_UNCAUGHT_EXCEPTION");
+    } finally {
+      exit(1);
+    }
+  };
+  target.on("unhandledRejection", rejected);
+  target.on("uncaughtException", thrown);
+  return () => {
+    target.off("unhandledRejection", rejected);
+    target.off("uncaughtException", thrown);
+  };
+}
 export function parseStoreWorkersArguments(args) {
   if (!Array.isArray(args) || args.length !== 1 || typeof args[0] !== "string")
     throw Error("STORE_WORKERS_ARGUMENT_INVALID");
   return parsePilotRuntimeDirectory(args[0]);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  installStoreWorkersCrashGuards();
   try {
     const runtimeDirectory = parseStoreWorkersArguments(process.argv.slice(2));
     const directory = path.join(

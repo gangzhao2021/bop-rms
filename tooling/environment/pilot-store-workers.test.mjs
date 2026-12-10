@@ -1,7 +1,13 @@
 import process from "node:process";
 import { setTimeout, clearTimeout } from "node:timers";
 import { expect, it, vi } from "vitest";
-import { createStoreWorkersWorkload, parseStoreWorkersArguments } from "./pilot-store-workers.mjs";
+import { spawnSync } from "node:child_process";
+import { URL, fileURLToPath } from "node:url";
+import {
+  createStoreWorkersWorkload,
+  installStoreWorkersCrashGuards,
+  parseStoreWorkersArguments,
+} from "./pilot-store-workers.mjs";
 import { startPilotDiningExceptionWorker } from "./pilot-dining-exception-worker.mjs";
 
 // Health files are written under /proc identities (Linux); here only their snapshots are kept.
@@ -343,4 +349,97 @@ it("batch 79: a Store listed before the start runs with the others", async () =>
   await settle(() => seen.length === 1);
   expect(seen).toEqual(["/install/stores/a"]);
   await host.stop();
+});
+
+// Batch 81 (shared-process-resilience): a fault in one Store's supervision loop itself (here its
+// workload's stop throws at once instead of answering) used to end that loop with a rejected
+// promise nobody awaited until shutdown: the job was never restarted, and Node ends the whole
+// process on an unhandled rejection, stopping every Store's work.
+it("a Store whose workload breaks its own loop is reported and restarted; the others carry on", async () => {
+  const log = [],
+    started = { "/install/stores/a": [], "/install/stores/b": [] };
+  const report = vi.fn();
+  const unhandled = vi.fn();
+  process.on("unhandledRejection", unhandled);
+  try {
+    const host = createStoreWorkersWorkload(
+      options(
+        {
+          "business-worker": async ({ directory, startRuntime }) => {
+            const made = workload(log, directory);
+            if (directory === "/install/stores/a")
+              made.stop = () => {
+                throw Error("STOP_BROKEN");
+              };
+            started[directory].push(made);
+            await startRuntime({ workload: made });
+          },
+        },
+        { report },
+      ),
+    );
+    await host.start();
+    await settle(() => started["/install/stores/a"].length === 1);
+    started["/install/stores/a"][0].end("failed");
+    await settle(() => started["/install/stores/a"].length === 2);
+    expect(started["/install/stores/b"]).toHaveLength(1);
+    expect(started["/install/stores/b"][0].stop).not.toHaveBeenCalled();
+    expect(
+      report.mock.calls.some(
+        ([event, , details]) =>
+          event === "STORE_WORKLOAD_FAILED" && details?.store === "stores/a:business-worker",
+      ),
+    ).toBe(true);
+    await host.stop();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally {
+    process.off("unhandledRejection", unhandled);
+  }
+});
+
+// Batch 81: the shared process outlives one Store's stray rejected promise (Node's default ends it
+// and every Store's work); an exception outside any job ends it with 1 for the supervisor to start.
+const guardsChild = (body) =>
+  spawnSync(
+    process.execPath,
+    [
+      "--import",
+      fileURLToPath(new URL("./register-workspace-typescript.mjs", import.meta.url)),
+      "--input-type=module",
+      "-e",
+      `import { installStoreWorkersCrashGuards } from ${JSON.stringify(
+        fileURLToPath(new URL("./pilot-store-workers.mjs", import.meta.url)),
+      )};
+installStoreWorkersCrashGuards({ report: (event) => console.log("reported " + event) });
+${body}`,
+    ],
+    { encoding: "utf8", timeout: 60_000 },
+  );
+it("keeps the shared process serving after one Store's unhandled rejection", () => {
+  const result = guardsChild(
+    'Promise.reject(Error("ONE_STORE_FAILED")); setTimeout(() => console.log("still serving"), 50);',
+  );
+  expect(result.stdout).toContain("reported STORE_WORKERS_UNHANDLED_REJECTION");
+  expect(result.stdout).toContain("still serving");
+  expect(result.status).toBe(0);
+}, 60_000);
+it("ends the shared process with 1 on an exception outside any job, for the supervisor to restart", () => {
+  const result = guardsChild(
+    'setTimeout(() => { throw Error("BROKEN"); }, 1); setTimeout(() => console.log("kept"), 200);',
+  );
+  expect(result.stdout).toContain("reported STORE_WORKERS_UNCAUGHT_EXCEPTION");
+  expect(result.stdout).not.toContain("kept");
+  expect(result.status).toBe(1);
+}, 60_000);
+it("removes its guards when asked", () => {
+  const events = new Map();
+  const target = {
+    on: (name, listener) => events.set(name, listener),
+    off: (name) => events.delete(name),
+  };
+  const remove = installStoreWorkersCrashGuards({ target, report: vi.fn(), exit: vi.fn() });
+  expect([...events.keys()].sort()).toEqual(["uncaughtException", "unhandledRejection"]);
+  remove();
+  expect(events.size).toBe(0);
 });
