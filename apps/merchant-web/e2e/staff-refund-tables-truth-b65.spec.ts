@@ -968,8 +968,8 @@ for (const language of ["en", "zh-Hans"] as const)
       const gap = page.locator(".settlement__reports-gap");
       await expect(gap).toContainText(
         zh
-          ? "报表把当天收款又全部退回的 3 笔订单（$42.39）另外列出"
-          : "Reports lists 3 orders ($42.39) taken and given back the same day apart",
+          ? "报表把当天收款又全部退回的 3 笔订单（$42.39）单独列为一行"
+          : "Reports lists 3 orders ($42.39) taken and given back the same day on a separate line",
       );
       // Right under the day's totals it explains, inside the page.
       const totals = page.locator(".settlement__totals").first();

@@ -10782,8 +10782,8 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Part refunded at the table · card machine": "已在桌上部分退款 · 刷卡机",
   "{channel} leaves out {orders} ({amount}) taken and given back the same day. Settlement counts them in its {channel} taken and refunded, so both read {amount} more there; Net taken is the same.":
     "{channel}没有算当天收款又全部退回的 {orders}（{amount}）。结算把它们算进{channel}的实收和退款，所以那两项都多 {amount}；净实收相同。",
-  "Reports lists {orders} ({amount}) taken and given back the same day apart, so its {channel} taken and refunded each read {amount} less than here. Net taken is the same.":
-    "报表把当天收款又全部退回的 {orders}（{amount}）另外列出，所以报表的{channel}实收和退款都比这里少 {amount}。净实收相同。",
+  "Reports lists {orders} ({amount}) taken and given back the same day on a separate line, so its {channel} taken and refunded each read {amount} less than here. Net taken is the same.":
+    "报表把当天收款又全部退回的 {orders}（{amount}）单独列为一行，所以报表的{channel}实收和退款都比这里少 {amount}。净实收相同。",
   // Batch 70 (DEC-COMP-REVERSAL, runbook G15): a manager undoes a comp made by mistake.
   "Comped by mistake": "免单操作错了",
   "Comped the wrong dish": "免错了菜",

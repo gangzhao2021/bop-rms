@@ -175,8 +175,8 @@ for (const language of ["en", "zh-Hans"] as const)
       const gap = page.locator(".settlement__reports-gap");
       await expect(gap).toHaveText(
         zh
-          ? "报表把当天收款又全部退回的 3 笔订单（$42.39）另外列出，所以报表的线上（客人手机）实收和退款都比这里少 $42.39。净实收相同。"
-          : "Reports lists 3 orders ($42.39) taken and given back the same day apart, so its Online (guest's phone) taken and refunded each read $42.39 less than here. Net taken is the same.",
+          ? "报表把当天收款又全部退回的 3 笔订单（$42.39）单独列为一行，所以报表的线上（客人手机）实收和退款都比这里少 $42.39。净实收相同。"
+          : "Reports lists 3 orders ($42.39) taken and given back the same day on a separate line, so its Online (guest's phone) taken and refunded each read $42.39 less than here. Net taken is the same.",
       );
       const totals = page.locator(".settlement__totals").first();
       const totalsBox = await totals.boundingBox();

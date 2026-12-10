@@ -186,6 +186,14 @@ export function SettlementReport({
     amount === null
       ? t("Could not be read")
       : formatSettlementMoney(amount.amountMinor, amount.currencyCode);
+  const reportsGap = (channel: SettlementReportsChannel) => {
+    const gap = settlementReportsGapText(view.reportsLeftOut, channel);
+    return gap === null ? null : (
+      <p role="note" className="bop-muted settlement__reports-gap" data-channel={channel}>
+        {gap}
+      </p>
+    );
+  };
   return (
     <div className="settlement">
       <section className="store-card settlement__day" aria-labelledby="settlement-day">
@@ -255,20 +263,19 @@ export function SettlementReport({
         </li>
       </ul>
       {/* Batch 65 (v15 b64 live, TM2): Reports uses the same label for less money; why is said.
-          Batch 66 (v15 b65 live): only on a day it happens, naming the money. */}
-      {(() => {
-        const gap = settlementReportsGapText(view.reportsLeftOut);
-        return gap === null ? null : (
-          <p role="note" className="bop-muted settlement__reports-gap">
-            {gap}
-          </p>
-        );
-      })()}
+          Batch 66 (v15 b65 live): only on a day it happens, naming the money. Batch 80: each
+          method's note sits in that method's block. */}
+      {reportsGap("Online")}
       {/* WP-2423 Q7: the Store's own card machine, kept apart to match its batch total. */}
-      {view.cardMachine === undefined ? null : view.cardMachine === null ? (
-        <p className="bop-muted" role="status">
-          {t("Card-machine payments could not be read.")}
-        </p>
+      {view.cardMachine === undefined ? (
+        reportsGap("CardMachine")
+      ) : view.cardMachine === null ? (
+        <>
+          <p className="bop-muted" role="status">
+            {t("Card-machine payments could not be read.")}
+          </p>
+          {reportsGap("CardMachine")}
+        </>
       ) : (
         <section
           className="store-card settlement__card-machine"
@@ -334,6 +341,7 @@ export function SettlementReport({
               </span>
             </li>
           </ul>
+          {reportsGap("CardMachine")}
           {view.cardMachine.recordedAfterOutageCount > 0 ? (
             <p role="note">
               {view.cardMachine.recordedAfterOutageCount === 1
@@ -354,14 +362,21 @@ export function SettlementReport({
         </section>
       )}
       {/* DEC-DINE-IN-PAY-LATER: cash the Store took for tables, to compare with the till. */}
-      {view.cash === undefined ? null : view.cash === null ? (
-        <p className="bop-muted" role="status">
-          {t("Cash payments could not be read.")}
-        </p>
+      {view.cash === undefined ? (
+        reportsGap("Cash")
+      ) : view.cash === null ? (
+        <>
+          <p className="bop-muted" role="status">
+            {t("Cash payments could not be read.")}
+          </p>
+          {reportsGap("Cash")}
+        </>
       ) : view.cash.received.count === 0 &&
         view.cash.refunded.count === 0 &&
         (view.cash.takenBack?.count ?? 0) === 0 &&
-        (view.cash.paperSlipDifference?.count ?? 0) === 0 ? null : (
+        (view.cash.paperSlipDifference?.count ?? 0) === 0 ? (
+        reportsGap("Cash")
+      ) : (
         <section className="store-card settlement__cash" aria-labelledby="settlement-cash">
           <header>
             <h3 id="settlement-cash">{t("Cash")}</h3>
@@ -436,6 +451,7 @@ export function SettlementReport({
               </span>
             </li>
           </ul>
+          {reportsGap("Cash")}
           {view.cash.recordedAfterOutageCount > 0 ? (
             <p role="note">
               {t(
@@ -1335,6 +1351,8 @@ export function SettlementPage({
   );
 }
 
+type SettlementReportsChannel = NonNullable<SettlementView["reportsLeftOut"]>[number]["channel"];
+
 /**
  * Batch 65 (v15 b64 live, TM2: $766.25 here, $723.86 on Reports, both "Online (guest's phone)"):
  * this page counts every payment the card company took and every refund it gave back. Reports
@@ -1342,25 +1360,26 @@ export function SettlementPage({
  * apart, not as sales and refunds, so its taken and refunded read lower by the same money and its
  * Net taken is the same. Batch 66 (v15 b65 live, TM2 Nov 26): said only on a day Reports leaves
  * such orders out, with their number and money by payment method; null on any other day (and
- * from an older server, which does not say).
+ * from an older server, which does not say). Batch 80 (v15 b78 live, DEMO Store 2 Dec 9): one
+ * payment method's note, shown in that method's block, so the Cash note sits under Cash.
  */
-export function settlementReportsGapText(leftOut: SettlementView["reportsLeftOut"]): string | null {
-  if (leftOut === undefined || leftOut === null || leftOut.length === 0) return null;
-  return leftOut
-    .map((entry) =>
-      t(
-        "Reports lists {orders} ({amount}) taken and given back the same day apart, so its {channel} taken and refunded each read {amount} less than here. Net taken is the same.",
-        {
-          orders: countOf(entry.orderCount, "order"),
-          amount: formatSettlementMoney(entry.amountMinor),
-          channel:
-            entry.channel === "Online"
-              ? t("Online (guest's phone)")
-              : entry.channel === "CardMachine"
-                ? t("Card machine")
-                : t("Cash"),
-        },
-      ),
-    )
-    .join(wordGap());
+export function settlementReportsGapText(
+  leftOut: SettlementView["reportsLeftOut"],
+  channel: SettlementReportsChannel,
+): string | null {
+  const entry = leftOut?.find((candidate) => candidate.channel === channel);
+  if (entry === undefined) return null;
+  return t(
+    "Reports lists {orders} ({amount}) taken and given back the same day on a separate line, so its {channel} taken and refunded each read {amount} less than here. Net taken is the same.",
+    {
+      orders: countOf(entry.orderCount, "order"),
+      amount: formatSettlementMoney(entry.amountMinor),
+      channel:
+        entry.channel === "Online"
+          ? t("Online (guest's phone)")
+          : entry.channel === "CardMachine"
+            ? t("Card machine")
+            : t("Cash"),
+    },
+  );
 }

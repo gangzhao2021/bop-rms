@@ -497,9 +497,11 @@ describe("b65: Settlement and Reports under the same label", () => {
         currencyCode: "CAD" as const,
       },
     ];
-    expect(settlementReportsGapText(leftOut)).toContain("Reports lists 3 orders ($42.39)");
-    expect(settlementReportsGapText([])).toBeNull();
+    expect(settlementReportsGapText(leftOut, "Online")).toContain(
+      "Reports lists 3 orders ($42.39)",
+    );
+    expect(settlementReportsGapText([], "Online")).toBeNull();
     setLanguageForTest("zh-Hans");
-    expect(settlementReportsGapText(leftOut)).toContain("净实收相同");
+    expect(settlementReportsGapText(leftOut, "Online")).toContain("净实收相同");
   });
 });

@@ -56,25 +56,29 @@ describe("b66: Reports' match line says what matches", () => {
 describe("b66: Settlement's note on Reports shows only on a day it applies", () => {
   const online = { channel: "Online" as const, orderCount: 3, amountMinor: "4239" };
 
+  // Batch 80: one note per payment method (each shown in its own block), reworded.
   it("names the orders and money Reports lists apart, by payment method", () => {
-    expect(settlementReportsGapText([{ ...online, currencyCode: "CAD" }])).toBe(
-      "Reports lists 3 orders ($42.39) taken and given back the same day apart, so its Online (guest's phone) taken and refunded each read $42.39 less than here. Net taken is the same.",
+    expect(settlementReportsGapText([{ ...online, currencyCode: "CAD" }], "Online")).toBe(
+      "Reports lists 3 orders ($42.39) taken and given back the same day on a separate line, so its Online (guest's phone) taken and refunded each read $42.39 less than here. Net taken is the same.",
     );
     setLanguageForTest("zh-Hans");
-    expect(
-      settlementReportsGapText([
-        { ...online, currencyCode: "CAD" },
-        { channel: "Cash", orderCount: 1, amountMinor: "365", currencyCode: "CAD" },
-      ]),
-    ).toBe(
-      "报表把当天收款又全部退回的 3 笔订单（$42.39）另外列出，所以报表的线上（客人手机）实收和退款都比这里少 $42.39。净实收相同。报表把当天收款又全部退回的 1 笔订单（$3.65）另外列出，所以报表的现金实收和退款都比这里少 $3.65。净实收相同。",
+    const both = [
+      { ...online, currencyCode: "CAD" as const },
+      { channel: "Cash" as const, orderCount: 1, amountMinor: "365", currencyCode: "CAD" as const },
+    ];
+    expect(settlementReportsGapText(both, "Online")).toBe(
+      "报表把当天收款又全部退回的 3 笔订单（$42.39）单独列为一行，所以报表的线上（客人手机）实收和退款都比这里少 $42.39。净实收相同。",
     );
+    expect(settlementReportsGapText(both, "Cash")).toBe(
+      "报表把当天收款又全部退回的 1 笔订单（$3.65）单独列为一行，所以报表的现金实收和退款都比这里少 $3.65。净实收相同。",
+    );
+    expect(settlementReportsGapText(both, "CardMachine")).toBeNull();
   });
 
   it("says nothing on a day Reports leaves nothing out, or when the server does not say", () => {
-    expect(settlementReportsGapText([])).toBeNull();
-    expect(settlementReportsGapText(null)).toBeNull();
-    expect(settlementReportsGapText(undefined)).toBeNull();
+    expect(settlementReportsGapText([], "Online")).toBeNull();
+    expect(settlementReportsGapText(null, "Online")).toBeNull();
+    expect(settlementReportsGapText(undefined, "Online")).toBeNull();
   });
 
   it("reads the server's figures and refuses ones that cannot be right", () => {
