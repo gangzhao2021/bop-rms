@@ -86,7 +86,12 @@ type Role = Record<string, unknown> & { roleReference: string; version: number }
  * A Brand's Recipe Developer preset and a Store role, as the role pages read and change them for a
  * Brand Owner (`brandOwner`) or a Store Owner (Brand roles read-only).
  */
-function brand(options: { readonly brandOwner: boolean; readonly presetUpdated?: boolean }) {
+function brand(options: {
+  readonly brandOwner: boolean;
+  readonly presetUpdated?: boolean;
+  /** Batch 80: a DEMO-like history of BOP updates, long enough to wrap at 390. */
+  readonly longHistory?: boolean;
+}) {
   const held = ["merchant.access", "recipe.read", "recipe.update"];
   const roles: Role[] = [
     {
@@ -128,6 +133,12 @@ function brand(options: { readonly brandOwner: boolean; readonly presetUpdated?:
       history: [],
     },
   ];
+  if (options.longHistory)
+    (roles[0] as Role).history = Array.from({ length: 12 }, (_, index) => ({
+      decision: ["Activated", "Approved", "Submitted"][index % 3],
+      by: "BOP",
+      at: new Date(Date.parse("2026-10-07T22:04:00.000Z") + index * 86_400_000).toISOString(),
+    }));
   if (options.presetUpdated)
     Object.assign(roles[0] as Role, {
       name: "Recipe Writer",
@@ -341,4 +352,79 @@ test("@production a BOP update to the Brand's version is the brand's to keep, in
       actions: ["inventory.item.history.read"],
     }),
   ]);
+});
+
+// Batch 80 (v15 b79 live, shots 05/09/10): "Back to roles" sat right on the next heading, the
+// History lines started at a second left edge, and the list's "All stores in the brand" was set
+// in darker body text beside the small grey role kind. Measured at 1440/1024/390, en and zh-Hans.
+test("@production b80: a role's page keeps one left edge and a gap under Back to roles; the list's facts share one style", async ({
+  page,
+}) => {
+  await session(page);
+  await brand({ brandOwner: false, longHistory: true }).install(page);
+  for (const language of ["en", "zh-Hans"]) {
+    if (language === "zh-Hans")
+      await page.addInitScript(() => localStorage.setItem("bop.merchant.language", "zh-Hans"));
+    await page.goto("/app/organization/roles");
+    // The preset's name is shown in the page's language; the row is found by its link.
+    const row = page
+      .locator("li.role-row")
+      .filter({ has: page.locator(`a[href="/app/organization/roles/${developer}"]`) });
+    await expect(row.locator(".role-kind")).toHaveCount(2);
+    for (const width of [1440, 1024, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const [kind, scope] = await row.locator(".role-kind").evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const style = getComputedStyle(node);
+          return [style.fontSize, style.color, style.fontWeight].join(" ");
+        }),
+      );
+      expect(scope, `scope style ${language} ${width}`).toBe(kind);
+    }
+    await page.goto("/app/organization/roles/" + developer);
+    await expect(page.locator(".role-history li")).toHaveCount(12);
+    for (const width of [1440, 1024, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const measured = await page.evaluate(() => {
+        const back = document.querySelector(".role-back a") as HTMLElement;
+        const headings = [...document.querySelectorAll("main h2, main h3")];
+        const next = headings.find(
+          (heading) =>
+            back.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING &&
+            heading.getBoundingClientRect().height > 0,
+        ) as HTMLElement;
+        const history = document.querySelector(".role-history") as HTMLElement;
+        const historyHeading = history.closest("section")?.querySelector("h2") as HTMLElement;
+        const backBox = back.getBoundingClientRect();
+        return {
+          gap: next.getBoundingClientRect().top - backBox.bottom,
+          backHeight: backBox.height,
+          backLeft: backBox.left,
+          nextLeft: next.getBoundingClientRect().left,
+          headingLeft: historyHeading.getBoundingClientRect().left,
+          lineLefts: [...history.querySelectorAll("li")].map(
+            (item) => item.getBoundingClientRect().left,
+          ),
+          bullets: getComputedStyle(history).listStyleType,
+        };
+      });
+      const where = `${language} ${width}`;
+      expect(measured.gap, `gap under Back to roles ${where}`).toBeGreaterThanOrEqual(16);
+      expect(measured.backHeight, `Back to roles tap height ${where}`).toBeGreaterThanOrEqual(44);
+      expect(Math.abs(measured.backLeft - measured.nextLeft), where).toBeLessThanOrEqual(1);
+      for (const left of measured.lineLefts)
+        expect(
+          Math.abs(left - measured.headingLeft),
+          `History line edge ${where}`,
+        ).toBeLessThanOrEqual(1);
+      expect(measured.bullets).toBe("none");
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+        .toBe(true);
+      await page.screenshot({
+        path: `test-results/b80-role-detail-${language}-${width}.png`,
+        fullPage: true,
+      });
+    }
+  }
 });

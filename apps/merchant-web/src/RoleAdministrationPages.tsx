@@ -901,7 +901,10 @@ function RoleRow({
       <div>
         <strong>{systemText(role.name)}</strong>{" "}
         <span className="role-kind">{roleKindLabels[role.kind]}</span>
-        {role.scope === "Brand" ? <span> · {roleScopeLabels.Brand}</span> : null}
+        {/* Batch 80 (v15 b79 live): one style for the row's small grey facts. */}
+        {role.scope === "Brand" ? (
+          <span className="role-kind"> · {roleScopeLabels.Brand}</span>
+        ) : null}
       </div>
       <div>
         {role.state === "NotOn"
@@ -971,7 +974,10 @@ export function RoleAdministrationScreen({
       ) : null}
       {editor && role ? (
         <>
-          <Link to="/app/organization/roles">{t("Back to roles")}</Link>
+          {/* Batch 80 (v15 b79 live): its own line with a gap above the next heading. */}
+          <p className="role-back">
+            <Link to="/app/organization/roles">{t("Back to roles")}</Link>
+          </p>
           <Editor
             key={`${role.roleReference}:${role.version}`}
             view={view}

@@ -10357,8 +10357,19 @@ tr[data-drop-target="true"] {
   margin: 0;
   color: var(--bop-color-text-muted);
 }
+/* Batch 80 (v15 b79 live): the History lines share the page's one left edge. */
 .role-history {
-  padding-left: var(--bop-space-4);
+  list-style: none;
+  padding-left: 0;
+}
+/* Batch 80: "Back to roles" on its own line, a full tap height, a gap above the next heading. */
+.role-back {
+  margin: 0 0 var(--bop-space-6);
+}
+.role-back a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
 }
 .role-new,
 .role-copy {
