@@ -22,7 +22,7 @@ const moduleManifestInput = {
   publishedEvents: [],
   ownedDatabase: {
     schema: "bop_membership",
-    tables: ["membership", "store_assignment", "member_profile_version"],
+    tables: ["membership", "store_assignment", "member_profile_version", "member_profile_erasure"],
   },
   ownedJobs: [],
   featureFlags: [],

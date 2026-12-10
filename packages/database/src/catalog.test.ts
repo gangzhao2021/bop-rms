@@ -864,6 +864,8 @@ describe("migration catalog", () => {
       "2001_006_create_paper_order_handover",
       "2001_007_alter_pickup_in_person_handed_over_on_paper",
       "2001_008_create_dining_table_paper_slip_difference",
+      "2001_009_alter_checkout_contact_redaction_merchant_retired",
+      "2001_010_create_member_profile_erasure",
       "2001_011_alter_role_preset_offer_decision_brand",
     ]);
     expect(

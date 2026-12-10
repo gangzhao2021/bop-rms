@@ -10,6 +10,16 @@ const databaseAccessManifestInput = {
       retentionCategory: "privacy-governance",
       piiClassification: ["indirect_identifier", "personal"],
     },
+    // WP-2423 item 13 ② (2001_010): evidence that a staff name was removed when the merchant left
+    // BOP (which version, when, which operator action); never the removed name.
+    {
+      table: "member_profile_erasure",
+      classification: "append-only-record",
+      writeOwner: { kind: "module", id: "@bop/membership" },
+      allowedReadPatterns: ["owner-repository"],
+      retentionCategory: "privacy-governance",
+      piiClassification: ["indirect_identifier"],
+    },
     {
       table: "membership",
       classification: "aggregate-root",
@@ -154,6 +164,24 @@ const databaseAccessManifestInput = {
       operation: "write",
       mechanism: "repository",
       target: { schema: "bop_membership", table: "store_assignment" },
+      principal: { kind: "module", id: "@bop/membership" },
+      readPattern: null,
+      source: "packages/bop/membership/src/infrastructure/persistence/member-directory-store.ts",
+    },
+    {
+      id: "member-directory.read.member_profile_erasure",
+      operation: "read",
+      mechanism: "repository",
+      target: { schema: "bop_membership", table: "member_profile_erasure" },
+      principal: { kind: "module", id: "@bop/membership" },
+      readPattern: "owner-repository",
+      source: "packages/bop/membership/src/infrastructure/persistence/member-directory-store.ts",
+    },
+    {
+      id: "member-directory.write.member_profile_erasure",
+      operation: "write",
+      mechanism: "repository",
+      target: { schema: "bop_membership", table: "member_profile_erasure" },
       principal: { kind: "module", id: "@bop/membership" },
       readPattern: null,
       source: "packages/bop/membership/src/infrastructure/persistence/member-directory-store.ts",
