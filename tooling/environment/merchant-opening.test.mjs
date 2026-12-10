@@ -372,3 +372,106 @@ it("DEC-MERCHANT-OPENING-COMMAND: run refuses without a plan, and finds its own 
     MerchantOpeningRefusal,
   );
 });
+
+it("DEC-MERCHANT-OPENING-COMMAND: a database, network or container failure never reads as a refusal", () => {
+  const FAILURE = "没有给出拒绝原因";
+  // What the role and Workflow tools print when node pg cannot reach the database, or PostgreSQL
+  // ends the session, or the tool fails without a code.
+  for (const stderr of [
+    "ECONNREFUSED\n",
+    "ETIMEDOUT\n",
+    "ECONNRESET\n",
+    "ENOTFOUND\n",
+    "57P01\n",
+    "FAILED\n",
+    "PILOT_INTERNAL_TEST_STORE_OPEN_UNAVAILABLE (unexpected-error): …\n",
+    "",
+  ])
+    for (const step of [
+      "store-roles-apply",
+      "brand-roles-apply",
+      "workflow-OrderFulfillmentPickup",
+    ])
+      expect(outcomeOf(step, { code: 1, stdout: "", stderr }), stderr).toMatchObject({
+        outcome: "Stop",
+        words: expect.stringContaining(FAILURE),
+      });
+  expect(outcomeOf("store-roles-apply", { code: 1, stdout: "", stderr: "ETIMEDOUT\n" }).code).toBe(
+    "ETIMEDOUT",
+  );
+  // The tools' own refusals still read as refusals.
+  for (const [step, stderr, code] of [
+    [
+      "store-roles-apply",
+      "STORE_ROLE_PROVISIONING_APPROVAL_UNAVAILABLE\n",
+      "STORE_ROLE_PROVISIONING_APPROVAL_UNAVAILABLE",
+    ],
+    ["brand-roles-apply", "BRAND_ROLE_PROVISIONING_TARGET_NOT_CONFIRMED\n", undefined],
+    ["store-roles-apply", "ROLE_ASSIGNMENT_NOT_PENDING\n", undefined],
+    ["workflow-OrderFulfillmentDineIn", "WORKFLOW_RELEASE_BINDING_CONFLICT Rule\n", undefined],
+    [
+      "stock-site",
+      "PILOT_INTERNAL_TEST_STORE_OPEN_UNAVAILABLE (database-mismatch): …\n",
+      undefined,
+    ],
+  ]) {
+    const outcome = outcomeOf(step, { code: 1, stdout: "", stderr });
+    expect(outcome.words, stderr).toContain("这一步被拒绝");
+    if (code !== undefined) expect(outcome.code).toBe(code);
+  }
+});
+
+it("DEC-MERCHANT-OPENING-COMMAND: plan labels a TEST merchant exactly as its merchant step checks it", async () => {
+  const test = await installation("InternalTest");
+  // pilot-internal-test-store-open.mjs checks /not production/u: "Not Production" stops there.
+  expect(
+    (
+      await refusal(() =>
+        plan(
+          planArgs(test, [], {
+            brand: "Noodle House - Not Production",
+            store: "Noodle House Main - Not Production",
+          }),
+        ),
+      )
+    ).code,
+  ).toBe("name-not-labelled-test");
+  expect(await exists(join(test.runtime, "merchant-openings", "noodle"))).toBe(false);
+  // A real merchant's name may not carry the label in any case.
+  const real = await installation("Pilot");
+  expect(
+    (await refusal(() => plan(planArgs(real, [], { brand: "Noodle - NOT PRODUCTION" })))).code,
+  ).not.toBe("name-not-labelled-test");
+});
+
+it("DEC-MERCHANT-OPENING-COMMAND: a progress line torn by a crash does not stop the opening", async () => {
+  const test = await installation("InternalTest");
+  await plan(planArgs(test));
+  const folder = join(test.runtime, "merchant-openings", "noodle");
+  const file = join(folder, "progress.jsonl");
+  const done = (step) =>
+    JSON.stringify({ step, outcome: "Done", status: "Done", at: "x", by: "y" }) + "\n";
+  // The append of the second step stopped half way.
+  await writeFile(file, done("merchant") + '{"step":"store-roles-prepare","outc', { mode: 0o600 });
+  expect([...(await readProgress(folder)).keys()]).toEqual(["merchant"]);
+  const ran = [];
+  const result = await runCommand(
+    parseMerchantOpeningArguments(["run", test.runtime, "--name", "noodle"]),
+    {
+      exec: async ({ args }) => {
+        ran.push(args[0]);
+        return ran.length === 1
+          ? { code: 0, stdout: "{}", stderr: "" }
+          : { code: 1, stdout: "", stderr: "ECONNREFUSED\n" };
+      },
+      now: () => NOW,
+      generate: () => uuidV7(NOW),
+      report: () => undefined,
+    },
+  );
+  expect(result).toMatchObject({ status: "Stopped", step: "store-roles-sign" });
+  // The torn step ran again; the torn text stays (append-only) and every new entry is whole.
+  expect([...(await readProgress(folder)).keys()]).toEqual(["merchant", "store-roles-prepare"]);
+  const text = await readFile(file, "utf8");
+  expect(text.startsWith(done("merchant") + '{"step":"store-roles-prepare","outc\n')).toBe(true);
+});

@@ -40,7 +40,10 @@ const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 /** The synthetic DEMO references of an InternalTest installation. */
 const SYNTHETIC = /^[0-9a-f]{8}-0000-7000-8000-[0-9a-f]{12}$/u;
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/u;
+/** A real name must not look like a TEST one in any case; a TEST name is labelled exactly as
+ * pilot-internal-test-store-open.mjs checks it (case-sensitive), so plan and merchant agree. */
 const TEST_LABEL = /not production/iu;
+const TEST_LABEL_EXACT = /not production/u;
 const TEST_WORD = /\bTEST\b/u;
 const TEST_KEY = "approver-test-only.pem";
 const STORE_TEMPLATES = "owner,store-manager,area-manager,front-of-house,kitchen,inventory-manager";
@@ -283,7 +286,7 @@ export function planMerchantOpening(values, context) {
       approvalEvidenceReference: values.approvalEvidenceReference,
     };
   } else {
-    if (![values.brandName, values.storeName].every((name) => TEST_LABEL.test(name)))
+    if (![values.brandName, values.storeName].every((name) => TEST_LABEL_EXACT.test(name)))
       refuse(
         "name-not-labelled-test",
         "测试商家的品牌名和门店名都要带「not production」。" + NOTHING_CHANGED,
@@ -542,13 +545,25 @@ export function stepCommand(step, { opening, runtime, references, now, generate 
   };
 }
 
-/** The refusal code a step's command printed, when it printed one. */
-export function refusalCodeOf(stderr) {
+/** The code a step's command printed first: a store-open reason, or an upper-case code. */
+export function printedCodeOf(stderr) {
   const text = String(stderr ?? "");
   const storeOpen = /PILOT_INTERNAL_TEST_STORE_OPEN_UNAVAILABLE \(([a-z0-9-]{1,80})\)/u.exec(text);
   if (storeOpen !== null) return storeOpen[1];
-  const code = /^([A-Z][A-Z0-9_]{2,80})\b/mu.exec(text);
+  const code = /^([A-Z0-9][A-Z0-9_]{2,80})\b/mu.exec(text);
   return code === null ? null : code[1];
+}
+
+/** The tools' own refusal codes; anything else (ECONNREFUSED, SQLSTATE, …) is a failure. */
+const REFUSAL_CODE =
+  /^(?:STORE_ROLE|BRAND_ROLE|ROLE_ASSIGNMENT|WORKFLOW_RELEASE)_[A-Z0-9_]{1,80}$/u;
+const STORE_OPEN_REASON = /^[a-z0-9][a-z0-9-]{0,79}$/u;
+
+/** The refusal code a step's command printed, or null when it failed without refusing. */
+export function refusalCodeOf(stderr) {
+  const code = printedCodeOf(stderr);
+  if (code === null || code === "unexpected-error") return null;
+  return REFUSAL_CODE.test(code) || STORE_OPEN_REASON.test(code) ? code : null;
 }
 
 /** The statuses a step's command printed, never its references or anything else. */
@@ -579,10 +594,10 @@ export function outcomeOf(step, { code, stdout, stderr }) {
     return { outcome: "Done", status: "AlreadySetUp" };
   if (step === "tax" && refusal === "store-address-not-set-in-store-setup")
     return { outcome: "Wait", code: refusal, words: OWNER_SAVES_DETAILS };
-  if (refusal === null || refusal === "unexpected-error" || refusal === "FAILED")
+  if (refusal === null)
     return {
       outcome: "Stop",
-      code: refusal ?? "step-failed",
+      code: printedCodeOf(stderr) ?? "step-failed",
       words:
         "这一步没有完成，也没有给出拒绝原因：多半是数据库、网络或容器出了问题。查明后再运行同一条 run，已完成的步骤不会重做。",
     };
@@ -642,6 +657,10 @@ async function probe(step, { opening, runtime, references }) {
 
 const openingFolder = (runtime, name) => join(runtime, "merchant-openings", name);
 
+/**
+ * Each line is written whole in one append, so a line that does not parse is one torn by a crash
+ * mid-append: it is skipped and that step runs again (every step finds its own earlier result).
+ */
 export async function readProgress(folder) {
   let text;
   try {
@@ -653,7 +672,12 @@ export async function readProgress(folder) {
   const done = new Map();
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue;
-    const entry = JSON.parse(line);
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
     if (entry?.outcome === "Done" && OPENING_STEPS.includes(entry.step))
       done.set(entry.step, entry.status);
   }
@@ -662,7 +686,11 @@ export async function readProgress(folder) {
 
 /** Append-only: one line per finished or stopped step, never rewritten. */
 async function record(folder, entry) {
-  await appendFile(join(folder, "progress.jsonl"), JSON.stringify(entry) + "\n", {
+  const file = join(folder, "progress.jsonl");
+  // A torn last line is ended first, so the new entry starts on its own line.
+  const before = await readFile(file, "utf8").catch(() => "");
+  const start = before === "" || before.endsWith("\n") ? "" : "\n";
+  await appendFile(file, start + JSON.stringify(entry) + "\n", {
     mode: 0o600,
     flag: "a",
   });

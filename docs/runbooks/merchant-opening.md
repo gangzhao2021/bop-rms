@@ -71,16 +71,18 @@ PILOT_UID=$(id -u) PILOT_GID=$(id -g) PILOT_RUNTIME_DIRECTORY=.local/pilot-v15 P
 
 命令打印 `MERCHANT_OPENING_STOPPED (<代码>): <说明>`。按代码处理后，再跑同一条 `run`：
 
-| 代码                                                                   | 意思                                                         | 怎么办                                                                                              |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| `step-failed` 或 `unexpected-error`                                    | 这一步没完成，也没给拒绝原因，多半是数据库、网络或容器的问题 | 看 postgres 日志和容器状态，恢复后重跑                                                              |
-| `name-in-use`                                                          | `stores/<名字>` 已经是另一家门店的目录                       | 换一个名字重新 `plan`                                                                               |
-| `STORE_ROLE_PROVISIONING_APPROVAL_UNAVAILABLE`（品牌角色也用这个代码） | 签名不被接受，最常见是测试签名超过 24 小时才去生效           | 把 `<角色目录>/<名字>/approval.json` 改名保留（例如 `approval-expired-1.json`），重跑，命令会重新签 |
-| `STORE_ROLE_PROVISIONING_*`（其他）                                    | 角色计划被拒                                                 | 同 single-store-pilot.md 的角色一节                                                                 |
-| `WORKFLOW_RELEASE_*`                                                   | 流程发布被拒（同 single-store-pilot.md 的 Workflows 一节）   | 按那里的说明处理                                                                                    |
-| 其他小写代码                                                           | 原工具的拒绝，什么都没写                                     | 查原工具的说明（`pilot-internal-test-store-open.mjs` 顶部注释），修正后重跑                         |
+| 代码                                                                                                              | 意思                                                         | 怎么办                                                                                              |
+| ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `step-failed`、`unexpected-error`、`FAILED`、`E…`（如 `ECONNREFUSED`、`ETIMEDOUT`）或数字开头的代码（如 `57P01`） | 这一步没完成，也没给拒绝原因，多半是数据库、网络或容器的问题 | 看 postgres 日志和容器状态，恢复后重跑                                                              |
+| `name-in-use`                                                                                                     | `stores/<名字>` 已经是另一家门店的目录                       | 换一个名字重新 `plan`                                                                               |
+| `STORE_ROLE_PROVISIONING_APPROVAL_UNAVAILABLE`（品牌角色也用这个代码）                                            | 签名不被接受，最常见是测试签名超过 24 小时才去生效           | 把 `<角色目录>/<名字>/approval.json` 改名保留（例如 `approval-expired-1.json`），重跑，命令会重新签 |
+| `STORE_ROLE_PROVISIONING_*`（其他）                                                                               | 角色计划被拒                                                 | 同 single-store-pilot.md 的角色一节                                                                 |
+| `WORKFLOW_RELEASE_*`                                                                                              | 流程发布被拒（同 single-store-pilot.md 的 Workflows 一节）   | 按那里的说明处理                                                                                    |
+| 其他小写代码                                                                                                      | 原工具的拒绝，什么都没写                                     | 查原工具的说明（`pilot-internal-test-store-open.mjs` 顶部注释），修正后重跑                         |
 
-网络、云主机或数据库中途出故障：已完成的步骤都记了下来，恢复后重跑即可；这家店在第 6 步之前还没有对外，在 Owner 发布门店设置之前也没有客人。
+只有原工具自己的代码（`STORE_ROLE_*`、`BRAND_ROLE_*`、`ROLE_ASSIGNMENT_*`、`WORKFLOW_RELEASE_*` 和开店工具的小写原因）算被拒，其他代码都按故障说明。
+
+网络、云主机或数据库中途出故障：已完成的步骤都记了下来，恢复后重跑即可；命令写进度时如果正好崩溃，`progress.jsonl` 最后一行可能只写了一半：重跑时这一行被跳过，那一步重做（每步都能认出自己上次的结果），半行原样保留；这家店在第 6 步之前还没有对外，在 Owner 发布门店设置之前也没有客人。
 
 ## 真实商家
 
