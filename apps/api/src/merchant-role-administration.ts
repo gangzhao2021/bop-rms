@@ -39,6 +39,7 @@ import {
   type StarterStoreType,
 } from "@bop/permission";
 import { createMerchantStoreScope } from "./merchant-store-scope.js";
+import { createMerchantBrandScope } from "./merchant-brand-scope.js";
 import { withMerchantTransactionAuthorization } from "./merchant-transaction-authorization.js";
 import { retryTransactionConflict } from "./transaction-conflict-retry.js";
 import type { MerchantBffService } from "./merchant-bff.js";
@@ -46,8 +47,10 @@ import type { PersistentMerchantBffOptions } from "./persistent-merchant-bff.js"
 import { merchantFailureCode, onlyRefusal } from "./merchant-failure.js";
 import { createStaffLabels } from "./merchant-staff-labels.js";
 import {
+  merchantBrandSoleOperatorGate,
   merchantStoreSoleOperatorGate,
   MerchantSoleOperatorGateError,
+  requireMerchantBrandSoleOperator,
   requireMerchantStoreSoleOperator,
   staffRoleApprovalPermission,
   type ResolveContext,
@@ -63,7 +66,13 @@ import {
  * creates a role from blank (Create) or a copy (Duplicate), and takes back a waiting change
  * (Withdraw). Every change goes through approval by someone else, or by a sole owner alone
  * (ApproveAlone). Staff hold the version that is on until a change is approved and turned on;
- * the change applies at their next server-checked action. Brand roles stay read-only here.
+ * the change applies at their next server-checked action.
+ *
+ * WP-2423 item 19 (DEC-BRAND-ROLE-EDITING): the Brand's roles (its presets and roles it made) are
+ * changed the same way by whoever holds the action at Brand scope (the Brand Owner): a Store grant
+ * never changes a Brand role, so a Store Manager only reads them. Another Brand-level approver
+ * approves, or the Brand Owner alone while the Brand runs alone (the Brand gate); a change applies
+ * at every Store of the Brand.
  */
 export const roleAdministrationOperations = [
   "Create",
@@ -298,7 +307,6 @@ export function presetUpdateOf(
     effective !== record ||
     effective.roleType !== "Custom" ||
     effective.lifecycle !== "Active" ||
-    record.storeReference === null ||
     lockedRoleCodes.has(record.code) ||
     presetOf(record) === null
   )
@@ -324,6 +332,9 @@ export function presetUpdateOf(
 }
 
 /** The most actions the merchant Store scope decides in one read (`authorizeActions`). */
+type Level = "Store" | "Brand";
+const levelOf = (record: RoleAdministrationVersionRecord): Level =>
+  record.storeReference === null ? "Brand" : "Store";
 const scopeActionLimit = 15;
 
 export function createMerchantRoleAdministration(options: {
@@ -338,12 +349,60 @@ export function createMerchantRoleAdministration(options: {
   soleOperator?: { resolveContext(tx: unknown, scope: unknown): ResolveContext };
 }) {
   const resolveScope = createMerchantStoreScope(options.persistence);
+  const resolveBrandScope = createMerchantBrandScope(options.persistence);
   type Tx = Parameters<Parameters<typeof options.persistence.transactions.run>[0]>[0];
   const asRoleTx = (tx: Tx) => tx as unknown as RoleAdministrationTransaction;
 
   type Scope = Awaited<ReturnType<typeof resolveScope>>;
   type Decision = Awaited<ReturnType<Scope["authorizeAction"]>>;
+  type BrandScope = Awaited<ReturnType<typeof resolveBrandScope>>;
+  type BrandDecision = Awaited<ReturnType<BrandScope["authorizeAction"]>>;
+  /**
+   * WP-2423 item 19: the run's Brand-scope decisions (a Store grant never satisfies them) and the
+   * run's before-reply re-check for a Brand command.
+   */
+  interface BrandAccess {
+    decide(actions: readonly string[]): Promise<ReadonlyMap<string, BrandDecision>>;
+    recheckBeforeReply(check: () => Promise<boolean>): void;
+  }
   const denied = () => fail("PermissionDenied");
+  /** The selected Store's row scope again (a Brand-scope read leaves the transaction at the Brand). */
+  const restoreStoreScope = (tx: Tx, scope: Scope) =>
+    asRoleTx(tx).query(
+      "SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)",
+      [String(scope.context.brand.brandReference), String(scope.store.storeReference)],
+    );
+  /** One full Brand-scope resolution for `actions` (each Deny or null when not held there). */
+  async function brandDecisionsFor(
+    tx: Tx,
+    sessionCookie: unknown,
+    expectedSession: string,
+    scope: Scope,
+    actions: readonly string[],
+  ): Promise<ReadonlyMap<string, BrandDecision>> {
+    const unique = [...new Set(actions)];
+    const decisions = new Map<string, BrandDecision>(unique.map((action) => [action, null]));
+    const brand = await resolveBrandScope(tx, sessionCookie, expectedSession).catch(
+      onlyRefusal(() => null),
+    );
+    if (brand !== null) {
+      const batch =
+        typeof brand.authorizeActions === "function" && unique.length <= 16
+          ? await brand.authorizeActions(unique).catch(onlyRefusal(() => null))
+          : null;
+      if (batch !== null && batch.length === unique.length)
+        unique.forEach((action, index) => {
+          const decision = batch[index];
+          if (decision?.action === action && decision.scopeKind === "Brand")
+            decisions.set(action, decision);
+        });
+      else
+        for (const action of unique)
+          decisions.set(action, await brand.authorizeAction(action).catch(onlyRefusal(() => null)));
+    }
+    await restoreStoreScope(tx, scope);
+    return decisions;
+  }
   const roleActions = [...new Set(Object.values(operationAction))];
   /**
    * WP-2423: one authorized run. The caller's `identity.role.read` and the further `actions` are
@@ -360,6 +419,7 @@ export function createMerchantRoleAdministration(options: {
       scope: Scope,
       decisions: ReadonlyMap<string, Decision>,
       guard: (transaction?: unknown) => Promise<boolean>,
+      brand: BrandAccess,
     ) => Promise<T>,
   ): Promise<T> {
     return withMerchantTransactionAuthorization(
@@ -385,7 +445,12 @@ export function createMerchantRoleAdministration(options: {
         },
         denied,
       },
-      (authority) => work(authority.scope.scope, authority.scope.decisions, authority.guard),
+      (authority) =>
+        work(authority.scope.scope, authority.scope.decisions, authority.guard, {
+          decide: (actions) =>
+            brandDecisionsFor(tx, sessionCookie, expectedSession, authority.scope.scope, actions),
+          recheckBeforeReply: (check) => authority.recheckBeforeReply(check),
+        }),
     );
   }
   const ownerScopeOf = (scope: Scope) => ({
@@ -407,6 +472,43 @@ export function createMerchantRoleAdministration(options: {
       lacking.push(...group.filter((code) => decisions.get(code)?.effect !== "Allow"));
     }
     return codes.filter((code) => lacking.includes(code));
+  }
+  /** The same for Brand-scope holding (a Brand role's change is approved at Brand scope). */
+  async function notHeldAtBrand(
+    brand: BrandAccess,
+    codes: readonly string[],
+  ): Promise<readonly string[]> {
+    const unique = [...new Set(codes)];
+    const lacking: string[] = [];
+    for (let start = 0; start < unique.length; start += scopeActionLimit) {
+      const group = unique.slice(start, start + scopeActionLimit);
+      const decisions = await brand.decide(group);
+      lacking.push(...group.filter((code) => decisions.get(code)?.effect !== "Allow"));
+    }
+    return codes.filter((code) => lacking.includes(code));
+  }
+  /**
+   * WP-2423 item 19: the Brand's role approval gate as the signed-in person sees it: only
+   * Brand-level holders of role approval count (a Store Manager cannot approve a Brand role).
+   */
+  async function brandGateFor(tx: Tx, scope: Scope, at: string, brand: BrandAccess) {
+    if (options.soleOperator === undefined) return null;
+    const owner = ownerScopeOf(scope);
+    const gate = await merchantBrandSoleOperatorGate(tx as never, {
+      tenantReference: String(
+        (scope as { selected: { tenantReference: string } }).selected.tenantReference,
+      ),
+      brandReference: owner.brandReference,
+      storeReference: owner.storeReference,
+      actorReference: String(scope.actorReference),
+      permissionCode: staffRoleApprovalPermission,
+      observedAt: at,
+      allowed: async () =>
+        (await brand.decide([staffRoleApprovalPermission])).get(staffRoleApprovalPermission)
+          ?.effect === "Allow",
+    });
+    await restoreStoreScope(tx, scope);
+    return gate;
   }
   /** The Store's role approval gate as the signed-in person sees it (null when not wired). */
   async function gateFor(tx: Tx, scope: Scope, at: string, mayApprove: boolean) {
@@ -460,25 +562,45 @@ export function createMerchantRoleAdministration(options: {
     decisions: ReadonlyMap<string, Decision>,
     roles: readonly RoleAdministrationRoleView[],
     screenId: "IAM-ROLE-LIST" | "IAM-ROLE-EDITOR",
+    brand: BrandAccess,
   ) {
     const now = options.persistence.now();
-    const allowed = new Map<string, boolean>();
+    const allowedAt: Record<Level, Map<string, boolean>> = {
+      Store: new Map<string, boolean>(),
+      Brand: new Map<string, boolean>(),
+    };
     for (const action of roleActions)
-      allowed.set(action, decisions.get(action)?.effect === "Allow");
+      allowedAt.Store.set(action, decisions.get(action)?.effect === "Allow");
+    // WP-2423 item 19: what the signed-in person may do to the Brand's roles (Brand scope only).
+    if (roles.some((role) => levelOf(role.record) === "Brand")) {
+      const atBrand = await brand.decide(roleActions);
+      for (const action of roleActions)
+        allowedAt.Brand.set(action, atBrand.get(action)?.effect === "Allow");
+    }
     const viewer = String(scope.actorReference);
     const label = await labelsFor(tx, scope, now);
-    const mayApprove = allowed.get("identity.role.approve") === true;
-    const ownWaiting = roles.some(
-      (role) =>
-        role.record.lifecycle === "InReview" && String(role.record.submittedByReference) === viewer,
-    );
-    const gate = ownWaiting ? await gateFor(tx, scope, now, mayApprove) : null;
-    // One permission read for every flagged code another person's waiting changes would add.
-    const flaggedAdded = [
+    const mayApproveAt = (level: Level) => allowedAt[level].get("identity.role.approve") === true;
+    const ownWaitingAt = (level: Level) =>
+      roles.some(
+        (role) =>
+          levelOf(role.record) === level &&
+          role.record.lifecycle === "InReview" &&
+          String(role.record.submittedByReference) === viewer,
+      );
+    const gates: Record<Level, Awaited<ReturnType<typeof gateFor>>> = {
+      Store: ownWaitingAt("Store") ? await gateFor(tx, scope, now, mayApproveAt("Store")) : null,
+      Brand:
+        ownWaitingAt("Brand") && mayApproveAt("Brand")
+          ? await brandGateFor(tx, scope, now, brand)
+          : null,
+    };
+    // One permission read per scope for every flagged code another person's waiting changes add.
+    const flaggedAddedAt = (level: Level) => [
       ...new Set(
         roles.flatMap((role) => {
           const change = changeOf(role);
-          return change !== null &&
+          return levelOf(role.record) === level &&
+            change !== null &&
             change.record.lifecycle === "InReview" &&
             String(change.record.submittedByReference) !== viewer
             ? change.added.filter((action) => flaggedPermissionCodes.has(action))
@@ -486,15 +608,24 @@ export function createMerchantRoleAdministration(options: {
         }),
       ),
     ];
-    const lacking = new Set(mayApprove ? await notHeld(scope, flaggedAdded) : []);
+    const lackingAt: Record<Level, ReadonlySet<string>> = {
+      Store: new Set(mayApproveAt("Store") ? await notHeld(scope, flaggedAddedAt("Store")) : []),
+      Brand: new Set(
+        mayApproveAt("Brand") ? await notHeldAtBrand(brand, flaggedAddedAt("Brand")) : [],
+      ),
+    };
     return {
       screenId,
       sourceAsOf: now,
       freshness: "Fresh" as const,
       completeness: "Complete" as const,
-      mayManage: allowed.get("identity.role.create") === true,
+      mayManage: allowedAt.Store.get("identity.role.create") === true,
       roles: roles.map((role) => {
         const { record, effective, memberCount, openAssignmentChanges, decisions } = role;
+        const level = levelOf(record);
+        const allowed = allowedAt[level],
+          gate = gates[level],
+          lacking = lackingAt[level];
         const change = changeOf(role);
         const closed = record.lifecycle === "Rejected" || record.lifecycle === "Withdrawn";
         const held = closed ? effective : effective === record ? record : null;
@@ -517,7 +648,7 @@ export function createMerchantRoleAdministration(options: {
         const add = (operation: Operation, when: boolean) => {
           if (when && allowed.get(operationAction[operation]) === true) operations.push(operation);
         };
-        if (record.storeReference !== null) {
+        {
           const author = String(record.authoredByReference) === viewer;
           add("SaveDraft", record.lifecycle === "Draft" && !(change?.restore ?? false));
           add("Submit", record.lifecycle === "Draft");
@@ -640,13 +771,13 @@ export function createMerchantRoleAdministration(options: {
           current.sessionReference,
           roleActions,
           [],
-          async (scope, decisions) => {
+          async (scope, decisions, _guard, brand) => {
             const roles = await listRoleAdministration(
               asRoleTx(tx),
               ownerScopeOf(scope),
               options.persistence.now(),
             );
-            return view(tx, scope, decisions, roles, "IAM-ROLE-LIST");
+            return view(tx, scope, decisions, roles, "IAM-ROLE-LIST", brand);
           },
         ),
       ),
@@ -666,7 +797,7 @@ export function createMerchantRoleAdministration(options: {
           current.sessionReference,
           roleActions,
           [],
-          async (scope, decisions) => {
+          async (scope, decisions, _guard, brand) => {
             let role: RoleAdministrationRoleView;
             try {
               role = await loadRoleAdministration(
@@ -679,7 +810,7 @@ export function createMerchantRoleAdministration(options: {
               if (error instanceof RoleAdministrationStoreError) return fail("NotFound");
               throw error;
             }
-            return view(tx, scope, decisions, [role], "IAM-ROLE-EDITOR");
+            return view(tx, scope, decisions, [role], "IAM-ROLE-EDITOR", brand);
           },
         ),
       ),
@@ -701,26 +832,53 @@ export function createMerchantRoleAdministration(options: {
           current.sessionReference,
           ["identity.role.approve", "identity.role.activate"],
           [],
-          async (scope, decisions) => {
+          async (scope, decisions, _guard, brand) => {
             const now = options.persistence.now();
             const viewer = String(scope.actorReference);
-            const mayApprove = decisions.get("identity.role.approve")?.effect === "Allow",
-              mayActivate = decisions.get("identity.role.activate")?.effect === "Allow";
-            if (!mayApprove && !mayActivate)
+            const all = await listRoleAdministration(asRoleTx(tx), ownerScopeOf(scope), now);
+            // WP-2423 item 19: a Brand role's change waits for Brand-level approvers only.
+            const atBrand = all.some(
+              (role) => levelOf(role.record) === "Brand" && changeOf(role) !== null,
+            )
+              ? await brand.decide(["identity.role.approve", "identity.role.activate"])
+              : new Map<string, BrandDecision>();
+            const may: Record<Level, { approve: boolean; activate: boolean }> = {
+              Store: {
+                approve: decisions.get("identity.role.approve")?.effect === "Allow",
+                activate: decisions.get("identity.role.activate")?.effect === "Allow",
+              },
+              Brand: {
+                approve: atBrand.get("identity.role.approve")?.effect === "Allow",
+                activate: atBrand.get("identity.role.activate")?.effect === "Allow",
+              },
+            };
+            const roles = all.filter((role) => {
+              const level = may[levelOf(role.record)];
+              return level.approve || level.activate;
+            });
+            if (roles.length === 0)
               return { screenId: "APPROVAL-INBOX" as const, sourceAsOf: now, changes: [] };
-            const roles = (
-              await listRoleAdministration(asRoleTx(tx), ownerScopeOf(scope), now)
-            ).filter((role) => role.record.storeReference !== null);
-            const own = roles.some(
-              (role) =>
-                role.record.lifecycle === "InReview" &&
-                String(role.record.submittedByReference) === viewer,
-            );
-            const gate = own ? await gateFor(tx, scope, now, mayApprove) : null;
+            const ownAt = (level: Level) =>
+              roles.some(
+                (role) =>
+                  levelOf(role.record) === level &&
+                  role.record.lifecycle === "InReview" &&
+                  String(role.record.submittedByReference) === viewer,
+              );
+            const gates: Record<Level, Awaited<ReturnType<typeof gateFor>>> = {
+              Store: ownAt("Store") ? await gateFor(tx, scope, now, may.Store.approve) : null,
+              Brand:
+                ownAt("Brand") && may.Brand.approve
+                  ? await brandGateFor(tx, scope, now, brand)
+                  : null,
+            };
             const label = await labelsFor(tx, scope, now);
             const changes = roles.flatMap((role) => {
               const change = changeOf(role);
               if (change === null) return [];
+              const level = levelOf(role.record);
+              const { approve: mayApprove, activate: mayActivate } = may[level];
+              const gate = gates[level];
               const submitter = String(change.record.submittedByReference);
               const action =
                 change.record.lifecycle === "InReview" && mayApprove && submitter !== viewer
@@ -764,6 +922,7 @@ export function createMerchantRoleAdministration(options: {
     guard: (transaction?: unknown) => Promise<boolean>,
     command: RoleCommandInput,
     intentDigest: string,
+    brand: BrandAccess,
     roleCode?: string,
   ): Promise<{
     readonly roleReference: string;
@@ -801,9 +960,20 @@ export function createMerchantRoleAdministration(options: {
         if (error instanceof RoleAdministrationStoreError) return fail("NotFound");
         throw error;
       }
-      if (role.record.storeReference === null) fail("PermissionDenied");
-      if (role.record.version !== command.expectedVersion) fail("Conflict");
     }
+    // WP-2423 item 19: a Brand role (and a copy of one, which is the Brand's too) is changed only
+    // by someone who holds the action at Brand scope; a Store grant never suffices. The decision
+    // is re-read in full before the reply, so a Brand grant withdrawn meanwhile commits nothing.
+    const level: Level = role === null ? "Store" : levelOf(role.record);
+    let brandDecision: BrandDecision = null;
+    if (level === "Brand") {
+      brandDecision = (await brand.decide([action])).get(action) ?? null;
+      if (brandDecision?.effect !== "Allow") fail("PermissionDenied");
+      brand.recheckBeforeReply(
+        async () => (await brand.decide([action])).get(action)?.effect === "Allow",
+      );
+    }
+    if (role !== null && role.record.version !== command.expectedVersion) fail("Conflict");
     const current = role?.record ?? null;
     // A name is unique among this Store's roles in use or waiting (removed ones keep theirs).
     // Bringing a removed role back and restoring a preset change the name without a draft:
@@ -827,17 +997,20 @@ export function createMerchantRoleAdministration(options: {
       // One naming at a time per Store, so two Creates or Revises never commit one name.
       // The run already holds the Brand's permission fence shared (authorization) and a
       // Create later takes it exclusive, so waiting here would deadlock: a second naming
-      // backs off instead, and its rerun reads the first one's name.
+      // backs off instead, and its rerun reads the first one's name. A Brand role's name is
+      // read at every Store of the Brand: naming one excludes every Store's naming (each holds
+      // the Brand's naming key shared).
+      const brandKey = "bop_permission.role_name:" + ownerScope.brandReference;
       const free = (
-        await asRoleTx(tx).query(
-          "SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) locked",
-          [
-            "bop_permission.role_name:" +
-              ownerScope.brandReference +
-              ":" +
-              ownerScope.storeReference,
-          ],
-        )
+        level === "Brand"
+          ? await asRoleTx(tx).query(
+              "SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) locked",
+              [brandKey],
+            )
+          : await asRoleTx(tx).query(
+              "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1,0)) AND pg_try_advisory_xact_lock(hashtextextended($2,0)) locked",
+              [brandKey, brandKey + ":" + ownerScope.storeReference],
+            )
       ).rows[0]?.locked;
       if (free !== true) throw new RoleNamingBusy();
       const others = (await listRoleAdministration(asRoleTx(tx), ownerScope, now)).filter(
@@ -860,11 +1033,17 @@ export function createMerchantRoleAdministration(options: {
       // The approver must hold every flagged permission the change adds: a widely held
       // role is never widened to money powers by someone who lacks them.
       const flagged = change.added.filter((code) => flaggedPermissionCodes.has(code));
-      if ((await notHeld(scope, flagged)).length > 0) fail("ApproverLacksAccess");
+      const lacking =
+        level === "Brand" ? await notHeldAtBrand(brand, flagged) : await notHeld(scope, flagged);
+      if (lacking.length > 0) fail("ApproverLacksAccess");
     }
     if (command.operation === "ApproveAlone" && change !== null) {
-      // Approving alone never widens a role past what the approver holds.
-      if ((await notHeld(scope, change.added)).length > 0) fail("WouldWidenOwnAccess");
+      // Approving alone never widens a role past what the approver holds (at the role's scope).
+      const lacking =
+        level === "Brand"
+          ? await notHeldAtBrand(brand, change.added)
+          : await notHeld(scope, change.added);
+      if (lacking.length > 0) fail("WouldWidenOwnAccess");
     }
     if (
       command.operation === "Activate" &&
@@ -888,7 +1067,9 @@ export function createMerchantRoleAdministration(options: {
         authorize: async (request) => {
           if (!(await guard(tx)) || String(request.action) !== action)
             return fail("PermissionDenied");
-          return decisions.get(action) ?? fail("PermissionDenied");
+          return (
+            (level === "Brand" ? brandDecision : decisions.get(action)) ?? fail("PermissionDenied")
+          );
         },
       },
       clock: { now: () => now },
@@ -902,6 +1083,19 @@ export function createMerchantRoleAdministration(options: {
         : {
             confirm: async () => {
               try {
+                // WP-2423 item 19: a Brand role at the Brand gate (Brand-level approvers only).
+                if (level === "Brand")
+                  return await requireMerchantBrandSoleOperator(tx as never, {
+                    tenantReference: String(
+                      (scope as { selected: { tenantReference: string } }).selected.tenantReference,
+                    ),
+                    brandReference: ownerScope.brandReference,
+                    storeReference: ownerScope.storeReference,
+                    actorReference: viewer,
+                    permissionCode: staffRoleApprovalPermission,
+                    observedAt: now,
+                    allowed: async () => guard(tx),
+                  });
                 return await requireMerchantStoreSoleOperator(tx as never, {
                   tenantReference: String(
                     (scope as { selected: { tenantReference: string } }).selected.tenantReference,
@@ -1036,8 +1230,8 @@ export function createMerchantRoleAdministration(options: {
           current0.sessionReference,
           [action],
           [action],
-          (scope, decisions, guard) =>
-            executeCommand(tx, scope, decisions, guard, command, intentDigest),
+          (scope, decisions, guard, brand) =>
+            executeCommand(tx, scope, decisions, guard, command, intentDigest, brand),
         ),
       ),
     );
@@ -1058,7 +1252,7 @@ export function createMerchantRoleAdministration(options: {
           current0.sessionReference,
           ["identity.role.change"],
           ["identity.role.change"],
-          async (scope, decisions, guard) => {
+          async (scope, decisions, guard, brand) => {
             if (decisions.get("identity.role.change")?.effect !== "Allow")
               return fail("PermissionDenied");
             const ownerScope = ownerScopeOf(scope);
@@ -1075,7 +1269,14 @@ export function createMerchantRoleAdministration(options: {
               if (error instanceof RoleAdministrationStoreError) return fail("NotFound");
               throw error;
             }
-            if (role.record.storeReference === null) return fail("PermissionDenied");
+            // WP-2423 item 19: a Brand preset's offer is the Brand's to decline (Brand scope).
+            if (levelOf(role.record) === "Brand") {
+              const atBrand = async () =>
+                (await brand.decide(["identity.role.change"])).get("identity.role.change")
+                  ?.effect === "Allow";
+              if (!(await atBrand())) return fail("PermissionDenied");
+              brand.recheckBeforeReply(atBrand);
+            }
             const offered = presetUpdateOf(role);
             const list = request.kind === "Add" ? offered?.added : offered?.removed;
             const stillOffered =
@@ -1172,7 +1373,7 @@ export function createMerchantRoleAdministration(options: {
           current0.sessionReference,
           needed,
           needed,
-          async (scope, decisions, guard) => {
+          async (scope, decisions, guard, brand) => {
             if (needed.some((code) => decisions.get(code)?.effect !== "Allow"))
               return fail("PermissionDenied");
             const ownerScope = ownerScopeOf(scope);
@@ -1260,6 +1461,7 @@ export function createMerchantRoleAdministration(options: {
                 guard,
                 write,
                 roleCommandIntentDigest(write),
+                brand,
                 again === undefined ? definition.roleCode : undefined,
               );
               const submit: RoleCommandInput = {
@@ -1277,6 +1479,7 @@ export function createMerchantRoleAdministration(options: {
                 guard,
                 submit,
                 roleCommandIntentDigest(submit),
+                brand,
               );
               added += 1;
             }
@@ -1302,6 +1505,7 @@ export function createMerchantRoleAdministration(options: {
                   guard,
                   remove,
                   roleCommandIntentDigest(remove),
+                  brand,
                 );
                 putAway += 1;
               }
