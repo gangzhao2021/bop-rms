@@ -26,8 +26,8 @@ Owner 2026-12-10 选“继续多商家”并交给协调者决定；按商用原
 
 - `apps/customer-pwa/src/payment/payment-runtime-configuration.test.ts`：单店重读失败保留；多店只为读到它的那家店保留，进别的店清空；页面打开时不在任何店不保留；没告诉是哪家店不保留；多店、打开时读到 A 的表单且没有到访、进 B 时不保留 A 的；回答没写门店且没有到访时不保留；重读答的是别家店的表单时不采用。
 - `packages/database/test/customer-store-payments-acceptance.test.mjs`：两商家各自的表单回答带上自家门店编号（受限试点 api 角色）。
+- `apps/customer-pwa/src/entry/entry-client.test.ts`：进店时带上门店的公开编号。
 
 ## 变更记录
 
 - 2026-12-10 第 81 批复核：原第 1 条“没有到访却读到了表单，记为唯一的店”在多商家安装上不成立（到访已结束的会话仍路由到原店），改为由服务端在响应头里写明门店。
-- `apps/customer-pwa/src/entry/entry-client.test.ts`：进店时带上门店的公开编号。
