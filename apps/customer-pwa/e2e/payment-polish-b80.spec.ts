@@ -299,7 +299,7 @@ test("@production polish 95: the simulated decline keeps a gap from “Back to c
   }
 });
 
-test("@production polish 94: a payment still to finish shows one solid action and “Pay” as the step (1440/1024/390)", async ({
+test("@production polish 94: a payment still to finish shows one solid action and “Pay” as the step (1440/1024/390, en and zh-Hans)", async ({
   page,
 }) => {
   await servePwaAtSimulationOrigin(page);
@@ -338,32 +338,44 @@ test("@production polish 94: a payment still to finish shows one solid action an
     return route.fallback();
   });
   await page.goto(`${simulationOrigin}/checkout/result`);
-  await expect(page.getByRole("heading", { name: "Payment not confirmed yet" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Finish paying" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Check payment status" })).toBeVisible();
-  for (const viewport of widths) {
-    await page.setViewportSize(viewport);
-    const looks = await page.evaluate(() => {
-      const filled = (element: Element) => {
-        const style = getComputedStyle(element);
-        return (
-          style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent"
-        );
-      };
-      const main = document.querySelector("main") ?? document.body;
-      return {
-        solid: [...main.querySelectorAll("button, a")]
-          .filter((element) => element.getBoundingClientRect().height > 0 && filled(element))
-          .map((element) => element.textContent?.trim()),
-        checkHeight:
-          [...main.querySelectorAll("button")]
-            .find((button) => button.textContent?.trim() === "Check payment status")
-            ?.getBoundingClientRect().height ?? 0,
-      };
-    });
-    expect(looks.solid, `${viewport.width}px`).toEqual(["Finish paying"]);
-    // Still a full tap target.
-    expect(looks.checkHeight).toBeGreaterThanOrEqual(44);
+  for (const language of ["en", "zh-Hans"] as const) {
+    const text =
+      language === "en"
+        ? {
+            heading: "Payment not confirmed yet",
+            finish: "Finish paying",
+            check: "Check payment status",
+            pay: "Pay",
+          }
+        : { heading: "付款尚未确认", finish: "完成付款", check: "查看付款状态", pay: "付款" };
+    if (language === "zh-Hans") await page.getByRole("button", { name: "切换到中文" }).click();
+    await expect(page.getByRole("heading", { name: text.heading })).toBeVisible();
+    await expect(page.getByRole("button", { name: text.finish })).toBeVisible();
+    await expect(page.getByRole("button", { name: text.check })).toBeVisible();
+    for (const viewport of widths) {
+      await page.setViewportSize(viewport);
+      const looks = await page.evaluate((check) => {
+        const filled = (element: Element) => {
+          const style = getComputedStyle(element);
+          return (
+            style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent"
+          );
+        };
+        const main = document.querySelector("main") ?? document.body;
+        return {
+          solid: [...main.querySelectorAll("button, a")]
+            .filter((element) => element.getBoundingClientRect().height > 0 && filled(element))
+            .map((element) => element.textContent?.trim()),
+          checkHeight:
+            [...main.querySelectorAll("button")]
+              .find((button) => button.textContent?.trim() === check)
+              ?.getBoundingClientRect().height ?? 0,
+        };
+      }, text.check);
+      expect(looks.solid, `${language} ${viewport.width}px`).toEqual([text.finish]);
+      // Still a full tap target.
+      expect(looks.checkHeight, `${language} ${viewport.width}px`).toBeGreaterThanOrEqual(44);
+    }
+    await expect(page.locator('.checkout-progress [aria-current="step"]')).toHaveText(text.pay);
   }
-  await expect(page.locator('.checkout-progress [aria-current="step"]')).toHaveText("Pay");
 });
