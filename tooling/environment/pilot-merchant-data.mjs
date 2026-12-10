@@ -496,6 +496,10 @@ const NOT_INCLUDED = Object.freeze([
     why: "they belong to BOP, not to the merchant",
   },
   {
+    what: "bop_operating_entity.operating_entity (the merchant's current legal and operating name, tax and settlement references)",
+    why: "the table has no brand column; every version of it is exported in bop_operating_entity.operating_entity_profile_version",
+  },
+  {
     what: "sign-in sessions held per person rather than per merchant",
     why: "short-lived security records, not merchant data",
   },
@@ -815,21 +819,29 @@ export async function retireMerchantData({
         `还有桌开着（${openTables.join("，")}）。请先让员工结完账、关桌，再退出。`,
       );
     await scopeTo(tx, merchant, null);
+    // Only an export made during this pause holds what staff did in it (last orders, refunds,
+    // the day close); an older one is refused even though its manifest matches.
     const exported = (
       await tx.query(
-        "SELECT after_summary_json->>'manifestSha256' AS sha FROM platform_audit.audit_record WHERE brand_id=$1 AND store_id IS NULL AND action_code='MERCHANT_DATA_EXPORTED'",
-        [merchant.brandReference],
+        "SELECT after_summary_json->>'manifestSha256' AS sha,occurred_at>=$2::timestamptz AS current FROM platform_audit.audit_record WHERE brand_id=$1 AND store_id IS NULL AND action_code='MERCHANT_DATA_EXPORTED'",
+        [merchant.brandReference, intake.since],
       )
-    ).rows.map((row) => row.sha);
+    ).rows;
     if (exported.length === 0)
       refuse(
         "export-missing",
         "这个商家还没有导出过数据。退出前请先运行 export，并把它的 manifest.json 交给 --export-manifest。",
       );
-    if (!exported.includes(manifestSha256))
+    const matching = exported.filter((row) => row.sha === manifestSha256);
+    if (matching.length === 0)
       refuse(
         "export-mismatch",
         "给出的清单和审计里记录的导出对不上。请用这个商家导出时生成的 manifest.json（不要改动它）。",
+      );
+    if (!matching.some((row) => row.current === true))
+      refuse(
+        "export-stale",
+        `这份导出是暂停新客人（${intake.since}）之前做的，不含暂停后员工做的单、退款和日结。请现在重新运行 export，再用新的 manifest.json 退出。`,
       );
     if (apply && confirm !== organization.code)
       refuse(

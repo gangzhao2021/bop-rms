@@ -405,6 +405,14 @@ it("exports one merchant and retires it, keeping its records and never touching 
         A.stores.map((store) => store.ref),
       );
       assert.equal(manifest.tables.length, tables.length);
+      // The one merchant table without a Brand column is named, with where its versions are.
+      assert.ok(
+        manifest.notIncluded.some(
+          (entry) =>
+            entry.what.startsWith("bop_operating_entity.operating_entity ") &&
+            entry.why.includes("bop_operating_entity.operating_entity_profile_version"),
+        ),
+      );
       let all = "";
       for (const entry of manifest.tables) {
         const body = archive.get(entry.file);
@@ -482,18 +490,33 @@ it("exports one merchant and retires it, keeping its records and never touching 
         [party, partySnapshot("Closed")],
       );
       await admin.query("SET session_replication_role = origin");
+      // An export made before this pause misses what staff did during it (refunds, day close).
+      const stale = await exportMerchantData({
+        ...common,
+        role: exportRole,
+        merchant: merchantA,
+        key,
+        out,
+        reason: "TEST: copy taken before the pause",
+        now: () => now - 3 * DAY,
+      });
       const A2 = await fingerprint(admin, tables, A);
       await refused(retire({ now: () => now - DAY - 3_600_000 }), "paused-too-recently");
       const tampered = path.join(out, "tampered.manifest.json");
       await writeFile(tampered, Buffer.concat([plainManifest, Buffer.from(" ")]));
       await refused(retire({ exportManifest: tampered }), "export-mismatch");
+      await refused(retire({ exportManifest: stale.manifest }), "export-stale");
       await refused(retire({ apply: true, confirm: B.code }), "confirm-mismatch");
       await refused(
         retire({ merchant: merchantB, exportManifest: exported.manifest }),
         "not-paused",
       );
       assert.deepEqual(await fingerprint(admin, tables, A), A2, "a refusal changes nothing");
-      assert.deepEqual(changedTables(A1, A2), ["rms_dining.dining_session"]);
+      assert.deepEqual(changedTables(A1, A2), [
+        "platform_audit.audit_chain_head",
+        "platform_audit.audit_record",
+        "rms_dining.dining_session",
+      ]);
 
       // ---- Dry run: counts, rolled back.
       const planned = await retire({});

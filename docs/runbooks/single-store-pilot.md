@@ -3004,7 +3004,8 @@ the merchant's receipt). Keep the manifest: retiring needs it.
 
 1. Pause the merchant's new guests on the platform support page and tell the merchant: staff finish
    the open orders, refunds and day end. Wait at least 24 hours.
-2. Export (above).
+2. Export (above), after the pause started: an export made before it lacks the orders, refunds and
+   day end done during the pause and is refused.
 3. Dry run, and read the counts:
 
    ```bash
@@ -3018,6 +3019,7 @@ the merchant's receipt). Keep the manifest: retiring needs it.
 
 Refusals: `not-paused`, `paused-too-recently` (says when), `open-tables` (which Store, how many),
 `export-missing`, `export-mismatch` (use the manifest that export wrote, unchanged),
+`export-stale` (that export was made before this pause; export again),
 `confirm-mismatch` (says the code), `installation-merchant`, `database-mismatch`.
 
 In one transaction it removes the guests' pickup contacts and receipt emails (evidence
