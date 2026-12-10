@@ -124,6 +124,7 @@ export function StaffRoundPaymentAction({
   onOpenChange,
   loadRoundDue,
   stopPhonePayment,
+  phonePaymentStopped = false,
 }: {
   readonly csrf: string;
   readonly fetcher?: typeof fetch | undefined;
@@ -167,6 +168,11 @@ export function StaffRoundPaymentAction({
    */
   readonly stopPhonePayment?:
     ((signal: AbortSignal) => Promise<RoundPaymentDue | null>) | undefined;
+  /**
+   * Batch 80 (b78 live): the server records that staff stopped this round's phone payment. The
+   * round's own guidance then says what happened to it, once.
+   */
+  readonly phonePaymentStopped?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const phoneStopped = useContext(PhonePaymentStoppedContext);
@@ -521,7 +527,12 @@ export function StaffRoundPaymentAction({
           })}
         </p>
       ) : null}
-      {roundDue?.phonePayment === "Started" ? (
+      {roundDue?.phonePayment === "Started" &&
+      // Batch 80 (b78 live, DEMO Store 2): once the phone payment is stopped, the round's guidance
+      // above the form says so ("Don't prepare it yet: … their phone can't pay this round any
+      // more"); the form does not say it a second time.
+      !phonePaymentStopped &&
+      !phoneStopped.stopped.has(orderBatchReference) ? (
         // Batch 72 (v15 b70 live): true whether the phone payment was declined, never reached a
         // card form, or was stopped by staff; never "the guest's card was declined" by itself.
         <p className="order-accept-by" data-tier="warning" role="note">

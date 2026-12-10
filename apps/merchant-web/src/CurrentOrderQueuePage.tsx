@@ -22,6 +22,7 @@ import {
   DiningRoundSummary,
   KitchenSendingContext,
   RoundPaymentWaitContext,
+  type RoundPaymentWait,
   DiningRoundsProvider,
 } from "./DiningRounds.js";
 import { OrderAcceptanceAction } from "./OrderAcceptanceAction.js";
@@ -389,19 +390,32 @@ export interface OrderLineRounds {
 /** WP-2423 (M23): why a line can't be made as ordered now, in staff words. */
 /**
  * v15 batch-5: what each unpaid round's dishes wait for — a round staff entered for its
- * card-machine payment, a guest's for the guest to pay — by round number.
+ * card-machine payment, a guest's for the guest to pay — by round number. Batch 80 (b78 live,
+ * DEMO Store 2): a guest round whose phone payment staff stopped (the server's record, or just now
+ * on this page) is being taken at the table, never "Waiting for the guest to pay".
  */
 export function roundPaymentWaits(
   batches: readonly Pick<
     QueuedOrder["batches"][number],
-    "sequence" | "paymentDue" | "staffRound"
+    "sequence" | "paymentDue" | "staffRound" | "orderBatchReference"
   >[],
-): ReadonlyMap<number, "CardMachine" | "Guest"> {
+  stoppedHere: ReadonlySet<string> = new Set(),
+): ReadonlyMap<number, RoundPaymentWait> {
   return new Map(
     batches.flatMap((batch) =>
       batch.paymentDue === null
         ? []
-        : [[batch.sequence, batch.staffRound !== null ? "CardMachine" : "Guest"] as const],
+        : [
+            [
+              batch.sequence,
+              batch.staffRound !== null
+                ? "CardMachine"
+                : batch.paymentDue.phonePaymentStopped === true ||
+                    stoppedHere.has(batch.orderBatchReference)
+                  ? "AtTable"
+                  : "Guest",
+            ] as const,
+          ],
     ),
   );
 }
@@ -637,6 +651,17 @@ export function CurrentOrderLines({
     item.cancellation === null &&
     !removedLine(item) &&
     waitingBatches?.has(item.orderBatchReference) === true;
+  // Batch 80 (b78 live, DEMO Store 2): a round whose phone payment staff stopped, as the server
+  // records it or from the moment Stop answered here (before the order is read again), while it
+  // is still unpaid. Once paid it is no longer "taking payment".
+  const stoppedLine = (item: CurrentOrderDetail["lines"]["items"][number]) =>
+    stoppedByServer?.has(item.orderBatchReference) === true ||
+    (phoneStopped.has(item.orderBatchReference) &&
+      (rounds?.batches.some(
+        (batch) =>
+          batch.orderBatchReference === item.orderBatchReference && batch.paymentDue !== null,
+      ) ??
+        failedPaymentBatches?.has(item.orderBatchReference) === true));
   // The same dishes the table's bill would add for them (a dish taken off is never on it).
   const waitingMinor = lines.items
     .filter(waitingLine)
@@ -802,16 +827,15 @@ export function CurrentOrderLines({
           <span className="order-line-cancellation">
             <strong>{t("Waiting for your OK · not on the bill")}</strong>
           </span>
+        ) : item.cancellation === null && stoppedLine(item) ? (
+          <span className="order-line-cancellation">
+            {/* Batch 76 (b72 live): staff stopped the guest's phone payment to take it here. */}
+            <strong>{t("Taking payment at the table · don't prepare yet")}</strong>
+          </span>
         ) : item.cancellation === null &&
           failedPaymentBatches?.has(item.orderBatchReference) === true ? (
           <span className="order-line-cancellation">
-            <strong>
-              {/* Batch 76 (b72 live): staff stopped the guest's phone payment to take it here. */}
-              {phoneStopped.has(item.orderBatchReference) ||
-              stoppedByServer?.has(item.orderBatchReference) === true
-                ? t("Taking payment at the table · don't prepare yet")
-                : t("Payment failed · don't prepare")}
-            </strong>
+            <strong>{t("Payment failed · don't prepare")}</strong>
           </span>
         ) : null}
         {item.cancellation !== null ? (
@@ -854,6 +878,15 @@ export function CurrentOrderLines({
             unpaidLine(item) ||
             removedLine(item)
           }
+          // Batch 80: the line already says the round is being taken at the table.
+          paymentShown={
+            item.cancellation === null &&
+            cancelledBatches?.has(item.orderBatchReference) !== true &&
+            !unpaidLine(item) &&
+            !removedLine(item) &&
+            !waitingLine(item) &&
+            stoppedLine(item)
+          }
         />
       )}
     </li>
@@ -885,7 +918,7 @@ export function CurrentOrderLines({
             )
           }
         >
-          <RoundPaymentWaitContext.Provider value={roundPaymentWaits(rounds.batches)}>
+          <RoundPaymentWaitContext.Provider value={roundPaymentWaits(rounds.batches, phoneStopped)}>
             {[...rounds.batches]
               .sort((a, b) => a.sequence - b.sequence)
               .map((batch) => {
@@ -2944,6 +2977,7 @@ function QueuedOrderLines({
   const reported = useRef(onDetail);
   reported.current = onDetail;
   const refundReasons = useContext(TableRefundReasonsContext);
+  const phoneStopped = useContext(PhonePaymentStoppedContext).stopped;
   const phones = useRoundPhones(
     refundCheck?.csrf ?? null,
     state.kind === "Ready" ? state.detail.order.diningSessionReference : null,
@@ -3032,7 +3066,7 @@ function QueuedOrderLines({
   ) : (
     <>
       {roundHead !== undefined && batches !== undefined ? (
-        <RoundPaymentWaitContext.Provider value={roundPaymentWaits(batches)}>
+        <RoundPaymentWaitContext.Provider value={roundPaymentWaits(batches, phoneStopped)}>
           {/* A round's acceptance or payment step never waits for its items to be read. */}
           {[...batches]
             .sort((a, b) => a.sequence - b.sequence)
@@ -6704,6 +6738,7 @@ export function CurrentOrderQueuePage({
                             )
                           }
                           payBy={batch.paymentDue?.cancelsAt ?? null}
+                          phonePaymentStopped={batch.paymentDue?.phonePaymentStopped === true}
                           recordedAfterOutage={false}
                           timeZone={timeZone}
                           onRecorded={() => reload(after)}

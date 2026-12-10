@@ -1,9 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { CurrentOrderLines } from "./CurrentOrderQueuePage.js";
+import { CurrentOrderLines, roundPaymentWaits } from "./CurrentOrderQueuePage.js";
 import { parseCurrentOrderDetail } from "./current-order-queue-client.js";
 import { parseDiningProgress } from "./dining-progress-client.js";
 import { readyToServe } from "./dining-serve-ready.js";
+import { setLanguageForTest } from "./i18n/i18n.js";
+import { PhonePaymentStoppedContext } from "./StaffRoundPaymentAction.js";
 import {
   comboPartServable,
   comboPartStateText,
@@ -11,6 +13,7 @@ import {
   roundServedCount,
   roundStateText,
   servedNow,
+  submittedText,
   withConfirmedServes,
   type DiningRoundsProgress,
 } from "./DiningRounds.js";
@@ -297,6 +300,102 @@ describe("v15 batch-5: an unpaid round's dishes say what they wait for", () => {
     expect(roundStateText(waiting.items, 2, false, "CardMachine")).toBe(
       "Waiting for card-machine payment",
     );
+  });
+});
+
+describe("batch 80 (b78 live, DEMO Store 2): a round whose phone payment staff stopped", () => {
+  const [first, second] = detail.order.batches;
+  const unpaid = (paymentDue: Record<string, unknown> | null) => ({
+    ...(second as NonNullable<typeof second>),
+    acceptanceStatus: "NotAccepted" as const,
+    paymentDue,
+    staffRound: null,
+  });
+  const waiting = progress([
+    progressItem(1, 1, "TEST beef noodles", "Accepted"),
+    progressItem(2, 1, "TEST green tea", "Accepted"),
+    progressItem(3, 2, "TEST dumplings", "Submitted"),
+    progressItem(4, 2, "TEST spring rolls", "Submitted"),
+  ]);
+  const html = (
+    paymentDue: Record<string, unknown> | null,
+    sets: { failed?: boolean; server?: boolean; here?: boolean } = {},
+  ) =>
+    text(
+      renderToStaticMarkup(
+        <PhonePaymentStoppedContext.Provider
+          value={{
+            stopped: new Set(sets.here === true ? [id(92)] : []),
+            onStopped: () => undefined,
+          }}
+        >
+          <DiningRoundsContext.Provider value={context(waiting)}>
+            <CurrentOrderLines
+              lines={detail.lines}
+              failedPaymentBatches={new Set(sets.failed === true ? [id(92)] : [])}
+              phoneStoppedBatches={new Set(sets.server === true ? [id(92)] : [])}
+              rounds={{
+                batches: [first, unpaid(paymentDue)] as unknown as typeof detail.order.batches,
+                timeZone: "America/Toronto",
+                today: "2026-10-26",
+              }}
+            />
+          </DiningRoundsContext.Provider>
+        </PhonePaymentStoppedContext.Provider>,
+      ),
+    ).split("Round 2")[1] ?? "";
+  const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+  const failed = { status: "Failed", cancelsAt: "2026-10-26T23:50:00.000Z" };
+  const stopped = "Taking payment at the table · don't prepare yet";
+
+  it("as the server records it: never 'Waiting for the guest to pay', and each dish says it once", () => {
+    const round = html({ ...failed, phonePaymentStopped: true }, { failed: true, server: true });
+    expect(round).not.toContain("Waiting for the guest to pay");
+    // The round's state line, then one line on each of its two dishes.
+    expect(count(round, stopped)).toBe(3);
+  });
+
+  it("right after Stop here, before the order is read again", () => {
+    // The server's read still says the guest may pay (not failed yet, not marked stopped).
+    const round = html(
+      { status: "Awaiting", cancelsAt: "2026-10-26T23:50:00.000Z" },
+      { here: true },
+    );
+    expect(round).not.toContain("Waiting for the guest to pay");
+    expect(count(round, stopped)).toBe(3);
+    // Once the round is paid it is no longer being taken at the table.
+    expect(html(null, { here: true })).not.toContain("Taking payment at the table");
+  });
+
+  it("a guest round not stopped still waits for the guest; a failed one still says so", () => {
+    expect(html({ status: "Awaiting", cancelsAt: "2026-10-26T23:50:00.000Z" })).toContain(
+      "Waiting for the guest to pay",
+    );
+    const failedRound = html(failed, { failed: true });
+    expect(failedRound).toContain("Payment failed · don't prepare");
+    expect(failedRound).not.toContain("Taking payment at the table");
+  });
+
+  it("reads the same in Chinese, with one wording for 'don't prepare yet'", () => {
+    setLanguageForTest("zh-Hans");
+    try {
+      expect(submittedText("AtTable")).toBe("在桌边收款 · 先不要制作");
+      const waits = roundPaymentWaits(
+        [
+          { ...unpaid({ ...failed, phonePaymentStopped: true }) },
+          { ...unpaid(failed), sequence: 3, orderBatchReference: id(93) },
+          { ...unpaid(failed), sequence: 4, orderBatchReference: id(94) },
+        ] as unknown as Parameters<typeof roundPaymentWaits>[0],
+        new Set([id(94)]),
+      );
+      expect([...waits]).toEqual([
+        [2, "AtTable"],
+        [3, "Guest"],
+        [4, "AtTable"],
+      ]);
+    } finally {
+      setLanguageForTest("en");
+    }
   });
 });
 

@@ -65,16 +65,24 @@ export const KitchenSendingContext = createContext<ReadonlySet<number>>(new Set(
  * waits for its card-machine payment, a guest's for the guest to pay — so a dish not yet paid for
  * never reads "Waiting for staff". Rounds not listed wait for staff (paid, to be accepted).
  */
-export const RoundPaymentWaitContext = createContext<ReadonlyMap<number, "CardMachine" | "Guest">>(
+/**
+ * Batch 80 (b78 live, DEMO Store 2): "AtTable" is a guest round whose phone payment staff stopped
+ * to take it at the table; the guest's phone can't pay it any more, so it never reads "Waiting for
+ * the guest to pay".
+ */
+export type RoundPaymentWait = "CardMachine" | "Guest" | "AtTable";
+export const RoundPaymentWaitContext = createContext<ReadonlyMap<number, RoundPaymentWait>>(
   new Map(),
 );
 /** The words for a dish not yet accepted, by what its round waits for. */
-export function submittedText(wait: "CardMachine" | "Guest" | undefined): string {
+export function submittedText(wait: RoundPaymentWait | undefined): string {
   return wait === "CardMachine"
     ? t("Waiting for card-machine payment")
     : wait === "Guest"
       ? t("Waiting for the guest to pay")
-      : t("Waiting for staff");
+      : wait === "AtTable"
+        ? t("Taking payment at the table · don't prepare yet")
+        : t("Waiting for staff");
 }
 
 /** Dish states in staff words (the same words as the kitchen's and the guest's). */
@@ -97,7 +105,7 @@ export function comboPartStateText(
   item: Pick<Item, "phase" | "remakingQuantity">,
   part: Pick<ComboPartView, "done" | "served">,
   servable: number,
-  wait?: "CardMachine" | "Guest",
+  wait?: RoundPaymentWait,
 ): string {
   if (part.served || item.phase === "Fulfilled") return t("Served");
   if (item.phase === "Cancelled" || item.phase === "Rejected")
@@ -158,7 +166,7 @@ export function roundStateText(
   items: readonly Item[],
   sequence: number,
   sending = false,
-  wait?: "CardMachine" | "Guest",
+  wait?: RoundPaymentWait,
 ): string | null {
   const open = items.filter(
     (item) =>
@@ -634,10 +642,16 @@ function without(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
 export function DiningRoundItemState({
   orderItemReference,
   cancellationShown = false,
+  paymentShown = false,
 }: {
   readonly orderItemReference: string;
   /** The dish's line already says how it was cancelled (its status is not said twice). */
   readonly cancellationShown?: boolean;
+  /**
+   * Batch 80 (b78 live): the dish's line already says its round is being taken at the table; a dish
+   * not accepted yet does not say it a second time.
+   */
+  readonly paymentShown?: boolean;
 }) {
   const rounds = useDiningRounds();
   const sending = useContext(KitchenSendingContext);
@@ -653,23 +667,26 @@ export function DiningRoundItemState({
   const servable = servableQuantity(item);
   const remaking = (item.remakingQuantity ?? 0) > 0;
   const key = "item:" + item.orderItemReference;
+  const said = paymentShown && item.phase === "Submitted";
   return (
     <span className="dining-round-item" data-phase={item.phase}>
-      <span className="dining-round-item__state">
-        {item.phase === "Ready" && remaking && servable === 0
-          ? t("Being remade")
-          : item.phase === "Accepted" && sending.has(item.batchSequence)
-            ? t("Sending to the kitchen…")
-            : item.phase === "Submitted"
-              ? submittedText(waits.get(item.batchSequence))
-              : (diningItemPhaseText[item.phase] ?? t("Checking"))}
-        {item.deliveredQuantity > 0 && item.remainingQuantity > 0
-          ? t(" · {served} of {ordered} served", {
-              served: item.deliveredQuantity,
-              ordered: item.orderedQuantity,
-            })
-          : ""}
-      </span>
+      {said ? null : (
+        <span className="dining-round-item__state">
+          {item.phase === "Ready" && remaking && servable === 0
+            ? t("Being remade")
+            : item.phase === "Accepted" && sending.has(item.batchSequence)
+              ? t("Sending to the kitchen…")
+              : item.phase === "Submitted"
+                ? submittedText(waits.get(item.batchSequence))
+                : (diningItemPhaseText[item.phase] ?? t("Checking"))}
+          {item.deliveredQuantity > 0 && item.remainingQuantity > 0
+            ? t(" · {served} of {ordered} served", {
+                served: item.deliveredQuantity,
+                ordered: item.orderedQuantity,
+              })
+            : ""}
+        </span>
+      )}
       {remaking ? (
         // WP-2423 (2026-10-18): never serve or promise a dish the kitchen is making again.
         <span className="dining-progress-remaking" role="note">
