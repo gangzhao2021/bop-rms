@@ -43,6 +43,7 @@ import {
   isOpenAllDay,
   nextOpeningText,
   opensAgainAtMidnight,
+  reopensAtMidnight,
   storeDayName,
 } from "../store/store-hours-text.js";
 import { endSentence, formatClockTime, formatStoreLocalTime } from "../journey/format.js";
@@ -118,6 +119,11 @@ const browserStoreProfile: StoreProfileLoader = createStoreProfileClient();
 export function entryClock(value: string): string {
   return formatStoreLocalTime(value);
 }
+
+/** Batch 80 (polish 85): how often, and how many times, a 24-hour Store's midnight is re-asked. */
+export const midnightRecheckMs = 3_000;
+export const midnightRecheckLimit = 25;
+const checkingState: CustomerEntryScreenState = Object.freeze({ kind: "Loading" });
 
 export function EntryContextPage({
   client = unavailableClient,
@@ -459,6 +465,36 @@ export function EntryContextPage({
   const retry = (): void => {
     void runCurrent.current?.("retry");
   };
+  // Batch 80 (polish 85, v15 b78 live): a Store open 24 hours reads closed for the minute its
+  // hours leave before midnight. Then the scan is asked again by itself (the page says it is
+  // checking), never "Closed now"; after about 75 seconds still closed, the closed page shows.
+  const midnightGap =
+    state.kind === "NotAccepting" &&
+    !state.paused &&
+    state.notReady !== true &&
+    state.newGuestsPaused !== true &&
+    reopensAtMidnight(
+      state.todayHours.map((interval) => ({
+        startLocalTime: interval.start,
+        endLocalTime: interval.end,
+        endsNextDay: interval.endsNextDay,
+      })),
+      state.nextOpening,
+      state.localDate,
+    );
+  const [midnightChecks, setMidnightChecks] = useState(0);
+  useEffect(() => {
+    if (!midnightGap || midnightChecks >= midnightRecheckLimit) return;
+    const timer = setTimeout(() => {
+      setMidnightChecks((count) => count + 1);
+      void runCurrent.current?.("retry");
+    }, midnightRecheckMs);
+    return () => clearTimeout(timer);
+  }, [midnightGap, midnightChecks]);
+  useEffect(() => {
+    if (state.kind !== "NotAccepting" && state.kind !== "Loading") setMidnightChecks(0);
+  }, [state.kind]);
+  const waitingForMidnight = midnightGap && midnightChecks < midnightRecheckLimit;
   // WP-2423 (rush-logging-and-entry): while the store answers busy the scan is asked again by
   // itself; the page says busy (with Try again, which asks at once), never "scan the code".
   const [busyClient, setBusyClient] = useState<CustomerEntryClient | null>(null);
@@ -570,7 +606,7 @@ export function EntryContextPage({
       waitTrouble={waitTrouble}
       autoJoin={answered !== null}
       starting={answered === "Start" || answered === "NewParty"}
-      state={state}
+      state={waitingForMidnight ? checkingState : state}
       storeProfile={storeProfile === undefined ? browserStoreProfile : storeProfile}
       keptElsewhere={
         keptElsewhere !== null && keptPayment?.kind === "due"
@@ -1303,14 +1339,15 @@ function EntryState({
         ? null
         : state.todayHours.length === 0
           ? t("Closed today.")
-          : isOpenAllDay(
+          : // Batch 80 (polish 85): never "Open 24 hours today" beside "Closed now".
+            isOpenAllDay(
                 state.todayHours.map((interval) => ({
                   startLocalTime: interval.start,
                   endLocalTime: interval.end,
                   endsNextDay: interval.endsNextDay,
                 })),
               )
-            ? t("Open 24 hours today.")
+            ? null
             : t("Today’s hours: ") +
               state.todayHours
                 .map(

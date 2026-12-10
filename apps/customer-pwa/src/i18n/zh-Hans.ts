@@ -540,7 +540,6 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   // Batch 46 (v15 overnight 45): a day open 24 hours, and whole sentences around a Store's name.
   "Open 24 hours today": "今天 24 小时营业",
   "open 24 hours": "24 小时营业",
-  "Open 24 hours today.": "今天 24 小时营业。",
   "You can order again {day} at {time}.": "{day} {time} 起可以再点单。",
   "{storeDisplayName} isn’t taking orders yet": "{storeDisplayName}暂时还不能下单",
   "{storeDisplayName} isn’t taking new orders right now": "{storeDisplayName}现在不接新订单",

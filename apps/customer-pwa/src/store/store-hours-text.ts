@@ -98,6 +98,25 @@ export function opensAgainAtMidnight(
   );
 }
 
+/**
+ * Batch 80 (polish 85, v15 b78 live): a Store open 24 hours today that reads closed with its next
+ * opening tomorrow at midnight is in the minute its hours leave at the end of the day (00:00–23:59
+ * or 00:00–23:59:59): it opens again within 60 seconds, so the page asks again by itself rather
+ * than saying "Closed now".
+ */
+export function reopensAtMidnight(
+  todayHours: readonly StoreLocalInterval[],
+  next: { readonly localDate: string; readonly startLocalTime: string } | null,
+  today: string | null,
+): boolean {
+  if (next === null || today === null || !datePattern.test(today)) return false;
+  if (!datePattern.test(next.localDate) || !isOpenAllDay(todayHours)) return false;
+  return (
+    Math.round((Date.parse(next.localDate) - Date.parse(today)) / DAY) === 1 &&
+    secondsOf(next.startLocalTime) < 60
+  );
+}
+
 /** "11:00 a.m.–3:00 p.m.", "open 24 hours" or "Closed" for one day's published periods. */
 export function intervalsText(intervals: readonly StoreLocalInterval[]): string {
   if (intervals.length === 0) return t("Closed");
