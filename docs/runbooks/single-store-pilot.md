@@ -2632,9 +2632,12 @@ Paths are as the container sees them (`.local/...` is `.local/pilot-runtime/...`
      opening normally has no guests yet.
    - **Two Owners:** the first presses "Send for approval"; the other opens the same page and presses
      "Approve and continue". They take turns until it is published.
-   - **Other merchants:** the press makes about ten publishing writes. If other merchants see 503s
-     while it runs (a publishing record lock timeout in the postgres log), open merchants outside
-     service hours until that lock is fixed.
+   - **Other merchants:** the press makes about ten publishing writes. Since
+     [DEC-MERCHANT-LOCK-SCOPE](../spec/design/merchant-lock-scope.md) those writes lock only this
+     merchant's own publishing records, so other merchants should not see 503s while it runs. _Not
+     yet confirmed on v15: check at the next live opening (batch 81). Until then, if other merchants
+     do see 503s (a publishing record lock timeout in the postgres log), open outside service
+     hours._
    - "All settings, step by step" under the page is the full wizard, for a Store that needs something
      the page does not ask. Once published, the Store's setup page is the wizard as for any other.
 8. **Menu:** the allergen list was approved in step 7. An Owner without Brand-level allergen access
@@ -3018,7 +3021,8 @@ the merchant's receipt). Keep the manifest: retiring needs it.
 ### Retire (the merchant leaves BOP)
 
 1. Pause the merchant's new guests on the platform support page and tell the merchant: staff finish
-   the open orders, refunds and day end. Wait at least 24 hours.
+   the open orders, hand over or close every pickup, settle every refund, and do the day end. Wait at
+   least 24 hours.
 2. Export (above), after the pause started: an export made before it lacks the orders, refunds and
    day end done during the pause and is refused.
 3. Dry run, and read the counts:
@@ -3047,6 +3051,9 @@ the merchant's receipt). Keep the manifest: retiring needs it.
    ```
 
 Refusals: `not-paused`, `paused-too-recently` (says when), `open-tables` (which Store, how many),
+`open-orders` (which Store, how many: a pickup accepted and not handed over, cancelled or closed as
+not collected, or a paid round staff never accepted), `refunds-in-progress` (which Store, how many: a
+refund request no one approved or declined, or one the payment provider has not answered yet),
 `export-missing`, `export-mismatch` (use the manifest that export wrote, unchanged),
 `export-stale` (that export was made before this pause; export again),
 `confirm-mismatch` (says the code), `installation-merchant`, `database-mismatch`; for export also
@@ -3056,13 +3063,19 @@ In one transaction it removes the guests' pickup contacts and receipt emails (ev
 `MERCHANT_RETIRED`), lets every member leave (phone, member sessions and codes deleted, balance
 forfeited on the ledger), ends active guest visits, ends every membership and Store place, replaces
 staff names with “已删除的员工” (with evidence), clears PINs, revokes tablets and pending
-invitations, ends the Stores' tablet sign-ins, archives every Store and the Brand (terminal), and
+invitations, ends the Stores' tablet sign-ins and the sign-ins staff hold on their own phones or
+computers when bound to this merchant (a sign-in bound to another merchant the person also works for
+stays; [DEC-MERCHANT-RETIRE-ACCESS](../spec/design/merchant-retire-access.md)), archives every Store
+and the Brand (terminal), and
 records `MERCHANT_RETIRED` with the counts and the retention date. Orders, payments, refunds,
 settlements, receipts, tax, menu, Store records and audit stay until 31 December of the seventh year
 after (printed as `retentionUntil`); `export` still reads them, for example for a CRA review.
 
-5. Afterwards: remove `stores/<name>` from `stores.json` (leave the directory; backups keep covering
-   it), tell the merchant it is done, and remind them to close their Stripe account themselves;
+5. Afterwards: add each of the merchant's Stores to `"retired"` in `stores.json`, keeping them in
+   `"stores"` where they are, as in [Retire a Store](#opening-or-retiring-a-store-while-running) (never
+   remove the entry: running services refuse that as `restart-required`; leave the directory, backups
+   keep covering it). Check each service's log for `PILOT_STORES_RELOAD_ACCEPTED` and
+   `PILOT_STORE_STOPPED`. Tell the merchant it is done, and remind them to close their Stripe account themselves;
    refunds or disputes after this are handled in the payment provider's own dashboard, cash ones
    on paper.
 
