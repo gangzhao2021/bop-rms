@@ -8185,7 +8185,9 @@ body:has(.product-complete-draft) .bop-shell__header,
   gap: var(--bop-space-2);
   justify-items: start;
 }
-.settlement__card-machine {
+/* b80 review: Cash lays out like Card machine, so each Reports note sits 12px under its figures. */
+.settlement__card-machine,
+.settlement__cash {
   display: grid;
   gap: var(--bop-space-3);
 }

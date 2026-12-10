@@ -196,6 +196,14 @@ for (const language of ["en", "zh-Hans"] as const)
       expect(cash.y).toBeGreaterThanOrEqual(cashHeading.y + cashHeading.height);
       expect(cash.y + cash.height).toBeLessThanOrEqual(cashBlock.y + cashBlock.height + 0.5);
       expect(Math.abs(cash.x - cashHeading.x)).toBeLessThanOrEqual(1);
+      // b80 review: the note sits the same distance under its figures in both blocks (one style).
+      const cashTotals = await box(".settlement__cash .settlement__totals");
+      const cardTotals = await box(".settlement__card-machine .settlement__totals");
+      const card = await box(".settlement__card-machine .settlement__reports-gap");
+      const cashGap = cash.y - (cashTotals.y + cashTotals.height);
+      const cardGap = card.y - (cardTotals.y + cardTotals.height);
+      expect(cardGap).toBeGreaterThanOrEqual(12);
+      expect(Math.abs(cashGap - cardGap)).toBeLessThanOrEqual(1);
       await inside(cashNote);
       await noSideways(page);
       await cashNote.scrollIntoViewIfNeeded();
