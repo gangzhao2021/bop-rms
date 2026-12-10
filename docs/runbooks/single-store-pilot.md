@@ -32,6 +32,11 @@ pilot runtime directory, served at `/bff/customer/payment-configuration`
 (internal simulation and the local root entry for InternalTest when the file is
 absent; Stripe when it is present), so rebuilding the customer frontend uses a
 normal `pnpm --filter @bop-rms/customer-pwa build` with no build-time payment flag.
+With several Stores in `stores.json`, each Store's own `payment.json` (its own directory) is the
+one its guests get: the app reads it again from the Store a guest enters, and a browser in no Store
+yet gets no merchant's key ([DEC-PER-STORE-PAYMENT-KEY](../spec/design/per-store-payment-key.md)).
+A guest whose Store's payment form can't be read sees "Online payment is unavailable" and asks
+staff; take payment at the counter.
 No QR-token URL is needed for the local root entry. Switching the installation to
 Stripe test mode (and the later live-mode gate) follows
 [Switching the pilot to Stripe](./pilot-stripe-switch.md).
