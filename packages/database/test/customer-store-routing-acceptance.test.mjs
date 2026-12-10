@@ -3,7 +3,10 @@ import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { it } from "vitest";
-import { createGuestSessionCredentialProvider } from "../../bop/identity/src/index.ts";
+import {
+  createGuestSessionCredentialProvider,
+  createPostgresGuestSessionEntryStore,
+} from "../../bop/identity/src/index.ts";
 import { createCustomerStoreRouting } from "../../../tooling/environment/pilot-customer-store-routing.mjs";
 import { withIsolatedDatabase } from "../test-support/isolated-database.mjs";
 import { createPilotApiRole } from "../test-support/sole-operator-brand-gate.mjs";
@@ -229,6 +232,69 @@ it("guest requests reach their own Store's customer API from server-side records
           })
         ).port,
         4300,
+      );
+      // Batch 79 (store-hot-reload): the routing the HTTPS entry rebuilds while running, two
+      // merchants, as the pilot role. Before merchant B's Store is opened only A is served (B's
+      // scan is an outage to retry); opened, B's guest reaches B from B's own records at once;
+      // retired, B's codes are refused without reaching any Store, and A's own Store-scoped read
+      // never finds B's guest, so a retired merchant's guest is never served from A's records.
+      const merchantA = { ...store(storeOne, publicOne, 4300), tenantReference: id(21) },
+        merchantB = {
+          ...store(storeTwo, publicTwo, 4302),
+          tenantReference: id(22),
+          hashSession: (credential) => keyTwo.hashCredential("Session", credential),
+        };
+      const scanOf = (route, publicStoreReference) =>
+        route({
+          method: "POST",
+          url: "/bff/customer/entry",
+          body: Buffer.from(JSON.stringify({ qrToken: token(publicStoreReference) })),
+        });
+      const beforeOpen = createCustomerStoreRouting({ stores: [merchantA], multiStore: true });
+      await assert.rejects(scanOf(beforeOpen, publicTwo), {
+        message: "CUSTOMER_STORE_UNAVAILABLE",
+      });
+      const opened = createCustomerStoreRouting({
+        stores: [merchantA, merchantB],
+        multiStore: true,
+      });
+      assert.equal((await scanOf(opened, publicTwo)).port, 4302);
+      const readsBefore = reads;
+      assert.equal(
+        (await opened({ method: "GET", url: "/bff/customer/cart", cookie: cookie(guestThree) }))
+          .port,
+        4302,
+      );
+      assert.ok(reads > readsBefore, "B's guest is found in B's own records");
+      assert.equal(
+        (await opened({ method: "GET", url: "/bff/customer/cart", cookie: cookie(guestOne) })).port,
+        4300,
+      );
+      const afterRetire = createCustomerStoreRouting({
+        stores: [merchantA],
+        multiStore: true,
+        retiredPublicStores: [publicTwo],
+      });
+      assert.equal(await scanOf(afterRetire, publicTwo), null);
+      assert.equal(
+        await afterRetire({
+          method: "POST",
+          url: "/bff/customer/entry",
+          cookie: "__Secure-bop-scan=" + token(publicTwo),
+          body: Buffer.from(JSON.stringify({ resume: true })),
+        }),
+        null,
+      );
+      assert.equal((await scanOf(afterRetire, publicOne)).port, 4300);
+      const ownRecordsOfA = createPostgresGuestSessionEntryStore(transactions, {
+        brandReference: brand,
+        storeReference: storeOne,
+      });
+      for (const key of [credentials, keyTwo])
+        assert.equal(await ownRecordsOfA.resolve(key.hashCredential("Session", guestThree)), null);
+      assert.notEqual(
+        await ownRecordsOfA.resolve(credentials.hashCredential("Session", guestOne)),
+        null,
       );
       // A one-Store installation never reads anything.
       const single = createCustomerStoreRouting({ stores: [store(storeOne, publicOne, 4300)] });
