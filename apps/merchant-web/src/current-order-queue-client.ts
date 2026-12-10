@@ -1766,6 +1766,15 @@ export function parseCurrentOrderQueue(value: unknown, after: string | null = nu
       heldStock,
       /** WP-2423 (2026-11-03): an accepted pickup of an earlier day that never ended. */
       earlierOpenPickup,
+      /**
+       * Batch 80 (b78 live, DEMO Store 2 "12/1 · 32"): the server listed this Order of an earlier
+       * day with the first page under its own day, which it does only for a table still seated
+       * (its dining session neither closed nor cancelled, batch 69). At a pay-first Store such a
+       * table's bill reads paid and not checking out, yet its guests are still in the room.
+       */
+      ...(earlierDay && businessDate !== null && listedBusinessDate === businessDate
+        ? { seatedFromEarlierDay: true as const }
+        : {}),
       /** WP-2423 item 8 ⑤: the table's session of a dine-in Order (which phone sent each round). */
       diningSessionReference:
         !withSession || item.diningSessionReference === null || item.orderType !== "DineIn"
