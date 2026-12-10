@@ -1,0 +1,374 @@
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  MerchantOpeningRefusal,
+  OPENING_STEPS,
+  outcomeOf,
+  parseMerchantOpeningArguments,
+  planCommand,
+  readProgress,
+  runCommand,
+  stepCommand,
+  uuidV7,
+} from "./merchant-opening.mjs";
+import { parseStoreOpenArguments } from "./pilot-internal-test-store-open.mjs";
+import { parseCommand as parseStoreRoleCommand } from "./store-role-provisioning.mjs";
+import { parseCommand as parseBrandRoleCommand } from "./brand-role-provisioning.mjs";
+import { parseArguments as parseWorkflowArguments } from "./workflow-release-install.mjs";
+
+const NOW = Date.parse("2026-12-10T12:00:00.000Z");
+const APPROVER = "01a11726-3567-78f5-b840-057240c9b5bd";
+const ENVIRONMENT = "01a11731-bad4-7326-9a7b-a1f3576bd0c0";
+const DEMO_STAFF = "00000000-0000-7000-8000-000000000101";
+/** A TEST merchant's Owner on the installation's staff file (a UUIDv7, not a synthetic one). */
+const TEST_OWNER = "01a1a99d-6ae2-7b8d-9742-135020265099";
+const trust = (purposeCode, keyReference) => ({
+  profile: "StoreRoleProvisioningTrustV1",
+  keys: [
+    {
+      keyReference,
+      approvedByReference: APPROVER,
+      environmentReference: ENVIRONMENT,
+      purposeCode,
+      notBefore: "2026-10-01T00:00:00.000Z",
+      validUntil: "2027-10-01T00:00:00.000Z",
+      publicKeySpki: "synthetic",
+    },
+  ],
+  revokedApprovalEvidenceReferences: [],
+});
+const folders = [];
+afterEach(async () => {
+  for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true });
+});
+/** An installation runtime and its two role folders, as on v15 (TEST-ONLY synthetic content). */
+async function installation(environment, { testKeys = environment === "InternalTest" } = {}) {
+  const base = await mkdtemp(join(tmpdir(), "merchant-opening-"));
+  folders.push(base);
+  const runtime = join(base, "pilot"),
+    storeRoles = join(base, "store-roles"),
+    brandRoles = join(base, "brand-roles");
+  for (const folder of [runtime, storeRoles, brandRoles]) await mkdir(folder, { mode: 0o700 });
+  const json = (file, value) => writeFile(file, JSON.stringify(value), { mode: 0o600 });
+  await json(join(runtime, "installation.json"), {
+    schemaVersion: 1,
+    environment,
+    database: "bop_rms_pilot_v15",
+  });
+  await json(join(runtime, "internal-test-merchant.json"), {
+    actors: [
+      { selector: "manager", actorReference: DEMO_STAFF },
+      { selector: "owner-tea", actorReference: TEST_OWNER },
+    ],
+  });
+  await json(join(runtime, "stores.json"), { schemaVersion: 1, stores: ["stores/tea"] });
+  await json(
+    join(storeRoles, "trust.json"),
+    trust("STORE_ROLE_PROVISIONING", "01a11731-bad5-7c5b-a6f0-66b4faa1a0a7"),
+  );
+  await json(
+    join(brandRoles, "trust.json"),
+    trust("BRAND_ROLE_PROVISIONING", "01a11865-448f-7780-a842-9c1cefba631d"),
+  );
+  if (testKeys)
+    for (const folder of [storeRoles, brandRoles])
+      await writeFile(join(folder, "approver-test-only.pem"), "TEST-ONLY", { mode: 0o600 });
+  return { runtime, storeRoles, brandRoles };
+}
+const planArgs = ({ runtime, storeRoles, brandRoles }, extra = [], names = {}) => [
+  "plan",
+  runtime,
+  "--name",
+  "noodle",
+  "--database",
+  "bop_rms_pilot_v15",
+  "--migration-env",
+  ".local/migrate-v14/migrate-v15.env",
+  "--confirm-target",
+  "InternalTest:bop_rms_pilot_v15",
+  "--brand-code",
+  "NOODLE",
+  "--brand-name",
+  names.brand ?? "Noodle House - not production",
+  "--store-code",
+  "MAIN",
+  "--store-name",
+  names.store ?? "Noodle House Main - not production",
+  "--time-zone",
+  "America/Toronto",
+  "--locale",
+  "en-CA",
+  "--store-roles",
+  storeRoles,
+  "--brand-roles",
+  brandRoles,
+  "--reason",
+  "TEST merchant opening",
+  "--approved-by",
+  "Owner",
+  "--approval",
+  "Coordinator 2026-12-10, TEST-ONLY",
+  ...extra,
+];
+const plan = (args) =>
+  planCommand(parseMerchantOpeningArguments(args), { now: () => NOW, generate: () => uuidV7(NOW) });
+const refusal = async (work) => {
+  try {
+    await work();
+  } catch (error) {
+    if (error instanceof MerchantOpeningRefusal) return error;
+    throw error;
+  }
+  throw new Error("expected a refusal");
+};
+const exists = (file) =>
+  stat(file).then(
+    () => true,
+    () => false,
+  );
+
+it("DEC-MERCHANT-OPENING-COMMAND: a real merchant names its Owner, operator, approver and approval, or nothing is changed", async () => {
+  const real = await installation("Pilot");
+  const base = planArgs(real, [], {
+    brand: "Noodle House",
+    store: "Noodle House Main",
+  });
+  const missing = await refusal(() => plan(base));
+  expect(missing.code).toBe("real-identity-missing");
+  // Plain words, naming each missing person, and never offering a TEST stand-in.
+  expect(missing.words).toContain("真实 Owner 的身份（--owner）");
+  expect(missing.words).toContain("独立批准人（--approver）");
+  expect(missing.words).toContain("不能用测试身份或测试批准代替");
+  const owner = uuidV7(NOW),
+    operator = uuidV7(NOW),
+    evidence = uuidV7(NOW);
+  const people = (who) => [
+    "--owner",
+    who.owner ?? owner,
+    "--operator",
+    who.operator ?? operator,
+    "--approver",
+    who.approver ?? APPROVER,
+    "--approval-evidence",
+    evidence,
+  ];
+  expect((await refusal(() => plan([...base, ...people({ owner: TEST_OWNER })]))).code).toBe(
+    "identity-is-test",
+  );
+  expect(
+    (
+      await refusal(() =>
+        plan([...base, ...people({ owner: "00000000-0000-7000-8000-000000000042" })]),
+      )
+    ).code,
+  ).toBe("identity-is-test");
+  expect((await refusal(() => plan([...base, ...people({ approver: operator })]))).code).toBe(
+    "approver-not-independent",
+  );
+  expect((await refusal(() => plan([...base, ...people({ approver: uuidV7(NOW) })]))).code).toBe(
+    "approver-not-trusted",
+  );
+  expect((await refusal(() => plan([...planArgs(real), ...people({})]))).code).toBe(
+    "name-labelled-test",
+  );
+  // Everything given: checked, then refused until Cognito, B2 and Stripe exist.
+  const gate = await refusal(() => plan([...base, ...people({})]));
+  expect(gate.code).toBe("real-opening-waits-on-external-gates");
+  expect(gate.words).toContain("Cognito");
+  expect(await exists(join(real.runtime, "merchant-openings"))).toBe(false);
+  // No TEST key may sit in a real merchant's role folder.
+  const keyed = await installation("Pilot", { testKeys: true });
+  expect(
+    (
+      await refusal(() =>
+        plan([
+          ...planArgs(keyed, [], { brand: "Noodle House", store: "Noodle House Main" }),
+          ...people({}),
+        ]),
+      )
+    ).code,
+  ).toBe("test-key-present");
+});
+
+it("DEC-MERCHANT-OPENING-COMMAND: a TEST merchant's plan records its inputs once and refuses different ones", async () => {
+  const test = await installation("InternalTest");
+  expect(
+    (
+      await refusal(() =>
+        plan(planArgs(test, [], { brand: "Noodle House", store: "Noodle House Main" })),
+      )
+    ).code,
+  ).toBe("name-not-labelled-test");
+  const planned = await plan(planArgs(test));
+  expect(planned).toMatchObject({ status: "Planned", mode: "Test", name: "noodle" });
+  expect(planned.steps.map((step) => step.step)).toEqual(OPENING_STEPS);
+  const file = join(test.runtime, "merchant-openings", "noodle", "opening.json");
+  expect((await stat(file)).mode & 0o777).toBe(0o600);
+  const opening = JSON.parse(await readFile(file, "utf8"));
+  // The TEST approver is the role trust files' one; the TEST people are generated.
+  expect(opening).toMatchObject({ approverActorReference: APPROVER, mode: "Test" });
+  expect(opening.ownerActorReference).not.toBe(opening.operatorActorReference);
+  expect(await plan(planArgs(test))).toMatchObject({ status: "AlreadyPlanned" });
+  expect(
+    (await refusal(() => plan(planArgs(test, [], { brand: "Other - not production" })))).code,
+  ).toBe("opening-differs");
+  const taken = await refusal(() => plan(planArgs(test).map((v) => (v === "noodle" ? "tea" : v))));
+  expect(taken.code).toBe("name-in-use");
+  expect(
+    (
+      await refusal(() =>
+        plan(
+          planArgs(test, ["--approver", uuidV7(NOW)]).map((v) => (v === "noodle" ? "noodle-2" : v)),
+        ),
+      )
+    ).code,
+  ).toBe("approver-not-trusted");
+});
+
+it("DEC-MERCHANT-OPENING-COMMAND: every step's command is one its own tool accepts", async () => {
+  const test = await installation("InternalTest");
+  await plan(planArgs(test));
+  const opening = JSON.parse(
+    await readFile(join(test.runtime, "merchant-openings", "noodle", "opening.json"), "utf8"),
+  );
+  const { merchantOpeningReferences } = await import("../../apps/api/dist/merchant-opening.js");
+  const references = merchantOpeningReferences(opening.operationReference);
+  for (const step of OPENING_STEPS) {
+    const { script, args } = stepCommand(step, {
+      opening,
+      runtime: test.runtime,
+      references,
+      now: NOW,
+      generate: () => uuidV7(NOW),
+    });
+    if (script === "pilot-internal-test-store-open.mjs") {
+      const parsed = parseStoreOpenArguments(args);
+      expect(parsed.merchantOperation ?? parsed.operationReference).toBe(
+        opening.operationReference,
+      );
+      if (step !== "merchant") expect(parsed.storeReference).toBe(references.storeReference);
+      expect(parsed.dryRun).toBe(step === "setup-rehearsal");
+    } else if (script === "store-role-provisioning.mjs") {
+      const { get } = parseStoreRoleCommand(args);
+      if (step.endsWith("prepare")) expect(get("--owner-actor")).toBe(opening.ownerActorReference);
+    } else if (script === "brand-role-provisioning.mjs") {
+      const { get } = parseBrandRoleCommand(args);
+      if (step.endsWith("sign")) expect(get("--private-key")).toMatch(/approver-test-only\.pem$/u);
+    } else {
+      const parsed = parseWorkflowArguments(args);
+      expect(parsed).toMatchObject({
+        storeReference: references.storeReference,
+        approvedByReference: APPROVER,
+        runtimeEnvironment: "InternalTest",
+      });
+      expect(parsed.output.startsWith(join(test.runtime, "stores", "noodle"))).toBe(true);
+    }
+  }
+});
+
+it("DEC-MERCHANT-OPENING-COMMAND: an interrupted opening resumes where it stopped, its progress only appended", async () => {
+  const test = await installation("InternalTest");
+  await plan(planArgs(test));
+  const folder = join(test.runtime, "merchant-openings", "noodle");
+  const ran = [];
+  let failAt = "directory",
+    taxReady = false;
+  const exec = vi.fn(async ({ script, args }) => {
+    const step = script.startsWith("workflow")
+      ? "workflow-" + args[args.indexOf("--workflow") + 1]
+      : script === "pilot-internal-test-store-open.mjs"
+        ? args.includes("--dry-run")
+          ? "setup-rehearsal"
+          : args[0]
+        : (script.startsWith("store") ? "store-roles-" : "brand-roles-") + args[0];
+    ran.push(step);
+    if (step === failAt) return { code: 1, stdout: "", stderr: "connect ECONNREFUSED\n" };
+    if (step === "tax" && !taxReady)
+      return {
+        code: 1,
+        stdout: "",
+        stderr:
+          "PILOT_INTERNAL_TEST_STORE_OPEN_UNAVAILABLE (store-address-not-set-in-store-setup): …\n",
+      };
+    return { code: 0, stdout: JSON.stringify({ status: "Opened" }), stderr: "" };
+  });
+  const run = (dryRun = false) =>
+    runCommand(
+      parseMerchantOpeningArguments([
+        "run",
+        test.runtime,
+        "--name",
+        "noodle",
+        ...(dryRun ? ["--dry-run"] : []),
+      ]),
+      { exec, now: () => NOW, generate: () => uuidV7(NOW), report: () => undefined },
+    );
+  // A rehearsal runs nothing and records nothing.
+  const rehearsal = await run(true);
+  expect(rehearsal.status).toBe("DryRun");
+  expect(rehearsal.steps.every((step) => step.state === "WouldRun")).toBe(true);
+  expect(exec).not.toHaveBeenCalled();
+  expect(await exists(join(folder, "progress.jsonl"))).toBe(false);
+
+  const stopped = await run();
+  expect(stopped).toMatchObject({ status: "Stopped", step: "directory" });
+  // A failure without a refusal reads as a failure, not as a refusal.
+  expect(stopped.words).toContain("没有给出拒绝原因");
+  const index = OPENING_STEPS.indexOf("directory");
+  expect([...(await readProgress(folder)).keys()]).toEqual(OPENING_STEPS.slice(0, index));
+  const before = await readFile(join(folder, "progress.jsonl"), "utf8");
+
+  failAt = undefined;
+  ran.length = 0;
+  const waiting = await run();
+  expect(waiting).toMatchObject({ status: "Waiting", step: "tax" });
+  expect(waiting.words).toContain("保存我的资料");
+  // Nothing finished is run again.
+  expect(ran).toEqual(OPENING_STEPS.slice(index));
+  const after = await readFile(join(folder, "progress.jsonl"), "utf8");
+  expect(after.startsWith(before)).toBe(true);
+
+  taxReady = true;
+  ran.length = 0;
+  const opened = await run();
+  expect(opened.status).toBe("Opened");
+  expect(ran).toEqual(["tax"]);
+  expect((await readFile(join(folder, "progress.jsonl"), "utf8")).startsWith(after)).toBe(true);
+  expect([...(await readProgress(folder)).keys()]).toEqual(OPENING_STEPS);
+  // The progress names steps, statuses, codes and the operator account, nothing else.
+  for (const line of (await readFile(join(folder, "progress.jsonl"), "utf8")).trim().split("\n"))
+    expect(Object.keys(JSON.parse(line)).sort()).toEqual(
+      expect.arrayContaining(["at", "by", "outcome", "step"]),
+    );
+  expect(await run()).toMatchObject({ status: "Opened" });
+  expect(ran).toEqual(["tax"]);
+});
+
+it("DEC-MERCHANT-OPENING-COMMAND: run refuses without a plan, and finds its own earlier result", async () => {
+  const test = await installation("InternalTest");
+  const run = () =>
+    runCommand(parseMerchantOpeningArguments(["run", test.runtime, "--name", "noodle"]), {
+      exec: async () => ({ code: 0, stdout: "{}", stderr: "" }),
+      report: () => undefined,
+    });
+  expect((await refusal(run)).code).toBe("not-planned");
+  expect(
+    outcomeOf("setup", {
+      code: 1,
+      stdout: "",
+      stderr: "PILOT_INTERNAL_TEST_STORE_OPEN_UNAVAILABLE (store-already-set-up): …",
+    }),
+  ).toEqual({ outcome: "Done", status: "AlreadySetUp" });
+  expect(
+    outcomeOf("workflow-OrderFulfillmentPickup", {
+      code: 1,
+      stdout: "",
+      stderr: "WORKFLOW_RELEASE_BINDING_CONFLICT\n",
+    }),
+  ).toMatchObject({ outcome: "Stop", code: "WORKFLOW_RELEASE_BINDING_CONFLICT" });
+  expect(() => parseMerchantOpeningArguments(["run", test.runtime, "--name", "../x"])).toThrow(
+    MerchantOpeningRefusal,
+  );
+});
