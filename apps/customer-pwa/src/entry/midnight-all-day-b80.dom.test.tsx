@@ -9,8 +9,8 @@ import { reopensAtMidnight } from "../store/store-hours-text.js";
 import {
   EntryContextPage,
   EntryContextView,
+  midnightRecheckDelaysMs,
   midnightRecheckLimit,
-  midnightRecheckMs,
 } from "./EntryContextPage.js";
 import type {
   CustomerEntryClient,
@@ -147,8 +147,14 @@ it.each(["23:59:59", "23:59:00"])(
     });
     expect(page.textContent).not.toContain("Closed now");
     expect(page.textContent).toContain("Checking this location");
+    // The 1 s gap of 23:59:59 is over by the first check, about 2 s after the scan.
     await act(async () => {
-      vi.advanceTimersByTime(midnightRecheckMs);
+      vi.advanceTimersByTime(1_999);
+    });
+    await settle();
+    expect(retry).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(1);
     });
     await settle();
     expect(retry).toHaveBeenCalledTimes(1);
@@ -164,13 +170,30 @@ it("a 24-hour Store still closed after its checks shows the closed page, without
     start: vi.fn(async () => closedAtMidnight()),
     retry,
   });
-  for (let i = 0; i < midnightRecheckLimit + 3; i++) {
+  const at: number[] = [];
+  retry.mockImplementation(async () => {
+    at.push(Date.now() - scannedAt);
+    return closedAtMidnight();
+  });
+  const scannedAt = Date.now();
+  // Ten minutes, a second at a time: the checks back off and then stop.
+  for (let second = 0; second < 600; second++) {
     await act(async () => {
-      vi.advanceTimersByTime(midnightRecheckMs);
+      vi.advanceTimersByTime(1_000);
     });
     await settle();
+    if (at.length < midnightRecheckLimit) expect(page.textContent).not.toContain("Closed now");
   }
   expect(retry).toHaveBeenCalledTimes(midnightRecheckLimit);
+  // Every check is a full entry on the Store's guest-entry budget: no more per phone in ten
+  // minutes than the table page's own entry re-checks (6), the first about 2 s after the scan
+  // and the last past the 60 s gap of 23:59.
+  expect(midnightRecheckLimit).toBeLessThanOrEqual(6);
+  expect(at[0]).toBe(2_000);
+  expect(at.at(-1)).toBeGreaterThan(60_000);
+  for (const [i, ms] of at.slice(1).entries())
+    expect(ms - (at[i] ?? 0)).toBeGreaterThanOrEqual(2_000);
+  expect(at.at(-1)).toBe(midnightRecheckDelaysMs.reduce((sum, ms) => sum + ms, 0));
   expect(page.textContent).toContain("Closed now");
   expect(page.textContent).toContain("Opens tomorrow at");
   expect(page.textContent).not.toContain("Open 24 hours");

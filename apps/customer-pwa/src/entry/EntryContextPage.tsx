@@ -120,9 +120,16 @@ export function entryClock(value: string): string {
   return formatStoreLocalTime(value);
 }
 
-/** Batch 80 (polish 85): how often, and how many times, a 24-hour Store's midnight is re-asked. */
-export const midnightRecheckMs = 3_000;
-export const midnightRecheckLimit = 25;
+/**
+ * Batch 80 (polish 85): when a 24-hour Store's midnight is asked again (milliseconds before each
+ * check). Each check is a full entry and counts against the Store's guest-entry budget (see
+ * table-open-recheck.ts), so a phone asks at most 6 times: about 2 s after the scan (the 1 s gap of
+ * 23:59:59), then at about 10, 20, 30, 45 and 65 s (past the 60 s gap of 23:59).
+ */
+export const midnightRecheckDelaysMs: readonly number[] = Object.freeze([
+  2_000, 8_000, 10_000, 10_000, 15_000, 20_000,
+]);
+export const midnightRecheckLimit = midnightRecheckDelaysMs.length;
 const checkingState: CustomerEntryScreenState = Object.freeze({ kind: "Loading" });
 
 export function EntryContextPage({
@@ -467,7 +474,7 @@ export function EntryContextPage({
   };
   // Batch 80 (polish 85, v15 b78 live): a Store open 24 hours reads closed for the minute its
   // hours leave before midnight. Then the scan is asked again by itself (the page says it is
-  // checking), never "Closed now"; after about 75 seconds still closed, the closed page shows.
+  // checking), never "Closed now"; after about 65 seconds still closed, the closed page shows.
   const midnightGap =
     state.kind === "NotAccepting" &&
     !state.paused &&
@@ -488,7 +495,7 @@ export function EntryContextPage({
     const timer = setTimeout(() => {
       setMidnightChecks((count) => count + 1);
       void runCurrent.current?.("retry");
-    }, midnightRecheckMs);
+    }, midnightRecheckDelaysMs[midnightChecks]);
     return () => clearTimeout(timer);
   }, [midnightGap, midnightChecks]);
   useEffect(() => {
