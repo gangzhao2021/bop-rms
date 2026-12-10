@@ -350,3 +350,32 @@ it("batch 33: a waiting check of a Store not served now keeps nothing (only the 
     setCookie: null,
   });
 });
+
+it("batch 81: every Store's guest records are read at once, never one Store after another", async () => {
+  let release;
+  const slow = new Promise((resolve) => (release = resolve));
+  const asked = [];
+  const storeOf = createCustomerStoreRouting({
+    stores: [store(1, 1), store(2, 2, ["2:" + credential]), store(3, 3)],
+    createSessions: (transactions, scope) => ({
+      resolve: async (selector) => {
+        asked.push(scope.storeReference);
+        // The first Store is slow to answer (and has no such visit).
+        if (scope.storeReference === ref(1)) await slow;
+        return transactions.sessions.includes(selector) ? {} : null;
+      },
+    }),
+  });
+  const cart = { method: "GET", url: "/bff/customer/cart", cookie: cookieOf(credential) };
+  const pending = storeOf(cart);
+  try {
+    // Every Store is asked before the slow one has answered.
+    await vi.waitFor(() => expect(asked).toEqual([ref(1), ref(2), ref(3)]), { timeout: 500 });
+  } finally {
+    release();
+  }
+  expect((await pending)?.storeReference).toBe(ref(2));
+  // Remembered: the next request reads nothing.
+  expect((await storeOf(cart))?.storeReference).toBe(ref(2));
+  expect(asked).toHaveLength(3);
+});

@@ -19,7 +19,7 @@ import { createPostgresGuestSessionEntryStore } from "../../packages/bop/identit
  *   Store (which would refuse the code and lose the guest's place) nor "scan the code";
  * - every other guest request: the Store whose own records hold the guest's Session (the guest
  *   cookie, hashed with the installation's guest key, looked up through Identity's Store-scoped
- *   owner read in each Store in turn; a found answer is remembered for that Session);
+ *   owner read in every Store at once (batch 81); a found answer is remembered for that Session);
  * - otherwise (no Session, unknown token or reference): the installation's first Store, which
  *   answers as a single-Store installation would (a refusal for anything not its own). With Stores
  *   of more than one Tenant (DEC-MULTI-MERCHANT-ONE-INSTALLATION) no merchant answers for a request
@@ -226,9 +226,7 @@ export function createCustomerStoreRouting({
     const credential = guestCookie(cookie);
     if (credential === null) return nobody;
     // Each Store's own hash of the cookie, in its own records (merchants don't share a guest key).
-    // A Store whose records can't be read now is an outage, never "no Store has this visit": the
-    // guest is asked to try again (503), never shown an empty cart or told to scan.
-    let unreadable = false;
+    const asked = [];
     for (const { store, sessions } of owners) {
       let selector;
       try {
@@ -238,19 +236,26 @@ export function createCustomerStoreRouting({
       }
       const known = sessionStores.get(selector);
       if (known !== undefined) return known;
-      let found;
-      try {
-        found = await sessions.resolve(selector);
-      } catch {
-        unreadable = true;
-        continue;
-      }
-      if (found !== null) {
-        remember(selector, store);
-        return store;
-      }
+      asked.push({ store, sessions, selector });
     }
-    if (unreadable) throw new Error("CUSTOMER_STORE_UNAVAILABLE");
+    // Batch 81: every Store's records are read at once, so a guest at a busy installation waits
+    // for the slowest Store, never for every Store in turn. The first Store (in stores.json order)
+    // that holds the Session is the guest's. A Store whose records can't be read now is an outage,
+    // never "no Store has this visit": the guest is asked to try again (503), never shown an empty
+    // cart or told to scan.
+    const answers = await Promise.allSettled(
+      asked.map(({ sessions, selector }) => sessions.resolve(selector)),
+    );
+    const found = answers.findIndex(
+      (answer) => answer.status === "fulfilled" && answer.value !== null,
+    );
+    if (found !== -1) {
+      const { store, selector } = asked[found];
+      remember(selector, store);
+      return store;
+    }
+    if (answers.some((answer) => answer.status === "rejected"))
+      throw new Error("CUSTOMER_STORE_UNAVAILABLE");
     return nobody;
   };
 }
