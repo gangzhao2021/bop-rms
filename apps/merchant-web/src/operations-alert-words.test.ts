@@ -62,6 +62,8 @@ const VARIANTS: Readonly<Record<string, readonly unknown[]>> = {
     },
     { services: ["unknown"] },
   ],
+  // Batch 81: the process the other Stores share, and several services.
+  "service.restarted": [{ services: ["store-workers"] }, { services: ["api", "store-workers"] }],
   "service.chores": [
     { services: ["business-worker:contactRetention"] },
     { services: ["business-worker:contactRetention", "business-worker:webhookEvidenceRetention"] },

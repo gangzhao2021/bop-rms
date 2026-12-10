@@ -371,6 +371,20 @@ export const ALERT_CATALOG = Object.freeze({
     merchantAction: (p) => notRunningSteps(p.services),
     runbook: "alert-service-not-running",
   },
+  // Batch 81 (shared-process-resilience): a service that stopped by itself and that the
+  // supervisor started again (the process the other Stores share above all). It fixed itself, so
+  // it is a warning on the root board only, for 30 minutes: BOP must still find out why. Nothing for
+  // a restaurant to do, so it is never on a Store's board.
+  "service.restarted": {
+    severity: "warning",
+    raiseAfterMs: 0,
+    title: () => "A background service restarted by itself",
+    summary: (p) =>
+      `${list(p.services)} stopped unexpectedly and was started again automatically. Work that was waiting is picked up again.`,
+    action: () =>
+      "BOP support: find out why it stopped (its output just before the restart names the code) and fix the cause today. The restaurants have nothing to do.",
+    runbook: "alert-service-attention",
+  },
   // On a Store's board when only its clean-up chores keep failing. BOP's alone: the merchant can do
   // nothing about it and no order, guest or payment is affected, so it is not on their Home.
   "service.chores": {
@@ -944,6 +958,11 @@ export function evaluateAlertConditions(observations, thresholds = DEFAULT_THRES
           [...supervisor.attention, ...(supervisor.notRunning ?? [])]
         : supervisor.attention.filter((entry) => !String(entry).startsWith("stores/"));
     if (own.length > 0) raise("service.attention", { services: [...own].sort() });
+    // Batch 81: a service the supervisor started again after it stopped by itself.
+    const restarted = (supervisor.restarted ?? []).filter(
+      (entry) => !String(entry).startsWith("stores/"),
+    );
+    if (restarted.length > 0) raise("service.restarted", { services: [...restarted].sort() });
   }
 
   evaluateBusinessConditions(observations.business, { raise, unreadable, thresholds });

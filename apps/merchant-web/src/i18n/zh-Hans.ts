@@ -6372,6 +6372,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Background services are not being watched": "后台服务无人监控",
   "A background service needs a person": "有后台服务需要人工处理",
   "A clean-up task keeps failing": "有清理任务一直出错",
+  "A background service restarted by itself": "有后台服务意外停止，已自动重启",
   "Some background jobs are not running": "部分后台任务没有在运行",
   "Some background jobs for this Store are not running: {work} may be late. Support has been told.":
     "本店部分后台任务没有在运行：{work}可能会延迟。已通知 BOP 支持。",
@@ -8200,6 +8201,8 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "如果员工页面还能用，就暂停线上点单。继续用店里自己的收银机或纸单点单，用刷卡机收款。请 BOP 技术支持重启门店系统。",
   "BOP support: find out why the named task failed and restart it today. Orders, guests and payments are not affected, but customer contacts or old card payment messages are kept past their deletion date until it runs.":
     "BOP 技术支持：查明出错任务失败的原因，今天内重启。订单、客人和付款不受影响，但在它恢复之前，客人联系方式或旧的刷卡付款消息会超过删除期限仍被保留。",
+  "BOP support: find out why it stopped (its output just before the restart names the code) and fix the cause today. The restaurants have nothing to do.":
+    "BOP 技术支持：查明它停止的原因（重启前的输出写着错误代码），今天内修好。餐厅不需要做什么。",
   "Some background work has stopped. Check Orders and Exceptions for waiting work; BOP support has to restart it.":
     "部分后台工作已停止。请到“订单”和“异常”页查看有没有待处理的工作；需要 BOP 技术支持重启。",
   "Background work": "后台工作",
@@ -8396,6 +8399,8 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "The part of the system that watches background work last reported {duration} ago. Background work (kitchen updates, payment checks, refunds) may have stopped.":
     "负责看管后台工作的部分上次回报是在{duration}前。后台工作（厨房更新、付款核对、退款）可能已经停了。",
   "{names} has kept failing and will not fix itself.": "{names}一直出错，不会自行恢复。",
+  "{names} stopped unexpectedly and was started again automatically. Work that was waiting is picked up again.":
+    "{names}意外停止，已自动重新启动。等待中的工作会接着处理。",
   "{names} have kept failing and will not fix themselves.": "{names}一直出错，不会自行恢复。",
   "{count} updates (such as a payment result or an order change) could not be processed after automatic retries (oldest {duration} ago). Paid orders may look unpaid, not reach the kitchen, or not show as ready for pickup after the kitchen finished them.":
     "有 {count} 条更新（比如付款结果或订单变更）自动重试后仍未处理成功（最早的在{duration}前）。已付款的订单可能显示未付款、没有送到厨房，或厨房做好后没有显示可取餐。",

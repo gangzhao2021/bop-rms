@@ -289,6 +289,8 @@ describe("a merchant's projection of its own board", () => {
     const bopOnly = [
       "supervisor.silent",
       "service.chores",
+      // Batch 81: a service the supervisor started again; nothing for a restaurant to do.
+      "service.restarted",
       "backup.failed",
       "backup.stale",
       "backup.restore_check",

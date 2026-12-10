@@ -19,6 +19,7 @@ export const operationsAlertKeys = Object.freeze([
   "supervisor.silent",
   "service.attention",
   "service.chores",
+  "service.restarted",
   "service.not_running",
   "payment.updates",
   "updates.retrying",

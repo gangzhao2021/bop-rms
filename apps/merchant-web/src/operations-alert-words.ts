@@ -155,6 +155,11 @@ export function alertAction(english: string): string {
       t(
         "BOP support: find out why the named task failed and restart it today. Orders, guests and payments are not affected, but customer contacts or old card payment messages are kept past their deletion date until it runs.",
       ),
+    // Batch 81: BOP's own step after the supervisor started a service again.
+    "BOP support: find out why it stopped (its output just before the restart names the code) and fix the cause today. The restaurants have nothing to do.":
+      t(
+        "BOP support: find out why it stopped (its output just before the restart names the code) and fix the cause today. The restaurants have nothing to do.",
+      ),
     "Some background work has stopped. Check Orders and Exceptions for waiting work; BOP support has to restart it.":
       t(
         "Some background work has stopped. Check Orders and Exceptions for waiting work; BOP support has to restart it.",
@@ -458,6 +463,15 @@ const SUMMARY_RULES: readonly (readonly [RegExp, (match: Match) => string])[] = 
       t(
         "Some background jobs for this Store are not running: {work} may be late. Support has been told.",
         { work: lateWork(m[1] as string) },
+      ),
+  ],
+  // Batch 81: a service the supervisor started again after it stopped by itself.
+  [
+    /^(.+) stopped unexpectedly and was started again automatically\. Work that was waiting is picked up again\.$/u,
+    (m) =>
+      t(
+        "{names} stopped unexpectedly and was started again automatically. Work that was waiting is picked up again.",
+        { names: serviceList(m[1] as string) },
       ),
   ],
   [

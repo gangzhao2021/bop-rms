@@ -1716,6 +1716,8 @@ describe("a Store's own conditions", () => {
       "service.attention": { sent: true, stays: true },
       "service.chores": { sent: true, stays: true },
       "service.not_running": { sent: true, stays: true },
+      // Batch 81: root board only; it fixed itself, so it is never held unread.
+      "service.restarted": { sent: false, stays: false },
       "payment.updates": { sent: true, stays: true },
       "updates.retrying": { sent: true, stays: true },
       "receipts.template": { sent: true, stays: true },
@@ -1789,4 +1791,55 @@ it("names the member points sweep of the table follow-ups in plain words", () =>
   expect(describeAttention("dining-exception-worker:memberPoints")).toBe(
     "Table service follow-ups (member points after refunds and expiry)",
   );
+});
+
+// Batch 81 (shared-process-resilience): the shared process crashing and coming back by itself was
+// on no board; BOP now reads it on the root board, and no restaurant's Home says anything.
+describe("a service the supervisor started again", () => {
+  const restarted = (services) => ({
+    maintenance: false,
+    reportAgeMs: 1000,
+    attention: [],
+    notRunning: [],
+    restarted: services,
+  });
+  it("is a warning on the root board, naming it, and never on a Store's own board", () => {
+    const o = healthy();
+    o.supervisor = restarted(["store-workers"]);
+    const conditions = evaluateAlertConditions(o);
+    expect(keys(conditions)).toEqual(["service.restarted"]);
+    expect(conditions.get("service.restarted")).toEqual({
+      severity: "warning",
+      params: { services: ["store-workers"] },
+    });
+    const text = renderAlert("service.restarted", { services: ["store-workers"] });
+    expect(text.title).toBe("A background service restarted by itself");
+    expect(text.summary).toBe(
+      "Background work of the other Stores stopped unexpectedly and was started again automatically. Work that was waiting is picked up again.",
+    );
+    const store = {
+      now: T0,
+      store: "tea",
+      probes: healthy().probes,
+      supervisor: restarted(["store-workers"]),
+      business: healthy().business,
+      installation: { validUntil: new Date(T0 + 30 * 86400_000).toISOString() },
+    };
+    expect(keys(evaluateStoreConditions(store))).toEqual([]);
+  });
+  it("clears once the supervisor stops naming it", () => {
+    const o = healthy();
+    o.supervisor = restarted(["store-workers"]);
+    let step = advanceAlertState(emptyAlertState(), evaluateAlertConditions(o), T0);
+    expect(step.notifications.map((n) => [n.kind, n.key])).toEqual([
+      ["raised", "service.restarted"],
+    ]);
+    o.supervisor = restarted([]);
+    step = advanceAlertState(step.state, evaluateAlertConditions(o), T0 + MIN);
+    expect(step.notifications).toEqual([]);
+    step = advanceAlertState(step.state, evaluateAlertConditions(o), T0 + 4 * MIN);
+    expect(step.notifications.map((n) => [n.kind, n.key])).toEqual([
+      ["cleared", "service.restarted"],
+    ]);
+  });
 });
