@@ -3053,7 +3053,11 @@ the merchant's receipt). Keep the manifest: retiring needs it.
 Refusals: `not-paused`, `paused-too-recently` (says when), `open-tables` (which Store, how many),
 `open-orders` (which Store, how many: a pickup accepted and not handed over, cancelled or closed as
 not collected, or a paid round staff never accepted), `refunds-in-progress` (which Store, how many: a
-refund request no one approved or declined, or one the payment provider has not answered yet),
+refund request no one approved or declined, a card of a split refund not sent yet, one the payment
+provider has not answered yet, a refund Payment owes for a cancelled or unfulfillable paid order
+that is not confirmed yet, or a round staff cancelled that was paid on the card machine or in cash
+and whose refund staff have not recorded; not covered: the card-machine or cash refund owed when
+staff cancel only some dishes, or when a card-machine order could not be made),
 `export-missing`, `export-mismatch` (use the manifest that export wrote, unchanged),
 `export-stale` (that export was made before this pause; export again),
 `confirm-mismatch` (says the code), `installation-merchant`, `database-mismatch`; for export also
