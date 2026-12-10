@@ -2965,6 +2965,77 @@ They then sign in at `/internal-test/support`. `end --actor <reference> --reason
 access at once. The wording in the service agreement is an Owner fact and an external gate: the
 product shows a line labelled TEST ONLY.
 
+## Exporting and retiring one merchant (WP-2423 item 13 ②)
+
+Decision: [DEC-MERCHANT-DATA-EXPORT-RETIRE](../spec/design/merchant-data-export-retire.md)
+(coordinator decision, Owner may overrule). BOP's operator runs these on the host with the
+migration credentials, like a backup or a restore. Nothing here deletes an order, payment, refund,
+settlement, receipt or audit record.
+
+**What is normal:** `export` prints `"status": "Exported"`, the archive and manifest paths and the
+manifest's SHA-256; `retire` without `--apply` prints `"status": "Planned"` and the counts it would
+change; with `--apply` it prints `"status": "Retired"`; run again it prints `"AlreadyRetired"`. A
+refusal starts `PILOT_MERCHANT_DATA_REFUSED (<reason>)` with what to do first (exit 2); an outage
+starts `PILOT_MERCHANT_DATA_UNAVAILABLE` (exit 1) and nothing was changed.
+
+### Export (whenever the merchant asks, and always before retiring)
+
+```bash
+node --import ./tooling/environment/register-workspace-typescript.mjs \
+  tooling/environment/pilot-merchant-data.mjs export <runtime> --store stores/<name> \
+  --database <db> --migration-env <file> --operator "<who>" --reason "<why>" --out <folder>
+```
+
+The merchant is the one in `stores/<name>`'s own runtime record (the installation's own merchant is
+refused). It writes `<code>-<time>.merchant-export.tar.enc` (encrypted with the off-site backup key,
+same format as the backups) and `<code>-<time>.merchant-export.manifest.json` (counts and SHA-256
+per table, no personal data), and records `MERCHANT_DATA_EXPORTED` in the merchant's audit. The
+archive holds one JSON Lines file per table, `manifest.json` and a Chinese/English `README.txt`. To
+hand it over, decrypt it:
+
+```bash
+node tooling/environment/pilot-ops.mjs decrypt-backup <runtime> <name>.merchant-export.tar.enc <dir>/<name>.merchant-export.tar
+```
+
+and deliver the `.tar` through the channel agreed with the merchant (external gate: the channel and
+the merchant's receipt). Keep the manifest: retiring needs it.
+
+### Retire (the merchant leaves BOP)
+
+1. Pause the merchant's new guests on the platform support page and tell the merchant: staff finish
+   the open orders, refunds and day end. Wait at least 24 hours.
+2. Export (above).
+3. Dry run, and read the counts:
+
+   ```bash
+   node --import ./tooling/environment/register-workspace-typescript.mjs \
+     tooling/environment/pilot-merchant-data.mjs retire <runtime> --store stores/<name> \
+     --database <db> --migration-env <file> --operator "<who>" --reason "<why>" \
+     --export-manifest <folder>/<name>.merchant-export.manifest.json
+   ```
+
+4. The same command with `--apply --confirm <BRAND CODE>`.
+
+Refusals: `not-paused`, `paused-too-recently` (says when), `open-tables` (which Store, how many),
+`export-missing`, `export-mismatch` (use the manifest that export wrote, unchanged),
+`confirm-mismatch` (says the code), `installation-merchant`, `database-mismatch`.
+
+In one transaction it removes the guests' pickup contacts and receipt emails (evidence
+`MERCHANT_RETIRED`), lets every member leave (phone, member sessions and codes deleted, balance
+forfeited on the ledger), ends active guest visits, ends every membership and Store place, replaces
+staff names with “已删除的员工” (with evidence), clears PINs, revokes tablets and pending
+invitations, ends the Stores' tablet sign-ins, archives every Store and the Brand (terminal), and
+records `MERCHANT_RETIRED` with the counts and the retention date. Orders, payments, refunds,
+settlements, receipts, tax, menu, Store records and audit stay until 31 December of the seventh year
+after (printed as `retentionUntil`); `export` still reads them, for example for a CRA review.
+
+5. Afterwards: remove `stores/<name>` from `stores.json` (leave the directory; backups keep covering
+   it), tell the merchant it is done, and remind them to close their Stripe account themselves;
+   refunds or disputes after this are handled in the payment provider's own dashboard, cash ones
+   on paper.
+
+If the database or host fails during `retire`, nothing was committed: run it again (dry run first).
+
 ## Members and points (WP-2423 DEC-MEMBER-POINTS)
 
 Off until the Owner turns on `Points for guests` in Store features. Rules, members (last four digits
