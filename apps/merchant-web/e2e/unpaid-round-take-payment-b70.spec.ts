@@ -215,6 +215,15 @@ for (const lang of ["en", "zh-Hans"] as const)
           : "Includes the $3.73 tip the guest chose on their phone.",
       ),
     ).toBeVisible();
+    // Batch 80 (item 83): the round's guidance says it was stopped; the form does not repeat it.
+    await expect(
+      page.getByText(
+        zh
+          ? "先不要制作：顾客的手机付款已停止，改在桌边收款，手机上没有扣款。"
+          : "Don't prepare it yet: the guest's phone payment was stopped so it can be taken at the table, and nothing was charged on it.",
+        { exact: false },
+      ),
+    ).toBeVisible();
     await expect(
       page.getByText(
         zh
@@ -222,7 +231,7 @@ for (const lang of ["en", "zh-Hans"] as const)
           : "The guest's phone payment is stopped and nothing was charged on it.",
         { exact: false },
       ),
-    ).toBeVisible();
+    ).toHaveCount(0);
     const record = page.getByRole("button", {
       name: zh ? /\$28\.59/u : "Paid on card machine · $28.59",
     });
