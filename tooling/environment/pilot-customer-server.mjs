@@ -566,7 +566,7 @@ export async function startInternalCustomerServer({
     const reportRouting = createMerchantRequestReporter({
       event: "PILOT_MERCHANT_STORE_ROUTING_UNAVAILABLE",
     });
-    // Made once, when another Store is first listed (a single Store never needs it).
+    // Made once, at the first staff request routed by its Session (a single Store never needs it).
     let resolveSessionStore = null;
     const retiredRouting = () => (retiredNow.size === 0 ? {} : { retiredPublicStores: retiredNow });
     // A request goes to the composition of the Store its Session is bound to (server-side).
@@ -574,7 +574,10 @@ export async function startInternalCustomerServer({
       createMerchantStoreRouting({
         primaryStoreReference: resources.scope.storeReference,
         routers,
-        resolve: (resolveSessionStore ??= createMerchantSessionStoreResolver(merchant.persistence)),
+        resolve: (sessionCookie) =>
+          (resolveSessionStore ??= createMerchantSessionStoreResolver(merchant.persistence))(
+            sessionCookie,
+          ),
         ...(merchant.bff.staffPin === undefined
           ? {}
           : { resolveDevice: merchant.bff.staffPin.storeOfDevice }),
@@ -591,10 +594,13 @@ export async function startInternalCustomerServer({
       if (served.length === 0) {
         routers.clear();
         ports.clear();
-        routers.set(resources.scope.storeReference, merchantRouter);
+        staffRoutes = merchantRouter;
         // Batch 81: another merchant's staff still holding a Session after their Store retired
         // never reach this Store's composition (MERCHANT_STORE_NOT_SERVED, no data).
-        staffRoutes = multiStoreNow ? staffRouting() : merchantRouter;
+        if (multiStoreNow) {
+          routers.set(resources.scope.storeReference, merchantRouter);
+          staffRoutes = staffRouting();
+        }
         customerStore = multiStoreNow
           ? createStoreRouting({
               stores: [routedStore(resources)],
