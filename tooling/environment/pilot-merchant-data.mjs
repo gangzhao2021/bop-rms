@@ -46,6 +46,8 @@ export const RETIRE_AFTER_PAUSE_MS = 24 * 60 * 60_000;
 const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const ROUTINE = /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\([a-z0-9_ ,.[\]]*\)$/u;
+/** The relative runtime path ops.json needs (`.local/pilot-v15`), as pilot-ops-config reads it. */
+const RUNTIME_PATH = /^\.local\/[a-z0-9][a-z0-9_-]{0,63}$/u;
 const SYSTEM_SCHEMAS = ["pg_catalog", "information_schema", "pg_toast", "public"];
 
 /** A plain refusal (the operator does something first) or an outage (nothing changed; retry). */
@@ -981,31 +983,68 @@ async function connect(envFile, database) {
   return client;
 }
 
+/**
+ * The export's ops.json and off-site key, read before anything connects. A wrong configuration
+ * (e.g. an absolute runtime path, which ops.json's backup.directory refuses) is a refusal naming
+ * the field, never a database error: nothing was read or changed.
+ */
+async function readExportKey(directory) {
+  const hint = RUNTIME_PATH.test(directory)
+    ? ""
+    : `运行目录要写相对路径 .local/<名称>（例如 .local/pilot-v15），不要写 ${directory}。`;
+  let config;
+  try {
+    config = await loadPilotOpsConfig(directory);
+  } catch (error) {
+    if (error?.message === "PILOT_OPS_CONFIG_INVALID")
+      return refuse(
+        "config-invalid",
+        `配置不对：ops.json 的 ${error.reason} 无效，什么都没有做。` + hint,
+        { field: error.reason },
+      );
+    if (error?.message === "PILOT_OPS_FILE_INVALID")
+      return refuse(
+        "config-invalid",
+        "ops.json 要是本用户自己的私有文件（权限 0600），什么都没有做。",
+        { field: "ops.json" },
+      );
+    throw error;
+  }
+  if (!config.backup?.offsite)
+    refuse(
+      "offsite-key-missing",
+      "这个安装还没有配置离站备份密钥（ops.json 的 backup.offsite）；导出包用同一把密钥加密。",
+    );
+  try {
+    return await readOffsiteKey(directory, config.backup.offsite.keyFile);
+  } catch {
+    return refuse(
+      "offsite-key-invalid",
+      `读不到离站备份密钥（ops.json 的 backup.offsite.keyFile），什么都没有做。` + hint,
+      { field: "backup.offsite.keyFile" },
+    );
+  }
+}
+
 export async function runMerchantDataCommand(options) {
   const merchant = await readMerchantOfStoreDirectory(
     options.directory,
     options.store,
     options.database,
   );
+  const key = options.command === "export" ? await readExportKey(options.directory) : null;
   const client = await connect(options.envFile, options.database);
   try {
-    if (options.command === "export") {
-      const config = await loadPilotOpsConfig(options.directory);
-      if (!config.backup?.offsite)
-        refuse(
-          "offsite-key-missing",
-          "这个安装还没有配置离站备份密钥（ops.json 的 backup.offsite）；导出包用同一把密钥加密。",
-        );
+    if (options.command === "export")
       return await exportMerchantData({
         client,
         role: merchantExportRoleName(options.database),
         merchant,
-        key: await readOffsiteKey(options.directory, config.backup.offsite.keyFile),
+        key,
         out: options.out,
         operator: options.operator,
         reason: options.reason,
       });
-    }
     return await retireMerchantData({
       client,
       role: merchantRetireRoleName(options.database),
@@ -1021,6 +1060,31 @@ export async function runMerchantDataCommand(options) {
   }
 }
 
+/**
+ * The one line the operator sees for a failure, and its exit code. Only a PostgreSQL error (a
+ * five-character SQLSTATE) is called a database error; anything else is unexpected and does not
+ * send the operator to the database log. Codes only, never values.
+ */
+export function describeMerchantDataFailure(error) {
+  if (error instanceof MerchantDataError)
+    return {
+      line:
+        (error.kind === "Refused"
+          ? "PILOT_MERCHANT_DATA_REFUSED"
+          : "PILOT_MERCHANT_DATA_UNAVAILABLE") + ` (${error.reason}) ${error.message}`,
+      exitCode: error.kind === "Refused" ? 2 : 1,
+    };
+  if (typeof error?.code === "string" && /^[0-9A-Z]{5}$/u.test(error.code))
+    return {
+      line: `PILOT_MERCHANT_DATA_UNAVAILABLE (database-error ${error.code}) 数据库出错，什么都没有改。稍后重试；仍然失败请查看数据库日志。`,
+      exitCode: 1,
+    };
+  return {
+    line: "PILOT_MERCHANT_DATA_UNAVAILABLE (unexpected) 命令意外中止，什么都没有改。检查命令和运行目录后重试。",
+    exitCode: 1,
+  };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     console.log(
@@ -1031,20 +1095,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ),
     );
   } catch (error) {
-    if (error instanceof MerchantDataError) {
-      console.error(
-        (error.kind === "Refused"
-          ? "PILOT_MERCHANT_DATA_REFUSED"
-          : "PILOT_MERCHANT_DATA_UNAVAILABLE") + ` (${error.reason}) ${error.message}`,
-      );
-      process.exitCode = error.kind === "Refused" ? 2 : 1;
-    } else {
-      // An unexpected failure: its database code only, never values. Nothing was committed.
-      const code = typeof error?.code === "string" ? error.code : "unexpected";
-      console.error(
-        `PILOT_MERCHANT_DATA_UNAVAILABLE (database-error ${code}) 数据库出错，什么都没有改。稍后重试；仍然失败请查看数据库日志。`,
-      );
-      process.exitCode = 1;
-    }
+    const { line, exitCode } = describeMerchantDataFailure(error);
+    console.error(line);
+    process.exitCode = exitCode;
   }
 }

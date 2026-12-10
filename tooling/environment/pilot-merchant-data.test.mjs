@@ -5,12 +5,14 @@ import path from "node:path";
 import { afterEach, describe, it } from "vitest";
 import {
   MerchantDataError,
+  describeMerchantDataFailure,
   merchantExportRoleName,
   merchantRecordsRetainedUntil,
   merchantRetireGrants,
   merchantRetireRoleName,
   parseMerchantDataArguments,
   readMerchantOfStoreDirectory,
+  runMerchantDataCommand,
 } from "./pilot-merchant-data.mjs";
 
 const common = [
@@ -184,5 +186,76 @@ describe("pilot-merchant-data merchant of a store directory", () => {
       readMerchantOfStoreDirectory(directory, "stores/none", "db"),
       refusal("store-not-found"),
     );
+  });
+});
+
+describe("pilot-merchant-data configuration refusals (WP-2423 polish item 89)", () => {
+  let root;
+  afterEach(async () => {
+    if (root) await rm(root, { recursive: true, force: true });
+  });
+  const ref = (n) => "0193d0a0-0000-7000-8000-" + n.toString(16).padStart(12, "0");
+  it("refuses an absolute runtime path as a configuration problem naming the field, before connecting", async () => {
+    // As on v15 with `/app/.local/pilot-v15`: ops.json's backup.directory needs `.local/<name>`.
+    root = await mkdtemp(path.join(tmpdir(), "merchant-data-config-"));
+    await writeFile(path.join(root, "installation.json"), JSON.stringify({ database: "db" }));
+    const profile = (n) =>
+      JSON.stringify({
+        binding: {
+          tenantReference: ref(n),
+          brandReference: ref(n + 1),
+          storeReference: ref(n + 2),
+        },
+      });
+    await writeFile(path.join(root, "internal-test-profile.json"), profile(1));
+    await mkdir(path.join(root, "stores", "tea"), { recursive: true });
+    await writeFile(path.join(root, "stores", "tea", "internal-test-profile.json"), profile(11));
+    await writeFile(
+      path.join(root, "ops.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        backup: {
+          role: "backup",
+          passwordFile: "backup-password",
+          timeZone: "America/Toronto",
+          localTime: "03:30",
+          offsite: { kind: "directory", keyFile: "offsite-key" },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const options = parseMerchantDataArguments([
+      "export",
+      root,
+      ...common.map((value) => (value === "bop_rms_pilot_v15" ? "db" : value)),
+      "--out",
+      path.join(root, "out"),
+    ]);
+    // The env file does not exist: reaching the connection would answer env-file-invalid.
+    const error = await runMerchantDataCommand(options).then(
+      () => assert.fail("export ran"),
+      (failure) => failure,
+    );
+    assert.ok(refusal("config-invalid")(error));
+    assert.equal(error.field, "backup.directory");
+    assert.match(error.message, /backup\.directory/u);
+    assert.match(error.message, /\.local\/<名称>/u);
+    const { line, exitCode } = describeMerchantDataFailure(error);
+    assert.equal(exitCode, 2);
+    assert.match(line, /^PILOT_MERCHANT_DATA_REFUSED \(config-invalid\) /u);
+    assert.doesNotMatch(line, /数据库/u);
+  });
+  it("calls only a PostgreSQL error a database error", () => {
+    const database = describeMerchantDataFailure(Object.assign(Error("x"), { code: "40001" }));
+    assert.match(database.line, /\(database-error 40001\) 数据库出错/u);
+    for (const other of [
+      Object.assign(Error("PILOT_OPS_SECRET_INVALID"), {}),
+      Object.assign(Error("no such file"), { code: "ENOENT" }),
+    ]) {
+      const { line, exitCode } = describeMerchantDataFailure(other);
+      assert.equal(exitCode, 1);
+      assert.match(line, /^PILOT_MERCHANT_DATA_UNAVAILABLE \(unexpected\) /u);
+      assert.doesNotMatch(line, /数据库|PILOT_OPS|ENOENT/u);
+    }
   });
 });

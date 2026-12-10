@@ -2976,14 +2976,26 @@ settlement, receipt or audit record.
 manifest's SHA-256; `retire` without `--apply` prints `"status": "Planned"` and the counts it would
 change; with `--apply` it prints `"status": "Retired"`; run again it prints `"AlreadyRetired"`. A
 refusal starts `PILOT_MERCHANT_DATA_REFUSED (<reason>)` with what to do first (exit 2); an outage
-starts `PILOT_MERCHANT_DATA_UNAVAILABLE` (exit 1) and nothing was changed.
+starts `PILOT_MERCHANT_DATA_UNAVAILABLE` (exit 1) and nothing was changed. A wrong configuration
+is a refusal, `PILOT_MERCHANT_DATA_REFUSED (config-invalid)`, naming the `ops.json` field; only a
+`(database-error <code>)` line points to the database log.
+
+On v15 the database and the runtime directory are reachable only inside the pilot container, so
+run every command below from the main checkout as written, with `PILOT_OFFSITE_DIR` set (compose
+refuses without it). Give the runtime as the relative path `.local/pilot-v15`, not
+`/app/.local/pilot-v15`: the off-site key settings in `ops.json` need `.local/<name>`, and an
+absolute path is refused as `config-invalid` (`backup.directory`). Paths are as the container sees
+them: `.local/merchant-exports` is `.local/pilot-runtime/merchant-exports` on the host.
 
 ### Export (whenever the merchant asks, and always before retiring)
 
 ```bash
-node --import ./tooling/environment/register-workspace-typescript.mjs \
-  tooling/environment/pilot-merchant-data.mjs export <runtime> --store stores/<name> \
-  --database <db> --migration-env <file> --operator "<who>" --reason "<why>" --out <folder>
+PILOT_UID=$(id -u) PILOT_GID=$(id -g) PILOT_RUNTIME_DIRECTORY=.local/pilot-v15 PILOT_OFFSITE_DIR=$HOME/bop-rms-pilot-offsite \
+  docker compose -f compose.pilot.yaml run --rm --no-deps -T -e NODE_ENV=development pilot \
+  node --import ./tooling/environment/register-workspace-typescript.mjs \
+  tooling/environment/pilot-merchant-data.mjs export .local/pilot-v15 --store stores/<name> \
+  --database bop_rms_pilot_v15 --migration-env .local/migrate-v14/migrate-v15.env \
+  --operator "<who>" --reason "<why>" --out .local/merchant-exports
 ```
 
 The merchant is the one in `stores/<name>`'s own runtime record (the installation's own merchant is
@@ -2994,7 +3006,10 @@ archive holds one JSON Lines file per table, `manifest.json` and a Chinese/Engli
 hand it over, decrypt it:
 
 ```bash
-node tooling/environment/pilot-ops.mjs decrypt-backup <runtime> <name>.merchant-export.tar.enc <dir>/<name>.merchant-export.tar
+PILOT_UID=$(id -u) PILOT_GID=$(id -g) PILOT_RUNTIME_DIRECTORY=.local/pilot-v15 PILOT_OFFSITE_DIR=$HOME/bop-rms-pilot-offsite \
+  docker compose -f compose.pilot.yaml run --rm --no-deps -T -e NODE_ENV=development pilot \
+  node tooling/environment/pilot-ops.mjs decrypt-backup .local/pilot-v15 \
+  .local/merchant-exports/<name>.merchant-export.tar.enc .local/merchant-exports/<name>.merchant-export.tar
 ```
 
 and deliver the `.tar` through the channel agreed with the merchant (external gate: the channel and
@@ -3009,18 +3024,33 @@ the merchant's receipt). Keep the manifest: retiring needs it.
 3. Dry run, and read the counts:
 
    ```bash
-   node --import ./tooling/environment/register-workspace-typescript.mjs \
-     tooling/environment/pilot-merchant-data.mjs retire <runtime> --store stores/<name> \
-     --database <db> --migration-env <file> --operator "<who>" --reason "<why>" \
-     --export-manifest <folder>/<name>.merchant-export.manifest.json
+   PILOT_UID=$(id -u) PILOT_GID=$(id -g) PILOT_RUNTIME_DIRECTORY=.local/pilot-v15 PILOT_OFFSITE_DIR=$HOME/bop-rms-pilot-offsite \
+     docker compose -f compose.pilot.yaml run --rm --no-deps -T -e NODE_ENV=development pilot \
+     node --import ./tooling/environment/register-workspace-typescript.mjs \
+     tooling/environment/pilot-merchant-data.mjs retire .local/pilot-v15 --store stores/<name> \
+     --database bop_rms_pilot_v15 --migration-env .local/migrate-v14/migrate-v15.env \
+     --operator "<who>" --reason "<why>" \
+     --export-manifest .local/merchant-exports/<name>.merchant-export.manifest.json
    ```
 
-4. The same command with `--apply --confirm <BRAND CODE>`.
+4. Retire for real:
+
+   ```bash
+   PILOT_UID=$(id -u) PILOT_GID=$(id -g) PILOT_RUNTIME_DIRECTORY=.local/pilot-v15 PILOT_OFFSITE_DIR=$HOME/bop-rms-pilot-offsite \
+     docker compose -f compose.pilot.yaml run --rm --no-deps -T -e NODE_ENV=development pilot \
+     node --import ./tooling/environment/register-workspace-typescript.mjs \
+     tooling/environment/pilot-merchant-data.mjs retire .local/pilot-v15 --store stores/<name> \
+     --database bop_rms_pilot_v15 --migration-env .local/migrate-v14/migrate-v15.env \
+     --operator "<who>" --reason "<why>" \
+     --export-manifest .local/merchant-exports/<name>.merchant-export.manifest.json \
+     --apply --confirm <BRAND CODE>
+   ```
 
 Refusals: `not-paused`, `paused-too-recently` (says when), `open-tables` (which Store, how many),
 `export-missing`, `export-mismatch` (use the manifest that export wrote, unchanged),
 `export-stale` (that export was made before this pause; export again),
-`confirm-mismatch` (says the code), `installation-merchant`, `database-mismatch`.
+`confirm-mismatch` (says the code), `installation-merchant`, `database-mismatch`; for export also
+`config-invalid` (names the `ops.json` field), `offsite-key-missing` and `offsite-key-invalid`.
 
 In one transaction it removes the guests' pickup contacts and receipt emails (evidence
 `MERCHANT_RETIRED`), lets every member leave (phone, member sessions and codes deleted, balance
