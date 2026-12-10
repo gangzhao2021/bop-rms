@@ -10,7 +10,8 @@ import {
   storeWorkerServices,
 } from "./pilot-recovery-sweep.mjs";
 import { readHostedStoreHealth, readHostedStoreLiveness } from "./pilot-workload-health.mjs";
-import { loadServedStoreDirectories } from "./pilot-served-stores.mjs";
+import { readServedStoresFile } from "./pilot-served-stores.mjs";
+import { createServedStoresReconciler } from "./pilot-served-stores-reload.mjs";
 import { admitConfiguredStores } from "./pilot-admitted-stores.mjs";
 import { parsePilotRuntimeDirectory } from "./pilot-service.mjs";
 import {
@@ -222,39 +223,77 @@ export function createPilotInstallationSweep({
   root = () => process.cwd(),
   readHealth = readHostedStoreHealth,
   readLiveness = readHostedStoreLiveness,
-  listStores = async () =>
-    loadServedStoreDirectories(path.join(await fs.realpath(process.cwd()), runtimeDirectory)),
+  // Batch 79 (store-hot-reload): the whole stores.json each sweep (a test may pass the served list).
+  listStores,
+  readStores = listStores === undefined
+    ? async () =>
+        readServedStoresFile(path.join(await fs.realpath(process.cwd()), runtimeDirectory))
+    : async () => {
+        const stores = await listStores();
+        return {
+          text: JSON.stringify(stores),
+          stores,
+          retired: [],
+          active: stores.map((relative, slot) => ({ relative, slot })),
+        };
+      },
   // WP-2423 (2026-11-02): which of them fit the database role's connections (a refused Store is
   // reported each sweep, so the operations monitor alerts on it, and its workers aren't started).
   admit = async (relatives) => admitConfiguredStores(runtimeDirectory, relatives),
   now = () => Date.now(),
   startingMs = HOSTED_STORE_STARTING_MS,
+  report = (line) => process.stderr.write(line),
 }) {
   // When the shared process (by pid) was first seen without a word about a Store's worker: never
   // dropped from the report, and never running on that silence.
   const unconfirmedSince = new Map();
   // DEC-MULTI-MERCHANT-ONE-INSTALLATION A5: the Stores after the first run in one process; each is
-  // still reported on its own, from its own health files. The Store list is read once per run.
-  let prepared = null;
+  // still reported on its own, from its own health files.
+  // Batch 79 (store-hot-reload): the list follows stores.json as the services do (the same
+  // validation and the same refusals, pilot-served-stores-reload): a Store opened while running is
+  // reported (and its shared process started if it is the first), a retired one no longer is. A
+  // file the services refuse is reported as `stores.json` needing a person, with the Stores
+  // already running still reported. The connection budget is read again only when the file changes.
+  let admission = { admitted: [], refused: [] };
+  const stores = createServedStoresReconciler({
+    directory: runtimeDirectory,
+    service: "supervisor",
+    read: readStores,
+    admit: async (relatives) => {
+      admission = await admit(relatives);
+      return admission.admitted;
+    },
+    attach: async () => true,
+    detach: async () => undefined,
+    report,
+    retryMs: 0,
+    announce: false,
+  });
+  let own = null,
+    hosting = false;
   const prepare = async () => {
-    if (prepared !== null) return prepared;
-    const { admitted, refused } = await admit(await listStores());
-    prepared = {
-      refused,
-      own: createSweep({
+    await stores.reconcile();
+    const admitted = stores.attached();
+    // Once the other Stores' shared process is needed it stays supervised (even with none left),
+    // so the list changing never stops or restarts a service.
+    if (own === null || (admitted.length > 0 && !hosting)) {
+      hosting ||= admitted.length > 0;
+      own = createSweep({
         runtimeDirectory,
-        ...(admitted.length === 0
-          ? {}
-          : { services: Object.freeze([...allServices, "store-workers"]) }),
+        ...(hosting ? { services: Object.freeze([...allServices, "store-workers"]) } : {}),
         workloadHealth: createPilotWorkloadHealthOptions(runtimeDirectory),
-      }),
+      });
+    }
+    return {
+      own,
       stores: admitted,
+      refused: admission.refused.filter((relative) => !admitted.includes(relative)),
+      listRefused: stores.refusal() !== null,
     };
-    return prepared;
   };
   return Object.freeze({
     async sweep(options) {
-      const { own, stores, refused } = await prepare();
+      const { own, stores, refused, listRefused } = await prepare();
       const services = [...(await own.sweep(options))];
       const host = services.find((entry) => entry.service === "store-workers");
       for (const relative of stores) {
@@ -302,6 +341,7 @@ export function createPilotInstallationSweep({
       }
       for (const relative of refused)
         services.push({ service: relative, state: "attention_required" });
+      if (listRefused) services.push({ service: "stores.json", state: "attention_required" });
       return services;
     },
   });

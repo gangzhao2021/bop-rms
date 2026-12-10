@@ -263,3 +263,98 @@ it("a running Store worker with a part that has no current health names that par
     attention: ["memberPoints"],
   });
 });
+
+const allRunning = async () =>
+  Object.fromEntries(
+    [
+      "business-worker",
+      "kitchen-queue-worker",
+      "reconciliation-worker",
+      "daily-settlement-worker",
+      "dining-exception-worker",
+    ].map((service) => [service, { state: "running", sinceMs: 0 }]),
+  );
+it("batch 79: a Store opened while running is supervised and reported, the first one starting the shared process", async () => {
+  const { mkdtemp, rename, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const { readServedStoresFile } = await import("./pilot-served-stores.mjs");
+  const directory = await mkdtemp(path.join(tmpdir(), "supervisor-reload-"));
+  const write = async (value) => {
+    await writeFile(path.join(directory, "stores.json.next"), value);
+    await rename(path.join(directory, "stores.json.next"), path.join(directory, "stores.json"));
+  };
+  try {
+    const created = [],
+      admitted = [],
+      report = [];
+    const sweep = createPilotInstallationSweep({
+      runtimeDirectory: ".local/pilot-v15",
+      createSweep: (options) => {
+        created.push(options.services);
+        return {
+          sweep: async () => [
+            { service: "api", state: "running", pid: 1 },
+            ...(options.services?.includes("store-workers")
+              ? [{ service: "store-workers", state: "running", pid: 42 }]
+              : []),
+          ],
+        };
+      },
+      root: () => "/app",
+      readStores: () => readServedStoresFile(directory),
+      admit: async (relatives) => {
+        admitted.push(relatives);
+        return { admitted: relatives, refused: [] };
+      },
+      readLiveness: allRunning,
+      readHealth: async () => ({}),
+      report: (line) => report.push(JSON.parse(line)),
+    });
+    // One Store: its own services only.
+    expect((await sweep.sweep({})).map((entry) => entry.service)).toEqual(["api"]);
+    expect(created).toEqual([undefined]);
+    // A new merchant's first Store: the shared process is supervised (started) and its workers
+    // are reported, without restarting anything else.
+    await write(JSON.stringify({ schemaVersion: 1, stores: ["stores/tea"] }));
+    const opened = await sweep.sweep({});
+    expect(created).toHaveLength(2);
+    expect(created[1]).toContain("store-workers");
+    expect(opened).toContainEqual({ service: "stores/tea:business-worker", state: "running" });
+    // The budget is read once per changed file, not every sweep.
+    await sweep.sweep({});
+    expect(admitted).toEqual([[], ["stores/tea"]]);
+    // A second Store: reported too, with the same shared process.
+    await write(JSON.stringify({ schemaVersion: 1, stores: ["stores/tea", "stores/hotpot"] }));
+    expect(await sweep.sweep({})).toContainEqual({
+      service: "stores/hotpot:kitchen-queue-worker",
+      state: "running",
+    });
+    expect(created).toHaveLength(2);
+    // A bad file: the running Stores are still reported, and the file needs a person.
+    await write('{"schemaVersion":1,"stores":["stores/tea"');
+    const refused = await sweep.sweep({});
+    expect(refused).toContainEqual({ service: "stores.json", state: "attention_required" });
+    expect(refused).toContainEqual({
+      service: "stores/hotpot:kitchen-queue-worker",
+      state: "running",
+    });
+    expect(report.map((line) => line.event)).toContain("PILOT_STORES_RELOAD_REFUSED");
+    // Retired: no longer reported; the shared process stays supervised for the others.
+    await write(
+      JSON.stringify({
+        schemaVersion: 1,
+        stores: ["stores/tea", "stores/hotpot"],
+        retired: ["stores/hotpot"],
+      }),
+    );
+    const retired = await sweep.sweep({});
+    expect(retired.some((entry) => entry.service.startsWith("stores/hotpot"))).toBe(false);
+    expect(retired.some((entry) => entry.service === "stores.json")).toBe(false);
+    expect(retired).toContainEqual({ service: "stores/tea:business-worker", state: "running" });
+    expect(retired).toContainEqual({ service: "store-workers", state: "running", pid: 42 });
+    expect(created).toHaveLength(2);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -283,3 +283,64 @@ it("every Store's liveness is written at start, before any worker has started, a
   expect(beat).toBeNull();
   await Promise.race([stopping, new Promise((r) => setTimeout(r, 20))]);
 });
+
+it("batch 79: a Store opened while running gets its workers; a retired one stops alone", async () => {
+  const log = [],
+    started = {};
+  const recorder = livenessRecorder();
+  const host = createStoreWorkersWorkload(
+    options(
+      {
+        "business-worker": async ({ directory, startRuntime }) => {
+          const made = workload(log, directory);
+          (started[directory] ??= []).push(made);
+          await startRuntime({ workload: made });
+        },
+      },
+      { stores: ["stores/a"], liveness: recorder.liveness },
+    ),
+  );
+  await host.start();
+  await settle(() => started["/install/stores/a"]?.length === 1);
+  // Opened: its workers start now, from its own directory, and it says so in its own file.
+  expect(host.addStore("stores/new")).toBe(true);
+  expect(host.addStore("stores/new")).toBe(false);
+  await settle(() => started["/install/stores/new"]?.length === 1);
+  expect(recorder.latest["/install/stores/new"]["business-worker"].state).toBe("running");
+  expect(host.stores()).toEqual(["stores/a", "stores/new"]);
+  // Retired: only its workers stop, and it is no longer published or restarted.
+  expect(await host.removeStore("stores/new")).toBe(true);
+  expect(started["/install/stores/new"][0].stop).toHaveBeenCalledOnce();
+  expect(started["/install/stores/a"][0].stop).not.toHaveBeenCalled();
+  expect(host.stores()).toEqual(["stores/a"]);
+  const writes = recorder.writes.length;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(recorder.writes.slice(writes)).not.toContain("/install/stores/new");
+  expect(started["/install/stores/new"]).toHaveLength(1);
+  expect(await host.removeStore("stores/new")).toBe(false);
+  await host.stop();
+  expect(started["/install/stores/a"][0].stop).toHaveBeenCalledOnce();
+  // Stopped: nothing more is opened.
+  expect(host.addStore("stores/late")).toBe(false);
+});
+
+it("batch 79: a Store listed before the start runs with the others", async () => {
+  const seen = [];
+  const host = createStoreWorkersWorkload(
+    options(
+      {
+        "kitchen-queue-worker": async ({ directory, startRuntime }) => {
+          seen.push(directory);
+          await startRuntime({ workload: workload([], directory) });
+        },
+      },
+      { stores: [] },
+    ),
+  );
+  host.addStore("stores/a");
+  expect(seen).toEqual([]);
+  await host.start();
+  await settle(() => seen.length === 1);
+  expect(seen).toEqual(["/install/stores/a"]);
+  await host.stop();
+});

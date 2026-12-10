@@ -4,7 +4,9 @@ import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { URL, fileURLToPath, pathToFileURL } from "node:url";
 import { startWorkerRuntime } from "../../apps/worker/dist/index.js";
-import { loadAdmittedServedStores } from "./pilot-admitted-stores.mjs";
+import { admitStoresIn } from "./pilot-admitted-stores.mjs";
+import { readServedStoresFile } from "./pilot-served-stores.mjs";
+import { createServedStoresReconciler, watchServedStores } from "./pilot-served-stores-reload.mjs";
 import { startConfiguredBusinessWorker } from "./pilot-business-worker.mjs";
 import { createBackgroundPilotResources } from "./pilot-configured-resources.mjs";
 import { startPilotDailySettlementWorker } from "./pilot-daily-settlement-worker.mjs";
@@ -84,33 +86,38 @@ export function createStoreWorkersWorkload({
 }) {
   const stopping = new globalThis.AbortController();
   const running = new Set();
-  const states = new Map(
-    stores.map((relative) => [
-      relative,
-      { write: liveness(path.join(directory, relative)), services: {} },
-    ]),
-  );
+  // Batch 79 (store-hot-reload): each Store's own stop, so one Store leaves service while the
+  // others keep running.
+  const createState = (relative) => ({
+    write: liveness(path.join(directory, relative)),
+    services: {},
+    stopping: new globalThis.AbortController(),
+    tasks: [],
+  });
+  const states = new Map(stores.map((relative) => [relative, createState(relative)]));
   const publish = (relative) => {
     const store = states.get(relative);
-    store.write({ ...store.services });
+    store?.write({ ...store.services });
   };
+  const ended = (store) => stopping.signal.aborted || store.stopping.signal.aborted;
   const mark = (relative, service, state) => {
-    if (stopping.signal.aborted) return;
     const store = states.get(relative);
+    if (store === undefined || ended(store)) return;
     if (store.services[service]?.state === state) return;
     store.services[service] = { state, since: new Date(now()).toISOString() };
     publish(relative);
   };
   let stopHeartbeat = () => undefined;
-  const pause = (ms) => wait(ms, undefined, { signal: stopping.signal }).catch(() => undefined);
+  const pause = (ms, signal) => wait(ms, undefined, { signal }).catch(() => undefined);
   let finished;
   const completion = new Promise((resolve) => {
     finished = resolve;
   });
-  async function supervise(relative, service, start) {
+  async function supervise(relative, service, start, store) {
     const storeDirectory = path.join(directory, relative);
     const details = { store: relative + ":" + service };
-    while (!stopping.signal.aborted) {
+    const signal = globalThis.AbortSignal.any([stopping.signal, store.stopping.signal]);
+    while (!signal.aborted) {
       let workload = null;
       // A worker's start reports its own failure on the process; this process keeps serving.
       const exitCode = process.exitCode;
@@ -128,7 +135,7 @@ export function createStoreWorkersWorkload({
       if (workload === null) {
         mark(relative, service, "down");
         report("STORE_WORKLOAD_START_UNAVAILABLE", Error("STORE_WORKLOAD_NOT_STARTED"), details);
-        await pause(restartMs);
+        await pause(restartMs, signal);
         continue;
       }
       running.add(workload);
@@ -137,7 +144,7 @@ export function createStoreWorkersWorkload({
         mark(relative, service, "running");
         await Promise.race([
           ...(workload.completion === undefined ? [] : [workload.completion]),
-          new Promise((resolve) => stopping.signal.addEventListener("abort", resolve)),
+          new Promise((resolve) => signal.addEventListener("abort", resolve)),
         ]);
       } catch (error) {
         report("STORE_WORKLOAD_FAILED", error, details);
@@ -145,44 +152,89 @@ export function createStoreWorkersWorkload({
       running.delete(workload);
       mark(relative, service, "down");
       await workload.stop().catch((error) => report("STORE_WORKLOAD_FAILED", error, details));
-      if (stopping.signal.aborted) break;
+      if (signal.aborted) break;
       report("STORE_WORKLOAD_FAILED", Error("STORE_WORKLOAD_ENDED"), details);
-      await pause(restartMs);
+      await pause(restartMs, signal);
     }
   }
-  const tasks = [];
+  let started = false;
+  const launch = (relative, store, offset = 0) => {
+    const at = new Date(now()).toISOString();
+    for (const service of Object.keys(services))
+      store.services[service] = { state: "starting", since: at };
+    publish(relative);
+    let order = offset;
+    for (const [service, start] of Object.entries(services)) {
+      const position = order++;
+      store.tasks.push(
+        pause(position * staggerMs, store.stopping.signal).then(() =>
+          ended(store) ? undefined : supervise(relative, service, start, store),
+        ),
+      );
+    }
+    return order;
+  };
   return Object.freeze({
     completion,
     async start() {
-      const at = new Date(now()).toISOString();
-      for (const [relative, store] of states) {
-        for (const service of Object.keys(services))
-          store.services[service] = { state: "starting", since: at };
-        publish(relative);
-      }
+      started = true;
       stopHeartbeat = repeat(() => {
         if (!stopping.signal.aborted) for (const relative of states.keys()) publish(relative);
       }, heartbeatMs);
       let order = 0;
-      for (const relative of stores)
-        for (const [service, start] of Object.entries(services)) {
-          const position = order++;
-          tasks.push(
-            pause(position * staggerMs).then(() =>
-              stopping.signal.aborted ? undefined : supervise(relative, service, start),
-            ),
-          );
-        }
+      for (const [relative, store] of states) order = launch(relative, store, order);
     },
+    /** Batch 79: a Store opened while running; its workers start now, the others carry on. */
+    addStore(relative) {
+      if (stopping.signal.aborted || states.has(relative)) return false;
+      const store = createState(relative);
+      states.set(relative, store);
+      if (started) launch(relative, store);
+      return true;
+    },
+    /** Batch 79: a Store no longer served; its workers stop cleanly, the others carry on. */
+    async removeStore(relative) {
+      const store = states.get(relative);
+      if (store === undefined) return false;
+      store.stopping.abort();
+      await Promise.allSettled(store.tasks);
+      states.delete(relative);
+      return true;
+    },
+    stores: () => Object.freeze([...states.keys()]),
     async stop() {
       stopping.abort();
       stopHeartbeat();
-      await Promise.allSettled(tasks);
+      await Promise.allSettled([...states.values()].flatMap((store) => store.tasks));
       finished("stopped");
     },
   });
 }
 
+/**
+ * Batch 79 (store-hot-reload): the shared process follows stores.json (pilot-served-stores-reload):
+ * a Store listed (and within the role's connections) gets its workers, a retired one has them
+ * stopped, the others are never touched; a bad file is refused and the running Stores kept.
+ */
+export function followServedStores({
+  directory,
+  workload,
+  file,
+  stores,
+  admit = (relatives) => admitStoresIn(directory, relatives),
+  watch = watchServedStores,
+  signal,
+}) {
+  const reconciler = createServedStoresReconciler({
+    directory,
+    service: "store-workers",
+    admit,
+    attach: async ({ relative }) => workload.addStore(relative),
+    detach: async ({ relative }) => workload.removeStore(relative),
+  });
+  reconciler.seed({ file, admitted: stores, started: stores });
+  return { reconciler, stop: watch(reconciler, { signal }) };
+}
 export function parseStoreWorkersArguments(args) {
   if (!Array.isArray(args) || args.length !== 1 || typeof args[0] !== "string")
     throw Error("STORE_WORKERS_ARGUMENT_INVALID");
@@ -195,12 +247,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       fileURLToPath(new URL("../../", import.meta.url)),
       runtimeDirectory,
     );
-    await startWorkerRuntime({
-      workload: createStoreWorkersWorkload({
-        directory,
-        stores: await loadAdmittedServedStores(directory),
-      }),
-    });
+    const file = await readServedStoresFile(directory);
+    const stores = await admitStoresIn(
+      directory,
+      file.active.map((entry) => entry.relative),
+    );
+    const workload = createStoreWorkersWorkload({ directory, stores });
+    await startWorkerRuntime({ workload });
+    // Batch 79 (store-hot-reload): a Store opened or retired in stores.json while running.
+    const following = new globalThis.AbortController();
+    void workload.completion.then(() => following.abort());
+    followServedStores({ directory, workload, file, stores, signal: following.signal });
   } catch (error) {
     reportUnexpected("STORE_WORKERS_START_UNAVAILABLE", error);
     console.error("STORE_WORKERS_START_UNAVAILABLE");
