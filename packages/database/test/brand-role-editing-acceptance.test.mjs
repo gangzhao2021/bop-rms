@@ -669,6 +669,29 @@ it("brand roles: edited by the Brand Owner at Brand scope, read-only to Store ro
         ),
         (error) => error.code === "42501",
       );
+
+      // ── (g) Batch 80 (v15 b79 live): a change to the description alone says so on Approvals,
+      // and that it is a Brand role, never just "adds 0, removes 0".
+      await send("ana", "Revise", reviewer, {
+        draft: {
+          displayName: "Tasting Panel",
+          description: "Tastes every new recipe before it is published",
+          actions: olderPreset,
+        },
+      });
+      await send("ana", "Submit", reviewer);
+      assert.deepEqual(
+        (await roles.waiting(as("lee"))).changes.map((change) => [
+          change.name,
+          change.action,
+          change.scope,
+          change.added,
+          change.removed,
+          change.nameChanged,
+          change.descriptionChanged,
+        ]),
+        [["Tasting Panel", "Approve", "Brand", 0, 0, false, true]],
+      );
     } finally {
       await admin.end().catch(() => undefined);
     }

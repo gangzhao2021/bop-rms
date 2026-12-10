@@ -495,13 +495,37 @@ describe("WP-2423 role administration authorization", () => {
       {
         roleReference: id(1),
         name: "Shift lead",
+        scope: "Store",
         added: 1,
         removed: 0,
+        nameChanged: false,
+        descriptionChanged: false,
         by: "Mia",
         at: record.changedAt,
         action: "Approve",
       },
     ]);
+  });
+  // Batch 80 (v15 b79 live): a description-only change said "adds 0, removes 0" and nothing else.
+  it("says when a waiting change alters only the name or description", async () => {
+    const f = setup();
+    const only = waitingChange(id(8));
+    const pending = {
+      ...only.record,
+      selections: [{ action: "ordering.order.read" }],
+      description: "Runs the floor at night",
+    };
+    d.list.mockResolvedValue([
+      roleView({ record: pending, opening: pending, effective: only.effective }),
+    ]);
+    const result = await f.service.waiting(f.input);
+    expect(result.changes[0]).toMatchObject({
+      scope: "Store",
+      added: 0,
+      removed: 0,
+      nameChanged: false,
+      descriptionChanged: true,
+    });
   });
   it("refuses to turn on an approved restore once BOP has changed the preset (check it again)", async () => {
     const f = setup();

@@ -176,6 +176,13 @@ export interface RoleChangeWaitingView {
   readonly name: string;
   readonly added: number;
   readonly removed: number;
+  /**
+   * Batch 80: where the role applies and whether the change renames it or rewrites its
+   * description. Undefined from an older server, which says only what it adds and removes.
+   */
+  readonly scope?: "Store" | "Brand";
+  readonly nameChanged?: boolean;
+  readonly descriptionChanged?: boolean;
   readonly by: string;
   readonly at: string;
   readonly action: "Approve" | "ApproveAlone" | "TurnOn";
@@ -421,21 +428,29 @@ export function parseRoleChangesWaiting(value: unknown): readonly RoleChangeWait
   when(input.sourceAsOf);
   return Object.freeze(
     (input.changes as unknown[]).map((item) => {
-      const entry = closed(item, [
-        "roleReference",
-        "name",
-        "added",
-        "removed",
-        "by",
-        "at",
-        "action",
-      ]);
+      const fields = ["roleReference", "name", "added", "removed", "by", "at", "action"];
+      const extended =
+        item !== null && typeof item === "object" && Object.hasOwn(item, "scope")
+          ? ["scope", "nameChanged", "descriptionChanged"]
+          : [];
+      const entry = closed(item, [...fields, ...extended]);
       if (!["Approve", "ApproveAlone", "TurnOn"].includes(String(entry.action))) invalid();
+      const flag = (value: unknown) => (typeof value === "boolean" ? value : invalid());
       return Object.freeze({
         roleReference: parseRoleAdministrationRouteReference(entry.roleReference),
         name: text(entry.name),
         added: count(entry.added),
         removed: count(entry.removed),
+        ...(extended.length === 0
+          ? {}
+          : {
+              scope:
+                entry.scope === "Store" || entry.scope === "Brand"
+                  ? (entry.scope as "Store" | "Brand")
+                  : invalid(),
+              nameChanged: flag(entry.nameChanged),
+              descriptionChanged: flag(entry.descriptionChanged),
+            }),
         by: typeof entry.by === "string" && entry.by.length <= 120 ? entry.by : invalid(),
         at: when(entry.at),
         action: entry.action as RoleChangeWaitingView["action"],

@@ -5747,6 +5747,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "counter-section-{sectionReference}": "counter-section-{sectionReference}",
   "declaration out of date — declare again under Allergens": '申报已过期 — 请在"过敏原"中重新申报',
   "description changed": "描述已更改",
+  "name changed": "名称已更改",
   "descriptions changed": "描述已更改",
   "different from the live Store": "与当前门店不同",
   "different from the live Store (see below)": "与当前门店不同（见下方）",

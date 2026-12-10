@@ -892,12 +892,19 @@ export function createMerchantRoleAdministration(options: {
                       ? ("TurnOn" as const)
                       : null;
               if (action === null) return [];
+              // Batch 80 (v15 b79 live): what else the change alters, and where it applies, so a
+              // description-only change to a Brand role does not read "adds 0, removes 0".
+              const held = role.effective;
               return [
                 {
                   roleReference: role.record.roleReference,
-                  name: (role.effective ?? role.record).displayName,
+                  name: (held ?? role.record).displayName,
+                  scope: level,
                   added: change.added.length,
                   removed: change.removed.length,
+                  nameChanged: held !== null && held.displayName !== change.record.displayName,
+                  descriptionChanged:
+                    held !== null && held.description !== change.record.description,
                   by: label(change.record.submittedByReference) ?? "",
                   at: change.record.changedAt,
                   action,

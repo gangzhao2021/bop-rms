@@ -1010,6 +1010,21 @@ export function useRoleChangesWaiting(
   return read;
 }
 /**
+ * Batch 80 (v15 b79 live): what a waiting role change alters. Permissions it adds or removes, and
+ * whether it renames the role or rewrites its description, so a description-only change does not
+ * read "adds 0, removes 0".
+ */
+export function roleChangeWaitingSummary(item: RoleChangeWaitingView): string {
+  const parts = [
+    ...(item.added > 0 || item.removed > 0 || (!item.nameChanged && !item.descriptionChanged)
+      ? [t("adds {added}, removes {removed}", { added: item.added, removed: item.removed })]
+      : []),
+    ...(item.nameChanged === true ? [t("name changed")] : []),
+    ...(item.descriptionChanged === true ? [t("description changed")] : []),
+  ];
+  return parts.join(listSeparator());
+}
+/**
  * WP-2423 role presets: role changes waiting for the signed-in person — another person's change
  * to approve, their own to approve alone (sole operator), or an approved one to turn on. Each row
  * opens the role, where the decision is made.
@@ -1042,15 +1057,17 @@ export function RoleChangesSection({
       <ul className="role-approval-list">
         {read.changes.map((item) => (
           <li key={item.roleReference}>
-            <strong>{systemText(item.name)}</strong> ·{" "}
-            {t("adds {added}, removes {removed}", { added: item.added, removed: item.removed })} ·{" "}
+            <strong>{systemText(item.name)}</strong>
+            {item.scope === "Brand" ? t(" (all Stores of the Brand)") : ""} ·{" "}
+            {roleChangeWaitingSummary(item)} ·{" "}
             {item.action === "ApproveAlone"
               ? t("sent by you, you may approve it on your own")
               : item.action === "TurnOn"
                 ? t("approved, waiting to be turned on")
                 : t("sent by {name}", { name: item.by })}{" "}
             <StaffTime instant={item.at} /> ·{" "}
-            <Link to={"/app/organization/roles/" + item.roleReference}>{t("Open")}</Link>
+            {/* Batch 80: "Open" is 未解决 (a status) in Chinese; the role list says View. */}
+            <Link to={"/app/organization/roles/" + item.roleReference}>{t("View")}</Link>
           </li>
         ))}
       </ul>
