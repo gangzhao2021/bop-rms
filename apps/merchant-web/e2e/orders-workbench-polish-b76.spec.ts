@@ -262,7 +262,7 @@ for (const language of ["en", "zh-Hans"] as const)
       await expect(take.or(number).filter({ visible: true }).first()).toBeVisible();
       if (!(await take.isVisible())) await number.click();
       await expect(panel).toContainText(
-        zh ? "在桌边收款 · 先不要做" : "Taking payment at the table · don't prepare yet",
+        zh ? "在桌边收款 · 先不要制作" : "Taking payment at the table · don't prepare yet",
       );
       await expect(panel).not.toContainText(zh ? "付款失败" : "Payment failed");
       await expect(panel).not.toContainText(

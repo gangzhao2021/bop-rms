@@ -111,7 +111,7 @@ it("batch 77: the round's dish line reads 'Taking payment at the table' from the
   expect(lines(true)).not.toContain("Payment failed");
   expect(lines(false)).toContain("Payment failed · don&#x27;t prepare");
   setLanguageForTest("zh-Hans");
-  expect(lines(true)).toContain("在桌边收款 · 先不要做");
+  expect(lines(true)).toContain("在桌边收款 · 先不要制作");
   expect(lines(true)).not.toContain("付款失败");
   // The full page and the side panel take both sets from the same read.
   const view = queue(failed(true));

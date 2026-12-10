@@ -3745,8 +3745,9 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     " 尚未接单：顾客还没有为这一轮付款。请顾客在手机上完成付款（其桌台页面有付款按钮）。如果顾客想直接付给你，或手机无法开始付款，请在下方用刷卡机或现金收款，不用重新录入。",
   " Not accepted yet: the guest has not paid for this round. Ask them to finish paying on their phone (their table page has a pay button). If they'd rather pay staff, a staff member who takes orders can take it on this order, on the card machine or in cash.":
     " 尚未接单：顾客还没有为这一轮付款。请顾客在手机上完成付款（其桌台页面有付款按钮）。如果顾客想付给店员，能点单的店员可以在这张订单上用刷卡机或现金收款。",
-  " If they won't pay, cancel it below.": " 如果顾客不付款，请在下方取消。",
-  " If they won't pay, ask a manager to cancel it.": " 如果顾客不付款，请店长取消。",
+  // Batch 80 (b78 live): said after a Chinese full stop, so no leading space in Chinese.
+  " If they won't pay, cancel it below.": "如果顾客不付款，请在下方取消。",
+  " If they won't pay, ask a manager to cancel it.": "如果顾客不付款，请店长取消。",
   " Don't prepare it yet: the guest's phone payment didn't go through, and nothing was charged on it. Take it below on the card machine or in cash. Unpaid, it is cancelled automatically and nobody is charged.":
     " 先不要制作：顾客的手机付款没有成功，没有扣款。请在下方用刷卡机或现金收款。一直不付款的话会自动取消，不向任何人收费。",
   "Take payment at the table": "在桌边收款",
@@ -10874,7 +10875,7 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
     "另有 1 张较早营业日的订单没有列在这里，在后面的页里、它下单那天的日期下。",
   "{count} more from earlier days aren't listed here. They are on later pages, under the day they were ordered.":
     "另有 {count} 张较早营业日的订单没有列在这里，在后面的页里、各自下单那天的日期下。",
-  "Taking payment at the table · don't prepare yet": "在桌边收款 · 先不要做",
+  "Taking payment at the table · don't prepare yet": "在桌边收款 · 先不要制作",
   " Don't prepare it yet: the guest's phone payment was stopped so it can be taken at the table, and nothing was charged on it. Take it below on the card machine or in cash; their phone can't pay this round any more.":
     " 先不要制作：顾客的手机付款已停止，改在桌边收款，手机上没有扣款。请在下方用刷卡机或现金收款；顾客的手机已不能再付这一轮。",
   "Refunded {total} across the ways it was paid: {parts}.":

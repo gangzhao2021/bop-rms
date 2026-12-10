@@ -30,7 +30,7 @@ const words = {
     other: "切换到中文",
   },
   "zh-Hans": {
-    line: "在桌边收款 · 先不要做",
+    line: "在桌边收款 · 先不要制作",
     round: "在桌边收款 · 若未付款将于",
     failed: "付款失败",
     phone: "请顾客在手机上完成付款",
