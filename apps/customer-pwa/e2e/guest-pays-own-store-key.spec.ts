@@ -72,7 +72,7 @@ window.Stripe = function(key) { window.syntheticCard.keys.push(key); return {
  */
 async function installation(
   page: Page,
-  phone: { store: string; kept?: string },
+  phone: { store: string; kept?: string | undefined },
   unreadable: string[] = [],
 ) {
   const forms: (string | null)[] = [];
