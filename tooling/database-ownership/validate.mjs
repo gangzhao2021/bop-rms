@@ -2453,6 +2453,22 @@ async function scanUnsupported(root, module, diagnostics) {
             owner: "payment",
             tables: ["ordinary_refund_requester_role"],
           },
+          // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): refunds still in progress before a merchant
+          // leaves BOP (read only).
+          "src/infrastructure/persistence/merchant-retirement-refund-source.ts": {
+            owner: "payment",
+            tables: [
+              "ordinary_refund_request",
+              "ordinary_refund_decline",
+              "ordinary_refund_operation",
+              "ordinary_refund_observation",
+              "card_machine_refund",
+              "dining_table_online_refund",
+              "dining_table_online_refund_outcome",
+              "unmatched_capture_refund_approval",
+              "unmatched_capture_refund_outcome",
+            ],
+          },
           // WP-2423 M163: money taken back after a refund made by mistake.
           "src/infrastructure/persistence/refund-recovery-store.ts": {
             owner: "payment",

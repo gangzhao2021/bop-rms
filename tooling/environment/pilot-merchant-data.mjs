@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -310,8 +311,12 @@ export const merchantRetireGrants = Object.freeze([
   [
     "bop_identity.authentication_session",
     "SELECT",
-    ["session_id", "status", "created_at", "version"],
+    ["session_id", "actor_id", "status", "created_at", "version"],
   ],
+  // Batch 81: which merchant a staff member's own sign-in is bound to (each read in its own
+  // session scope, row security on both).
+  ["bop_identity.browser_session_selection", "SELECT"],
+  ["bop_identity.browser_brand_session_selection", "SELECT"],
   [
     "bop_identity.authentication_session",
     "UPDATE",
@@ -358,6 +363,28 @@ export const merchantRetireGrants = Object.freeze([
   ["rms_ordering.checkout_details_record", "UPDATE", ["snapshot_json"]],
   ["rms_ordering.checkout_contact_redaction", "SELECT,INSERT"],
   ["rms_dining.dining_session", "SELECT"],
+  // Batch 81: read only, before leaving: pickups not handed over, paid rounds never accepted.
+  ["rms_ordering.order_header", "SELECT"],
+  ["rms_ordering.order_batch", "SELECT"],
+  ["rms_ordering.order_acceptance_record", "SELECT"],
+  ["rms_ordering.order_termination_record", "SELECT"],
+  ["rms_ordering.order_fulfillment_completion_record", "SELECT"],
+  ["rms_ordering.order_closure_version", "SELECT"],
+  ["rms_ordering.order_staff_cancellation", "SELECT"],
+  ["rms_ordering.order_payment_acceptance_wait", "SELECT"],
+  ["rms_ordering.order_payment_disposition_record", "SELECT"],
+  ["rms_fulfillment.fulfillment", "SELECT"],
+  ["rms_fulfillment.pickup_not_collected_record", "SELECT"],
+  // Batch 81: read only, before leaving: refunds still in progress.
+  ["rms_payment.ordinary_refund_request", "SELECT"],
+  ["rms_payment.ordinary_refund_decline", "SELECT"],
+  ["rms_payment.ordinary_refund_operation", "SELECT"],
+  ["rms_payment.ordinary_refund_observation", "SELECT"],
+  ["rms_payment.card_machine_refund", "SELECT"],
+  ["rms_payment.dining_table_online_refund", "SELECT"],
+  ["rms_payment.dining_table_online_refund_outcome", "SELECT"],
+  ["rms_payment.unmatched_capture_refund_approval", "SELECT"],
+  ["rms_payment.unmatched_capture_refund_outcome", "SELECT"],
   ["rms_loyalty.loyalty_account", "SELECT"],
   [
     "rms_loyalty.loyalty_account",
@@ -507,6 +534,58 @@ const NOT_INCLUDED = Object.freeze([
   },
 ]);
 
+/**
+ * Batch 81: merges files of `<key>\t<row JSON>` lines, each sorted by key (bytes, as PostgreSQL's
+ * "C" collation), calling `emit` once per key in key order. A key seen in several files is one row
+ * (the same row seen in two scopes); a key with different rows is an outage, never a guess. Only
+ * one line per file is held at a time.
+ */
+export async function mergeKeyedPassFiles(files, emit) {
+  const readers = files.map((file) =>
+    createInterface({ input: createReadStream(file, "utf8"), crlfDelay: Infinity })[
+      Symbol.asyncIterator
+    ](),
+  );
+  const split = (line) => {
+    const tab = line.indexOf("\t");
+    if (tab < 1) outage("export-inconsistent", "导出时读到的行无法识别，什么都没有导出。");
+    return { key: Buffer.from(line.slice(0, tab), "utf8"), row: line.slice(tab + 1) };
+  };
+  const heads = [];
+  const advance = async (index) => {
+    const next = await readers[index].next();
+    if (next.done) {
+      heads[index] = null;
+      return;
+    }
+    const head = split(next.value);
+    const previous = heads[index];
+    if (previous && Buffer.compare(previous.key, head.key) >= 0)
+      outage("export-inconsistent", "导出时读到的行顺序不对，什么都没有导出。");
+    heads[index] = head;
+  };
+  try {
+    for (let i = 0; i < readers.length; i++) await advance(i);
+    for (;;) {
+      let least = null;
+      for (const head of heads)
+        if (head && (least === null || Buffer.compare(head.key, least.key) < 0)) least = head;
+      if (least === null) return;
+      const key = least.key,
+        row = least.row;
+      for (let i = 0; i < heads.length; i++)
+        if (heads[i] && Buffer.compare(heads[i].key, key) === 0) {
+          if (heads[i].row !== row)
+            outage("export-inconsistent", "同一行在两次读取中内容不同，什么都没有导出。");
+          await advance(i);
+        }
+      await emit(row);
+    }
+  } finally {
+    for (const reader of readers) await reader.return?.();
+  }
+}
+
 const BLOCK = 512;
 const tarPadding = (size) => Buffer.alloc((BLOCK - (size % BLOCK)) % BLOCK);
 async function* archiveChunks(entries) {
@@ -576,53 +655,72 @@ export async function exportMerchantData({
       for (const table of tables) {
         const name = `tables/${table.schema}.${table.name}.jsonl`;
         const file = path.join(staging, `${table.schema}.${table.name}.jsonl`);
-        const handle = await fs.open(file, "wx", 0o600);
-        const hash = createHash("sha256");
-        // A row may be visible in more than one scope (a Brand-level row with a Store column, or a
-        // Brand table visible under each Store): each row is written once.
-        const seen = new Set();
-        let rows = 0;
-        const columns = table.columns.map(quoteIdentifier).join(",");
-        const order = table.key.length > 0 ? table.key.map(quoteIdentifier).join(",") : "1";
+        const columns = table.columns.map((column) => "t." + quoteIdentifier(column)).join(",");
+        // Batch 81: a row may be visible in more than one scope (a Brand-level row with a Store
+        // column, or a Brand table visible under each Store); it is written once, found by its
+        // primary key (a table without one: its row identity in this snapshot). Each scope's rows
+        // go to their own file in key order and the files are merged, so nothing per row is kept
+        // in memory and two rows with the same content are two rows.
+        const key =
+          table.key.length > 0
+            ? table.key.map((column) => "t." + quoteIdentifier(column)).join(",")
+            : "t.tableoid::oid::bigint,t.ctid::text";
         const passes = [];
         // In the Brand scope (no Store set): every row of the Brand its policy shows there.
         if (table.brand)
-          passes.push({ store: null, where: "brand_id=$1", values: [merchant.brandReference] });
+          passes.push({ store: null, where: "t.brand_id=$1", values: [merchant.brandReference] });
         // In each Store's own scope: that Store's rows (and a Brand table's, in case its policy
         // shows them only with a Store set).
         for (const store of stores)
           if (table.store)
             passes.push({
               store,
-              where: table.brand ? "brand_id=$1 AND store_id=$2" : "store_id=$1",
+              where: table.brand ? "t.brand_id=$1 AND t.store_id=$2" : "t.store_id=$1",
               values: table.brand ? [merchant.brandReference, store] : [store],
             });
-          else passes.push({ store, where: "brand_id=$1", values: [merchant.brandReference] });
-        try {
-          for (const pass of passes) {
+          else passes.push({ store, where: "t.brand_id=$1", values: [merchant.brandReference] });
+        const passFiles = [];
+        for (const [index, pass] of passes.entries()) {
+          const passFile = path.join(staging, `${table.schema}.${table.name}.${index}.keyed`);
+          passFiles.push(passFile);
+          const handle = await fs.open(passFile, "wx", 0o600);
+          try {
             await scopeTo(tx, merchant, pass.store);
-            const sql = `DECLARE merchant_export NO SCROLL CURSOR FOR SELECT row_to_json(r)::text AS line FROM (SELECT ${columns} FROM ${qualified(table)} WHERE ${pass.where} ORDER BY ${order}) r`;
+            const sql = `DECLARE merchant_export NO SCROLL CURSOR FOR SELECT k,line FROM (SELECT json_build_array(${key})::text AS k,(SELECT row_to_json(x) FROM (SELECT ${columns}) x)::text AS line FROM ${qualified(table)} t WHERE ${pass.where}) s ORDER BY k COLLATE "C"`;
             await client.query(sql, pass.values);
             for (;;) {
               const batch = (await client.query(`FETCH ${fetchSize} FROM merchant_export`)).rows;
               if (batch.length === 0) break;
               let text = "";
-              for (const row of batch) {
-                const line = String(row.line);
-                const digest = createHash("sha256").update(line).digest("base64");
-                if (seen.has(digest)) continue;
-                seen.add(digest);
-                text += line + "\n";
-                rows++;
-              }
+              for (const row of batch) text += String(row.k) + "\t" + String(row.line) + "\n";
+              await handle.write(text);
+            }
+            await client.query("CLOSE merchant_export");
+          } finally {
+            await handle.close();
+          }
+        }
+        const handle = await fs.open(file, "wx", 0o600);
+        const hash = createHash("sha256");
+        let rows = 0;
+        try {
+          let text = "";
+          await mergeKeyedPassFiles(passFiles, async (line) => {
+            text += line + "\n";
+            rows++;
+            if (text.length >= 1 << 20) {
               const bytes = Buffer.from(text, "utf8");
               hash.update(bytes);
               await handle.write(bytes);
+              text = "";
             }
-            await client.query("CLOSE merchant_export");
-          }
+          });
+          const bytes = Buffer.from(text, "utf8");
+          hash.update(bytes);
+          await handle.write(bytes);
         } finally {
           await handle.close();
+          for (const passFile of passFiles) await fs.rm(passFile, { force: true });
         }
         files.push({
           table: `${table.schema}.${table.name}`,
@@ -733,6 +831,30 @@ export async function exportMerchantData({
 // ------------------------------------------------------------------ retire
 
 /**
+ * Batch 81: the Store's orders a guest is still owed: accepted pickups neither handed over,
+ * cancelled nor closed as not collected, and paid rounds staff never accepted (owed the food or a
+ * refund). Ordering's and Fulfillment's own reads, every business day up to the day after `at`.
+ */
+async function readOrdersStillOwed(tx, scope, at, { ordering, fulfillment }) {
+  const through = new Date(Date.parse(at) + 2 * 24 * 60 * 60_000).toISOString().slice(0, 10);
+  const pickups = await ordering.listStoreEarlierOpenPickupOrders(tx, scope, {
+    beforeBusinessDate: through,
+    limit: 500,
+  });
+  const uncollected =
+    pickups.length === 0
+      ? new Set()
+      : await fulfillment.listStoreUncollectedPickupOrders(tx, scope, pickups);
+  const paid = await ordering.listStoreEarlierOrdersWithPaidRoundsAwaitingAcceptance(tx, scope, {
+    beforeBusinessDate: through,
+    limit: 500,
+  });
+  const owed = new Set(pickups.filter((order) => !uncollected.has(order)));
+  for (const order of paid) owed.add(order);
+  return owed.size;
+}
+
+/**
  * Retires one merchant as the retire role, in one transaction: refusals first (paused for a full
  * day, no open table, the export recorded and the given manifest the one recorded), then every
  * owner's own retirement step, then the audit. A dry run (`apply` false) makes it all and rolls
@@ -751,13 +873,17 @@ export async function retireMerchantData({
   nextReference = () => uuidV7(),
 }) {
   const { tenant, audit } = await loadDomains();
-  const [membership, identity, ordering, loyalty, dining] = await Promise.all([
-    import("../../packages/bop/membership/src/index.ts"),
-    import("../../packages/bop/identity/src/index.ts"),
-    import("../../packages/rms/ordering/src/index.ts"),
-    import("../../packages/rms/customer-loyalty/src/index.ts"),
-    import("../../packages/rms/dining/src/index.ts"),
-  ]);
+  const [membership, identity, ordering, loyalty, dining, fulfillment, payment] = await Promise.all(
+    [
+      import("../../packages/bop/membership/src/index.ts"),
+      import("../../packages/bop/identity/src/index.ts"),
+      import("../../packages/rms/ordering/src/index.ts"),
+      import("../../packages/rms/customer-loyalty/src/index.ts"),
+      import("../../packages/rms/dining/src/index.ts"),
+      import("../../packages/rms/fulfillment/src/index.ts"),
+      import("../../packages/rms/payment/src/index.ts"),
+    ],
+  );
   const retiredAt = at(now);
   let manifestSha256;
   try {
@@ -820,6 +946,32 @@ export async function retireMerchantData({
         "open-tables",
         `还有桌开着（${openTables.join("，")}）。请先让员工结完账、关桌，再退出。`,
       );
+    // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): no guest is still owed food or money. Read only:
+    // nothing about an order or a refund is changed here.
+    const openOrders = [];
+    const openRefunds = [];
+    for (const store of organization.stores) {
+      const scope = {
+        brandReference: merchant.brandReference,
+        storeReference: store.storeReference,
+      };
+      await scopeTo(tx, merchant, store.storeReference);
+      const owed = await readOrdersStillOwed(tx, scope, retiredAt, { ordering, fulfillment });
+      if (owed > 0) openOrders.push(`${store.displayName}：${owed} 单`);
+      await scopeTo(tx, merchant, store.storeReference);
+      const refunds = await payment.countStoreRefundsInProgress(tx, scope);
+      if (refunds > 0) openRefunds.push(`${store.displayName}：${refunds} 笔`);
+    }
+    if (openOrders.length > 0)
+      refuse(
+        "open-orders",
+        `还有客人在等的单（${openOrders.join("，")}）：自取单还没交给客人，或客人付了钱还没接单。请先让员工交付、取消并退款，或按没来取关单，再退出。`,
+      );
+    if (openRefunds.length > 0)
+      refuse(
+        "refunds-in-progress",
+        `还有退款没有处理完（${openRefunds.join("，")}）：等批准，或还在等付款服务商的结果。请先让员工批准或拒绝，等退款有了结果，再退出。`,
+      );
     await scopeTo(tx, merchant, null);
     // Only an export made during this pause holds what staff did in it (last orders, refunds,
     // the day close); an older one is refused even though its manifest matches.
@@ -863,6 +1015,7 @@ export async function retireMerchantData({
       pinsCleared: 0,
       tabletsRevoked: 0,
       staffSignInsEnded: 0,
+      staffOwnSignInsEnded: 0,
       invitationsWithdrawn: 0,
       storesArchived: 0,
     };
@@ -908,6 +1061,28 @@ export async function retireMerchantData({
         if (active.length < 200) break;
       }
     }
+    // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): sign-ins staff hold on their own devices end when
+    // bound to this merchant; a sign-in bound to another merchant stays. Membership names who.
+    const people = new Set();
+    for (const store of stores) {
+      const scope = { brandReference: merchant.brandReference, storeReference: store };
+      for (const member of await membership.listStoreMembers(tx, scope))
+        people.add(member.actorReference);
+    }
+    if (stores.length > 0)
+      for (const member of await membership.listBrandMembersNotAtStore(tx, {
+        brandReference: merchant.brandReference,
+        storeReference: stores[0],
+      }))
+        people.add(member.actorReference);
+    await scopeTo(tx, merchant, null);
+    removed.staffOwnSignInsEnded = (
+      await identity.endRetiredMerchantSignIns(tx, {
+        brandReference: merchant.brandReference,
+        actorReferences: [...people],
+        observedAt: retiredAt,
+      })
+    ).personalSessionsEnded;
     await scopeTo(tx, merchant, null);
     const staff = await membership.retireMerchantMembers(tx, {
       brandReference: merchant.brandReference,

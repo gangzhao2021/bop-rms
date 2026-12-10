@@ -10,6 +10,7 @@ import {
   merchantRecordsRetainedUntil,
   merchantRetireGrants,
   merchantRetireRoleName,
+  mergeKeyedPassFiles,
   parseMerchantDataArguments,
   readMerchantOfStoreDirectory,
   runMerchantDataCommand,
@@ -126,8 +127,90 @@ describe("pilot-merchant-data arguments (DEC-MERCHANT-DATA-EXPORT-RETIRE)", () =
       "rms_loyalty.loyalty_phone_challenge",
     ]);
     for (const [table, privileges] of merchantRetireGrants)
-      if (/^(rms_payment|rms_ordering\.order_|platform_audit\.audit_record)/u.test(table))
+      if (
+        /^(rms_payment|rms_ordering\.order_|rms_fulfillment|platform_audit\.audit_record)/u.test(
+          table,
+        )
+      )
         assert.ok(!/UPDATE|DELETE/u.test(privileges), table);
+  });
+  it("batch 81: reads refunds, orders and staff's own sign-ins before leaving, changing none but the sign-in's status", () => {
+    const of = (table) => merchantRetireGrants.filter(([name]) => name === table);
+    for (const table of [
+      "rms_payment.ordinary_refund_request",
+      "rms_payment.dining_table_online_refund",
+      "rms_ordering.order_acceptance_record",
+      "rms_fulfillment.pickup_not_collected_record",
+      "bop_identity.browser_session_selection",
+      "bop_identity.browser_brand_session_selection",
+    ])
+      assert.deepEqual(
+        of(table).map(([, privileges]) => privileges),
+        ["SELECT"],
+        table,
+      );
+    assert.deepEqual(of("bop_identity.authentication_session"), [
+      [
+        "bop_identity.authentication_session",
+        "SELECT",
+        ["session_id", "actor_id", "status", "created_at", "version"],
+      ],
+      [
+        "bop_identity.authentication_session",
+        "UPDATE",
+        ["status", "revocation_reason", "revoked_at", "version"],
+      ],
+    ]);
+  });
+});
+
+describe("pilot-merchant-data export merge (batch 81)", () => {
+  let root;
+  afterEach(async () => {
+    if (root) await rm(root, { recursive: true, force: true });
+  });
+  const merge = async (...passes) => {
+    root = await mkdtemp(path.join(tmpdir(), "merchant-data-merge-"));
+    const files = [];
+    for (const [index, lines] of passes.entries()) {
+      const file = path.join(root, index + ".keyed");
+      await writeFile(file, lines.map((line) => line + "\n").join(""));
+      files.push(file);
+    }
+    const out = [];
+    await mergeKeyedPassFiles(files, async (row) => {
+      out.push(row);
+    });
+    return out;
+  };
+  it("writes a row seen in two scopes once, by its key, and keeps two rows with the same content", async () => {
+    assert.deepEqual(
+      await merge(
+        ['["a"]\t{"v":1}', '["c"]\t{"v":1}'],
+        ['["a"]\t{"v":1}', '["b"]\t{"v":2}'],
+        [],
+        ['["c"]\t{"v":1}', '["d"]\t{"v":1}'],
+      ),
+      ['{"v":1}', '{"v":2}', '{"v":1}', '{"v":1}'],
+    );
+  });
+  it("orders keys as PostgreSQL's C collation does (bytes)", async () => {
+    assert.deepEqual(await merge(['["Z"]\t1', '["a"]\t2', '["é"]\t3'], ['["a"]\t2']), [
+      "1",
+      "2",
+      "3",
+    ]);
+  });
+  it("is an outage, never a guess, when one key has two rows or a file is out of order", async () => {
+    const outage = (error) => {
+      assert.ok(error instanceof MerchantDataError);
+      assert.equal(error.kind, "Unavailable");
+      assert.equal(error.reason, "export-inconsistent");
+      return true;
+    };
+    await assert.rejects(merge(['["a"]\t{"v":1}'], ['["a"]\t{"v":2}']), outage);
+    await assert.rejects(merge(['["b"]\t1', '["a"]\t2']), outage);
+    await assert.rejects(merge(["no-key-line"]), outage);
   });
 });
 

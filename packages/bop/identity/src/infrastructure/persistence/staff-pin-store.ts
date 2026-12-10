@@ -1019,3 +1019,65 @@ export async function endRetiredStoreAccess(
     guestSessionsEnded: guests.length,
   });
 }
+
+/**
+ * Batch 81 (DEC-MERCHANT-RETIRE-ACCESS, coordinator decision 2026-12-10): a merchant leaving BOP,
+ * the sign-ins its staff hold on their own devices, in the caller's transaction. A browser sign-in
+ * belongs to the person, not to a merchant; it is ended only when the merchant it is bound to (the
+ * Store or Brand chosen in it) is the one leaving. A sign-in bound to another merchant, or not yet
+ * bound to any, is left as it is, and so is the person's membership elsewhere. `actorReferences`
+ * are the leaving merchant's members (Membership's public list); only their sessions are read,
+ * each through its own session scope. Nothing is deleted. A rerun ends nothing and counts nothing.
+ */
+export async function endRetiredMerchantSignIns(
+  tx: Transaction,
+  input: {
+    readonly brandReference: string;
+    readonly actorReferences: readonly string[];
+    readonly observedAt: string;
+  },
+): Promise<{ readonly personalSessionsEnded: number }> {
+  const brand = ref(input.brandReference),
+    observedAt = instant(input.observedAt);
+  if (!Array.isArray(input.actorReferences) || input.actorReferences.length > 10_000)
+    return denied();
+  const actors = [...new Set(input.actorReferences.map(ref))].sort();
+  let ended = 0;
+  for (const actor of actors) {
+    const sessions = rows(
+      await tx.query(
+        "SELECT session_id::text AS session FROM bop_identity.authentication_session WHERE actor_id=$1 AND status='Active' AND created_at<=$2 ORDER BY session_id",
+        [actor, observedAt],
+      ),
+    ).map((row) => ref(row.session));
+    for (const session of sessions) {
+      let bound: readonly Record<string, unknown>[];
+      await tx.query(
+        "SELECT set_config('bop.identity_session_id',$1,true),set_config('bop.identity_actor_id',$2,true)",
+        [session, actor],
+      );
+      try {
+        bound = rows(
+          await tx.query(
+            "SELECT brand_id::text AS brand FROM bop_identity.browser_session_selection WHERE session_id=$1 AND actor_id=$2 UNION ALL SELECT brand_id::text FROM bop_identity.browser_brand_session_selection WHERE session_id=$1 AND actor_id=$2",
+            [session, actor],
+          ),
+        );
+      } finally {
+        await tx.query(
+          "SELECT set_config('bop.identity_session_id','',true),set_config('bop.identity_actor_id','',true)",
+          [],
+        );
+      }
+      if (!bound.some((row) => row.brand === brand)) continue;
+      ended += (
+        await revoke(
+          tx,
+          "UPDATE bop_identity.authentication_session SET status='Revoked',revocation_reason='MembershipDisabled',revoked_at=$3,version=version+1 WHERE session_id=$1 AND actor_id=$2 AND status='Active' AND created_at<=$3 RETURNING session_id",
+          [session, actor, observedAt],
+        )
+      ).length;
+    }
+  }
+  return Object.freeze({ personalSessionsEnded: ended });
+}

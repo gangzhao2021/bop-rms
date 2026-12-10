@@ -347,3 +347,4 @@ export {
   recordOrdinaryRefundRequesterRole,
   type OrdinaryRefundRequesterRole,
 } from "./infrastructure/persistence/ordinary-refund-requester-role-store.js";
+export { countStoreRefundsInProgress } from "./infrastructure/persistence/merchant-retirement-refund-source.js";

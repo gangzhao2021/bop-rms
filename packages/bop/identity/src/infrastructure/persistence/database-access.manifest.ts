@@ -679,6 +679,36 @@ const databaseAccessManifestInput = {
       source: "packages/bop/identity/src/infrastructure/persistence/staff-pin-store.ts",
     },
     {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): a leaving merchant's staff sign-ins bound to it.
+      id: "staff-pin-store.read.authentication_session",
+      operation: "read",
+      mechanism: "repository",
+      target: { schema: "bop_identity", table: "authentication_session" },
+      principal: { kind: "module", id: "@bop/identity" },
+      readPattern: "owner-repository",
+      source: "packages/bop/identity/src/infrastructure/persistence/staff-pin-store.ts",
+    },
+    {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): a leaving merchant's staff sign-ins bound to it.
+      id: "staff-pin-store.read.browser_session_selection",
+      operation: "read",
+      mechanism: "repository",
+      target: { schema: "bop_identity", table: "browser_session_selection" },
+      principal: { kind: "module", id: "@bop/identity" },
+      readPattern: "owner-repository",
+      source: "packages/bop/identity/src/infrastructure/persistence/staff-pin-store.ts",
+    },
+    {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): a leaving merchant's staff sign-ins bound to it.
+      id: "staff-pin-store.read.browser_brand_session_selection",
+      operation: "read",
+      mechanism: "repository",
+      target: { schema: "bop_identity", table: "browser_brand_session_selection" },
+      principal: { kind: "module", id: "@bop/identity" },
+      readPattern: "owner-repository",
+      source: "packages/bop/identity/src/infrastructure/persistence/staff-pin-store.ts",
+    },
+    {
       id: "staff-pin-store.read.workforce_mfa_step_up",
       operation: "read",
       mechanism: "repository",

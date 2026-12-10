@@ -1090,6 +1090,105 @@ const databaseAccessManifestInput = {
         "packages/rms/payment/src/infrastructure/persistence/ordinary-refund-approval-store.ts",
     },
     {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): refunds still in progress before a merchant leaves.
+      id: "merchant-retirement-refund.read.ordinary_refund_request",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "ordinary_refund_request" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
+    },
+    {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): refunds still in progress before a merchant leaves.
+      id: "merchant-retirement-refund.read.ordinary_refund_decline",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "ordinary_refund_decline" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
+    },
+    {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): refunds still in progress before a merchant leaves.
+      id: "merchant-retirement-refund.read.ordinary_refund_operation",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "ordinary_refund_operation" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
+    },
+    {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): refunds still in progress before a merchant leaves.
+      id: "merchant-retirement-refund.read.ordinary_refund_observation",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "ordinary_refund_observation" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
+    },
+    {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): refunds still in progress before a merchant leaves.
+      id: "merchant-retirement-refund.read.card_machine_refund",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "card_machine_refund" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
+    },
+    {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): refunds still in progress before a merchant leaves.
+      id: "merchant-retirement-refund.read.dining_table_online_refund",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "dining_table_online_refund" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
+    },
+    {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): refunds still in progress before a merchant leaves.
+      id: "merchant-retirement-refund.read.dining_table_online_refund_outcome",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "dining_table_online_refund_outcome" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
+    },
+    {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): refunds still in progress before a merchant leaves.
+      id: "merchant-retirement-refund.read.unmatched_capture_refund_approval",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "unmatched_capture_refund_approval" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
+    },
+    {
+      // Batch 81 (DEC-MERCHANT-RETIRE-ACCESS): refunds still in progress before a merchant leaves.
+      id: "merchant-retirement-refund.read.unmatched_capture_refund_outcome",
+      operation: "read",
+      readPattern: "owner-repository",
+      mechanism: "repository",
+      target: { schema: "rms_payment", table: "unmatched_capture_refund_outcome" },
+      principal: { kind: "module", id: "@rms/payment" },
+      source:
+        "packages/rms/payment/src/infrastructure/persistence/merchant-retirement-refund-source.ts",
+    },
+    {
       id: "refund-recovery.read",
       operation: "read",
       readPattern: "owner-repository",

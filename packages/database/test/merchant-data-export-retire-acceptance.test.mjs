@@ -7,6 +7,12 @@ import path from "node:path";
 import pg from "pg";
 import { it } from "vitest";
 import { appendAuditRecordInTransaction } from "../../bop/audit/src/index.ts";
+import { checkStaffPin, findStoreSignInDevice } from "../../bop/identity/src/index.ts";
+import { isActiveStoreMember } from "../../bop/membership/src/index.ts";
+import { createDiningTable, createQrTableContextService } from "../../rms/dining/src/index.ts";
+import { loadOrderPickupContact } from "../../rms/ordering/src/index.ts";
+import { createConfiguredDiningQrContext } from "../../../apps/api/src/configured-dining-qr-context.ts";
+import { createConfiguredPickupQrContext } from "../../../apps/api/src/configured-pickup-qr-context.ts";
 import { decryptFile } from "../../../tooling/environment/pilot-ops-backup.mjs";
 import { parseTarHeader } from "../../../tooling/environment/pilot-runtime-archive.mjs";
 import {
@@ -20,6 +26,7 @@ import {
   retireMerchantData,
 } from "../../../tooling/environment/pilot-merchant-data.mjs";
 import { withIsolatedDatabase } from "../test-support/isolated-database.mjs";
+import { createPilotApiRole } from "../test-support/sole-operator-brand-gate.mjs";
 
 const { Client } = pg;
 const id = (n) => "0193d0a0-0000-7000-8000-" + n.toString(16).padStart(12, "0");
@@ -46,6 +53,42 @@ function merchantOf(base, code, storeCount) {
 }
 const A = merchantOf(0x1000, "SYNTHETIC_LEAVE_A", 2);
 const B = merchantOf(0x2000, "SYNTHETIC_STAY_B", 1);
+
+/** A sign-in a staff member holds on their own device (a browser session, not a tablet's). */
+async function personalSession(admin, { session, actor, now }) {
+  const signedIn = ms(now - 2 * 3_600_000);
+  await admin.query(
+    "INSERT INTO bop_identity.authentication_session (session_id,actor_id,session_selector_hash,csrf_selector_hash,policy_code,status,encrypted_secret,cipher_algorithm,key_reference,encryption_context,authenticated_at,created_at,last_seen_at,idle_expires_at,absolute_expires_at,version) VALUES ($1,$2,$3,$4,'WorkforceStandard','Active',$5,'SYNTHETIC_AES_256_GCM','synthetic','synthetic',$6,$6,$6,$7,$8,1)",
+    [
+      session,
+      actor,
+      randomBytes(32),
+      randomBytes(32),
+      randomBytes(40),
+      signedIn,
+      ms(now + 3_600_000),
+      ms(now + 8 * 3_600_000),
+    ],
+  );
+}
+
+/** A staff member of both merchants: their Membership and Store place at one merchant's Store. */
+async function seedMemberAt(admin, m, store, { actor, membership, assignment, now }) {
+  const created = ms(now - 30 * DAY);
+  await admin.query("SET session_replication_role = replica");
+  try {
+    await admin.query(
+      "INSERT INTO bop_membership.membership (membership_id,actor_id,brand_id,workforce_relationship_reference,lifecycle,effective_from,version,created_at,updated_at) VALUES ($1,$2,$3,$5,'Active',$4,1,$4,$4)",
+      [membership, actor, m.brandReference, created, membership],
+    );
+    await admin.query(
+      "INSERT INTO bop_membership.store_assignment (assignment_id,membership_id,actor_id,brand_id,store_id,lifecycle,effective_from,version,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,'Active',$6,1,$6,$6)",
+      [assignment, membership, actor, m.brandReference, store.ref, created],
+    );
+  } finally {
+    await admin.query("SET session_replication_role = origin");
+  }
+}
 
 async function seedMerchant(admin, m, { pausedAt, now }) {
   const created = ms(now - 30 * DAY);
@@ -90,9 +133,44 @@ async function seedMerchant(admin, m, { pausedAt, now }) {
         "INSERT INTO bop_membership.store_assignment (assignment_id,membership_id,actor_id,brand_id,store_id,lifecycle,effective_from,version,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,'Active',$6,1,$6,$6)",
         [s(1), m.membership, m.staff, m.brandReference, store.ref, created],
       );
+      store.tablet = randomBytes(32);
       await admin.query(
         "INSERT INTO bop_identity.store_sign_in_device (brand_id,store_id,device_id,device_selector_hash,label,status,registered_by_actor_id,registered_by_session_id,registered_at,version,data_classification) VALUES ($1,$2,$3,$4,'Counter tablet','Active',$5,$6,$7,1,'RestrictedCredential')",
-        [m.brandReference, store.ref, s(2), randomBytes(32), m.manager, s(3), created],
+        [m.brandReference, store.ref, s(2), store.tablet, m.manager, s(3), created],
+      );
+      // A table with its printed code, as staff publish it.
+      store.table = s(21);
+      await admin.query(
+        "INSERT INTO rms_dining.dining_table (table_id,tenant_id,brand_id,store_id,version,table_snapshot,created_at,observed_at) VALUES ($1,$2,$3,$4,1,$5::jsonb,$6,$6)",
+        [
+          store.table,
+          m.tenantReference,
+          m.brandReference,
+          store.ref,
+          JSON.stringify(
+            createDiningTable({
+              tableReference: store.table,
+              tenantReference: m.tenantReference,
+              brandReference: m.brandReference,
+              storeReference: store.ref,
+              stableLabel: "T1",
+              areaReference: s(22),
+              areaCode: "MAIN",
+              capacity: 4,
+              accessibilityAttributes: [],
+              lifecycle: "Published",
+              qrStatus: "Active",
+              qrVersion: 1,
+              operationalState: "Available",
+              blockReasonCode: null,
+              activeDiningSessionReference: null,
+              aggregateVersion: 1,
+              createdAt: created,
+              observedAt: created,
+            }),
+          ),
+          created,
+        ],
       );
       await admin.query(
         "INSERT INTO bop_identity.staff_pin_credential (brand_id,store_id,actor_id,credential_version,status,kdf_algorithm,kdf_memory_kib,kdf_passes,kdf_parallelism,pepper_version,pin_salt,pin_hash,changed_by_actor_id,changed_at,data_classification) VALUES ($1,$2,$3,1,'Active','argon2id',19456,2,1,1,$4,$5,$3,$6,'RestrictedCredential')",
@@ -218,6 +296,19 @@ async function seedMerchant(admin, m, { pausedAt, now }) {
         [m.brandReference, store.ref, s(16), order, details],
       );
     }
+    // The staff member's own sign-ins on their phone: one bound to this merchant (its Brand
+    // chosen), one not yet bound to any merchant.
+    for (const [session, bound] of [
+      [m.n(0x60), true],
+      [m.n(0x61), false],
+    ]) {
+      await personalSession(admin, { session, actor: m.staff, now });
+      if (bound)
+        await admin.query(
+          "INSERT INTO bop_identity.browser_brand_session_selection (session_id,actor_id,brand_id,selected_at) VALUES ($1,$2,$3,$4)",
+          [session, m.staff, m.brandReference, ms(now - 3_600_000)],
+        );
+    }
     // A member with points, a waiting sign-in code and a member session.
     await admin.query(
       "INSERT INTO rms_loyalty.loyalty_account (account_id,brand_id,status,available_points,points_debt,lifetime_earned_points,aggregate_version,created_at,updated_at,last_activity_at) VALUES ($1,$2,'Active',120,0,120,2,$3,$3,$3)",
@@ -336,6 +427,38 @@ it("exports one merchant and retires it, keeping its records and never touching 
       const retainedUntil = `${new Date(now).getUTCFullYear() + 7}-12-31`;
       await seedMerchant(admin, A, { pausedAt: now - 2 * DAY, now });
       await seedMerchant(admin, B, { pausedAt: null, now });
+      // Someone who works for both merchants (A's second Store and B), signed in on their phone
+      // once for each: leaving A ends only the sign-in bound to A, and keeps them at B.
+      const both = id(0x3001);
+      await seedMemberAt(admin, A, A.stores[1], {
+        actor: both,
+        membership: id(0x3002),
+        assignment: id(0x3003),
+        now,
+      });
+      await seedMemberAt(admin, B, B.stores[0], {
+        actor: both,
+        membership: id(0x3004),
+        assignment: id(0x3005),
+        now,
+      });
+      for (const [session, m, store] of [
+        [id(0x3010), A, A.stores[1]],
+        [id(0x3011), B, B.stores[0]],
+      ]) {
+        await personalSession(admin, { session, actor: both, now });
+        await admin.query(
+          "INSERT INTO bop_identity.browser_session_selection (session_id,actor_id,tenant_id,brand_id,store_id,selected_at) VALUES ($1,$2,$3,$4,$5,$6)",
+          [session, both, m.tenantReference, m.brandReference, store.ref, ms(now - 3_600_000)],
+        );
+      }
+      const sessionStatus = async (session) =>
+        (
+          await admin.query(
+            "SELECT status,revocation_reason AS reason FROM bop_identity.authentication_session WHERE session_id=$1",
+            [session],
+          )
+        ).rows[0];
       // A table still open at A's first Store.
       const table = A.n(0x40),
         party = A.n(0x41);
@@ -363,6 +486,44 @@ it("exports one merchant and retires it, keeping its records and never touching 
           table,
           partySnapshot("Active"),
           started,
+        ],
+      );
+      // Batch 81: A's first pickup was accepted and never handed over, and a table at A's second
+      // Store has an online refund the payment provider has not answered.
+      const digest = "sha256:" + "e".repeat(64);
+      await admin.query(
+        "INSERT INTO rms_ordering.order_acceptance_record (acceptance_id,operation_id,brand_id,store_id,order_id,order_batch_id,expected_order_version,accepted_order_version,actor_type,actor_id,purpose_code,permission_code,reason_code,workflow_version_id,transition_id,source_digest,accepted_at) VALUES ($1,$2,$3,$4,$5,$6,1,2,'User',$7,'ORDER_ACCEPT','ordering.order.accept','STAFF_ACCEPTED',$8,$9,$10,$11)",
+        [
+          A.n(0x50),
+          A.n(0x51),
+          A.brandReference,
+          A.stores[0].ref,
+          A.order,
+          A.n(0x52),
+          A.staff,
+          A.n(0x53),
+          A.n(0x54),
+          digest,
+          ms(now - 3 * DAY + 60_000),
+        ],
+      );
+      const onlineRefund = A.n(0x55);
+      await admin.query(
+        "INSERT INTO rms_payment.dining_table_online_refund (online_refund_id,tenant_id,brand_id,store_id,operation_id,intent_digest,settlement_id,online_payment_id,order_id,amount_minor,currency_code,reason_code,approved_by_actor_id,provider_idempotency_key,requested_at,audit_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,500,'CAD','FOOD_ISSUE',$10,$11,$12,$13)",
+        [
+          onlineRefund,
+          A.tenantReference,
+          A.brandReference,
+          A.stores[1].ref,
+          A.n(0x56),
+          digest,
+          A.n(0x57),
+          A.n(0x58),
+          A.n(0x214),
+          A.manager,
+          "synthetic-refund-" + A.code,
+          ms(now - DAY),
+          A.n(0x59),
         ],
       );
       await admin.query("SET session_replication_role = origin");
@@ -490,6 +651,34 @@ it("exports one merchant and retires it, keeping its records and never touching 
         [party, partySnapshot("Closed")],
       );
       await admin.query("SET session_replication_role = origin");
+      // Batch 81: no guest still owed food or money. Read only: the refusal changes nothing.
+      await refused(retire({}), "open-orders");
+      await admin.query("SET session_replication_role = replica");
+      await admin.query(
+        "INSERT INTO rms_ordering.order_termination_record (termination_id,operation_id,brand_id,store_id,order_id,order_batch_id,expected_order_version,terminated_order_version,expected_source_checkpoint,previous_phase,phase,actor_type,actor_id,purpose_code,permission_code,reason_code,workflow_version_id,transition_id,source_digest,terminated_at) VALUES ($1,$2,$3,$4,$5,$6,2,3,$7,'Accepted','Cancelled','User',$8,'ORDER_CANCEL','ordering.order.cancel','STAFF_CANCELLED',$9,$10,$11,$12)",
+        [
+          A.n(0x5a),
+          A.n(0x5b),
+          A.brandReference,
+          A.stores[0].ref,
+          A.order,
+          A.n(0x52),
+          A.n(0x5c),
+          A.staff,
+          A.n(0x53),
+          A.n(0x5d),
+          "sha256:" + "f".repeat(64),
+          ms(now - 2 * DAY),
+        ],
+      );
+      await admin.query("SET session_replication_role = origin");
+      await refused(retire({}), "refunds-in-progress");
+      await admin.query("SET session_replication_role = replica");
+      await admin.query(
+        "INSERT INTO rms_payment.dining_table_online_refund_outcome (online_refund_id,brand_id,store_id,status,amount_minor,provider_observed_at,recorded_at,audit_id) VALUES ($1,$2,$3,'Failed',500,$4,$4,$5)",
+        [onlineRefund, A.brandReference, A.stores[1].ref, ms(now - DAY + 60_000), A.n(0x5e)],
+      );
+      await admin.query("SET session_replication_role = origin");
       // An export made before this pause misses what staff did during it (refunds, day close).
       const stale = await exportMerchantData({
         ...common,
@@ -516,6 +705,8 @@ it("exports one merchant and retires it, keeping its records and never touching 
         "platform_audit.audit_chain_head",
         "platform_audit.audit_record",
         "rms_dining.dining_session",
+        "rms_ordering.order_termination_record",
+        "rms_payment.dining_table_online_refund_outcome",
       ]);
 
       // ---- Dry run: counts, rolled back.
@@ -527,11 +718,12 @@ it("exports one merchant and retires it, keeping its records and never touching 
         membersLeft: 1,
         memberCodesDeleted: 1,
         staffNamesRemoved: 2,
-        membershipsEnded: 1,
-        storePlacesEnded: 2,
+        membershipsEnded: 2,
+        storePlacesEnded: 3,
         pinsCleared: 2,
         tabletsRevoked: 2,
         staffSignInsEnded: 2,
+        staffOwnSignInsEnded: 2,
         invitationsWithdrawn: 2,
         storesArchived: 2,
       });
@@ -685,6 +877,183 @@ it("exports one merchant and retires it, keeping its records and never touching 
           await tool.query("ROLLBACK");
         }
       }
+
+      // ---- After leaving: each way in is refused, as the pilot API role, and none lands at B.
+      // Sign-ins on staff's own devices: the one bound to A ended; the one bound to B, and one
+      // not yet bound to any merchant, are as they were.
+      assert.deepEqual(await sessionStatus(A.n(0x60)), {
+        status: "Revoked",
+        reason: "MembershipDisabled",
+      });
+      assert.deepEqual(await sessionStatus(id(0x3010)), {
+        status: "Revoked",
+        reason: "MembershipDisabled",
+      });
+      assert.deepEqual(await sessionStatus(id(0x3011)), { status: "Active", reason: null });
+      assert.deepEqual(await sessionStatus(A.n(0x61)), { status: "Active", reason: null });
+      assert.deepEqual(await sessionStatus(B.n(0x60)), { status: "Active", reason: null });
+      const api = await createPilotApiRole(admin, context, "wp2423_mdr");
+      const asApi = async (work) => {
+        await tool.query("BEGIN");
+        try {
+          await tool.query(`SET LOCAL ROLE ${api}`);
+          await tool.query("SET LOCAL statement_timeout='30s'");
+          return await work({ query: (sql, values = []) => tool.query(sql, [...values]) });
+        } finally {
+          await tool.query("ROLLBACK");
+        }
+      };
+      const at = new Date().toISOString();
+      // Staff sign-in: no current place at A for anyone; the person who also works at B keeps B.
+      for (const [m, store, actor, expected] of [
+        [A, A.stores[0], A.staff, false],
+        [A, A.stores[1], both, false],
+        [B, B.stores[0], both, true],
+        [B, B.stores[0], A.staff, false],
+      ])
+        assert.equal(
+          await asApi((tx) =>
+            isActiveStoreMember(tx, {
+              brandReference: m.brandReference,
+              storeReference: store.ref,
+              actorReference: actor,
+              at,
+            }),
+          ),
+          expected,
+          `${m.code} ${store.code}`,
+        );
+      // Store tablet PIN: A's tablet is revoked and refuses a PIN; B's tablet still works.
+      const tablet = (store) =>
+        asApi((tx) => findStoreSignInDevice(tx, { selectorHash: store.tablet.toString("hex") }));
+      assert.equal((await tablet(A.stores[0])).active, false);
+      assert.equal((await tablet(B.stores[0])).active, true);
+      assert.deepEqual(
+        await asApi((tx) =>
+          checkStaffPin(
+            tx,
+            {
+              brandReference: A.brandReference,
+              storeReference: A.stores[0].ref,
+              deviceReference: A.n(0x102),
+              actorReference: A.staff,
+              eligible: true,
+              pin: "135790",
+              at,
+              attemptReference: id(0x6001),
+              auditReference: id(0x6002),
+              lockAuditReference: id(0x6003),
+            },
+            { hash: () => assert.fail("no PIN is read on a revoked tablet") },
+            { retentionPolicyCode: "AUDIT_DEFAULT", retentionPolicyVersion: 1 },
+          ),
+        ),
+        { status: "DeviceInactive" },
+      );
+      // Table code and pickup code, through Dining's QR check: A's are refused; B's still open.
+      const kid = "retire-test";
+      const keySet = {
+        registryVersion: 1,
+        registryEvidenceReference: id(0x6010),
+        validUntil: ms(Date.now() + 30 * DAY),
+        keys: [
+          {
+            kid,
+            algorithm: "ES256",
+            state: "Current",
+            publicKeyReference: id(0x6011),
+            validFrom: ms(Date.now() - 30 * DAY),
+            validUntil: ms(Date.now() + 30 * DAY),
+            compromisedAt: null,
+          },
+        ],
+      };
+      const scan = async (m, store, channel, binding = { m, store }) => {
+        const publicStore = binding.m.n(0x70);
+        const payload = {
+          schemaVersion: 1,
+          qrReference: m.n(channel === "DineIn" ? 0x71 : 0x72),
+          publicStoreReference: m.n(0x70),
+          publicTableReference: channel === "DineIn" ? m.n(0x73) : null,
+          channel,
+          locale: "zh-CN",
+          issuedAt: ms(Date.now() - 3_600_000),
+          expiresAt: ms(Date.now() + 7 * DAY),
+          revocationVersion: 1,
+        };
+        const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+        const qrToken = [
+          encode({ alg: "ES256", kid, typ: "BOP-QR" }),
+          encode(payload),
+          randomBytes(64).toString("base64url"),
+        ].join(".");
+        const window = { validFrom: ms(Date.now() - DAY), validUntil: ms(Date.now() + 8 * DAY) };
+        return asApi(async (transaction) => {
+          const options = {
+            transaction,
+            evaluatedAt: new Date().toISOString(),
+            binding: {
+              tenantReference: binding.m.tenantReference,
+              publicStoreReference: publicStore,
+              brandReference: binding.m.brandReference,
+              storeReference: binding.store.ref,
+              lookupEvidenceReference: binding.m.n(0x74),
+              ...window,
+            },
+            // Synthetic current public-purpose approval: the Store's own state decides.
+            authorize: async () => true,
+            authorizeRegistration: async () => true,
+          };
+          const registration = {
+            payload: { ...payload, publicStoreReference: publicStore },
+            state: "Enabled",
+            contextEvidenceReference: binding.m.n(0x75),
+            ...window,
+          };
+          const contexts =
+            channel === "DineIn"
+              ? createConfiguredDiningQrContext({
+                  ...options,
+                  registration: { ...registration, tableReference: binding.store.table },
+                })
+              : createConfiguredPickupQrContext({ ...options, registration });
+          const service = createQrTableContextService({
+            keys: { load: async () => keySet },
+            // The signature is not what is tested here; the Store's own state is.
+            verifier: { verify: async () => "Verified" },
+            contexts,
+            telemetry: { record: () => undefined },
+          });
+          return (
+            await service.resolveQrTableContext({
+              qrToken,
+              evaluatedAt: new Date().toISOString(),
+              purpose: "CustomerEntry",
+            })
+          ).status;
+        });
+      };
+      for (const channel of ["DineIn", "Pickup"]) {
+        assert.equal(await scan(A, A.stores[0], channel), "QrUnavailable", "A " + channel);
+        assert.equal(await scan(B, B.stores[0], channel), "Verified", "B " + channel);
+        // A's code read against B's Store is never B's.
+        assert.equal(
+          await scan(A, A.stores[0], channel, { m: B, store: B.stores[0] }),
+          "QrUnavailable",
+          "A's " + channel + " code at B",
+        );
+      }
+      // Staff (or BOP support) reading a kept order see why its contact is gone.
+      assert.deepEqual(
+        await asApi((tx) =>
+          loadOrderPickupContact(
+            tx,
+            { brandReference: A.brandReference, storeReference: A.stores[0].ref },
+            A.order,
+          ),
+        ),
+        { status: "Removed", removedAt: ms(now), because: "MerchantRetired" },
+      );
 
       // ---- Again: already retired, nothing written.
       const again = await retire({ apply: true, confirm: A.code, now: () => now + 1000 });
