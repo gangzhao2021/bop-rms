@@ -176,3 +176,56 @@ it("WP-2423 role presets: a Store's version is offered what BOP changed in the p
     setLanguageForTest("en");
   }
 });
+
+it("WP-2423 item 19: a Brand role is edited by the Brand Owner for every store, and read-only to store roles", () => {
+  // The Brand Owner may change it: the editing buttons and where the change applies.
+  const owner = render(
+    withRole(
+      { scope: "Brand", kind: "Preset", operations: ["Revise", "Deactivate", "Duplicate"] },
+      null,
+    ),
+    "IAM-ROLE-EDITOR",
+  );
+  expect(owner).toContain("Edit this preset");
+  expect(owner).toContain("Brand role: changes apply at every store in the brand.");
+  expect(owner).not.toContain("only the Brand Owner can change it");
+  noInternals(owner);
+  // A Store Owner or Store Manager reads it and is told who changes it; no editing buttons.
+  const store = render(
+    withRole({ scope: "Brand", kind: "Preset", operations: [] }, null),
+    "IAM-ROLE-EDITOR",
+  );
+  expect(store).toContain("Brand role: only the Brand Owner can change it.");
+  expect(store).not.toContain("Edit this preset");
+  expect(store).not.toContain("Make a copy");
+  expect(store).not.toContain("Give them another role first");
+  // The Brand Owner role itself stays locked.
+  const locked = render(
+    withRole({ scope: "Brand", locked: true, operations: ["Duplicate"] }, null),
+    "IAM-ROLE-EDITOR",
+  );
+  expect(locked).toContain("cannot be edited or removed");
+  expect(locked).not.toContain("Brand role:");
+  // A BOP update to a Brand preset is the Brand's to keep or take, in Chinese too.
+  const offer = withRole(
+    {
+      scope: "Brand",
+      kind: "YourVersion",
+      operations: ["Revise", "Duplicate"],
+      presetUpdate: { added: ["ordering.order.read"], removed: [] },
+    },
+    null,
+  );
+  expect(render(offer, "IAM-ROLE-EDITOR")).toContain("Keep the brand&#x27;s version without it");
+  setLanguageForTest("zh-Hans");
+  try {
+    const zh = render(offer, "IAM-ROLE-EDITOR");
+    expect(zh).toContain("保持品牌版本，不加");
+    expect(zh).toContain("品牌角色：改动对品牌下所有门店生效。");
+    expect(
+      render(withRole({ scope: "Brand", kind: "Preset", operations: [] }, null), "IAM-ROLE-EDITOR"),
+    ).toContain("品牌角色：只有品牌所有者可以修改。");
+  } finally {
+    setLanguageForTest("en");
+  }
+});

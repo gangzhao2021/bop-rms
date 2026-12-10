@@ -402,7 +402,9 @@ function PresetUpdateOffer({
               {t("Add to my version")}
             </button>{" "}
             <button disabled={busy} onClick={() => void keep("Add", offer.added)}>
-              {t("Keep mine without it")}
+              {role.scope === "Brand"
+                ? t("Keep the brand's version without it")
+                : t("Keep mine without it")}
             </button>
           </div>
         </>
@@ -427,7 +429,9 @@ function PresetUpdateOffer({
               {t("Remove from my version")}
             </button>{" "}
             <button disabled={busy} onClick={() => void keep("Remove", offer.removed)}>
-              {t("Keep mine with it")}
+              {role.scope === "Brand"
+                ? t("Keep the brand's version with it")
+                : t("Keep mine with it")}
             </button>
           </div>
         </>
@@ -446,6 +450,7 @@ function PresetUpdateOffer({
     </div>
   );
 }
+const brandRoleNote = () => t("Brand role: changes apply at every store in the brand.");
 function Editor({
   view,
   role,
@@ -478,7 +483,10 @@ function Editor({
     description: description.trim() || name.trim(),
     actions: [...selected].sort(),
   });
-  const removeBlocked = role.state === "InUse" && !role.locked && !may("Deactivate");
+  // A Brand role the viewer cannot change says who changes it instead (no "give them another role").
+  const readOnlyBrandRole = role.scope === "Brand" && role.operations.length === 0;
+  const removeBlocked =
+    role.state === "InUse" && !role.locked && !readOnlyBrandRole && !may("Deactivate");
   return (
     <div className="detail-section-grid">
       {change ? (
@@ -652,6 +660,7 @@ function Editor({
               onChange={(event) => setDescription(event.currentTarget.value)}
             />
           </label>
+          {role.scope === "Brand" ? <p>{brandRoleNote()}</p> : null}
           <PermissionPicker catalog={catalog} selected={selected} onChange={setSelected} />
           <RoleSummary catalog={catalog} selected={[...selected]} memberCount={role.memberCount} />
           <button
@@ -680,6 +689,13 @@ function Editor({
           )}
           {role.locked ? (
             <p>{t("The owner role always holds everything, so it cannot be edited or removed.")}</p>
+          ) : role.scope === "Brand" ? (
+            // WP-2423 item 19: a Brand role is changed at Brand scope, for every Store at once.
+            <p>
+              {role.operations.length > 0
+                ? brandRoleNote()
+                : t("Brand role: only the Brand Owner can change it.")}
+            </p>
           ) : null}
           {role.retiredByBop > 0 ? (
             <p role="note">

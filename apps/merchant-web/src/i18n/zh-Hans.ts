@@ -9082,11 +9082,13 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "What the preset added": "预设新增的内容",
   "Add to my version": "加到本店版本",
   "Keep mine without it": "保持本店版本，不加",
+  "Keep the brand's version without it": "保持品牌版本，不加",
   "No longer in the BOP preset: {list}. Remove it from your version?":
     "BOP 预设已不再包括：{list}。要从本店的版本里去掉吗？",
   "What the preset no longer has": "预设去掉的内容",
   "Remove from my version": "从本店版本去掉",
   "Keep mine with it": "保持本店版本，不去掉",
+  "Keep the brand's version with it": "保持品牌版本，不去掉",
   "Adding or removing goes through approval like any change. Until it is on, staff keep what they have now.":
     "加上或去掉都和其他改动一样需要批准；启用前，员工保持现在的权限。",
   "Written by {by}": "由{by}编写",
@@ -9114,6 +9116,8 @@ export const zhHans: Readonly<Record<string, string>> = Object.freeze({
   "Not turned on yet: nobody can be given this role until it is approved and turned on.":
     "尚未启用：批准并启用之前，不能把这个角色给任何人。",
   "Nothing yet.": "暂时没有。",
+  "Brand role: changes apply at every store in the brand.": "品牌角色：改动对品牌下所有门店生效。",
+  "Brand role: only the Brand Owner can change it.": "品牌角色：只有品牌所有者可以修改。",
   "The owner role always holds everything, so it cannot be edited or removed.":
     "店主角色始终拥有全部权限，不能修改或移除。",
   "Restore default": "恢复默认",
