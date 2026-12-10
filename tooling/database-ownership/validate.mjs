@@ -3451,7 +3451,11 @@ async function scanUnsupported(root, module, diagnostics) {
             "role_administration_permission",
             "role_administration_decision",
           ].every((table) => module.manifest.ownedDatabase?.tables?.includes(table)) &&
-          moduleRelative === "src/infrastructure/persistence/store-role-provisioning-store.ts";
+          [
+            "src/infrastructure/persistence/store-role-provisioning-store.ts",
+            // WP-2423 item 19: template roles written for a Store's or a Brand's provisioning.
+            "src/infrastructure/persistence/template-role-upgrade.ts",
+          ].includes(moduleRelative);
         // WP-2423 / DEC-PERM-BRAND-ROLES: signed Brand role provisioning.
         const acceptedBrandRoleProvisioningAsset =
           module.packageName === "@bop/permission" &&

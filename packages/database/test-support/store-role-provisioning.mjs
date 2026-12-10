@@ -8,6 +8,7 @@ import {
   provisionBrandRoles,
   permissionCatalogDigest,
   provisionStoreRoles,
+  readBrandTemplateRoles,
   readStoreTemplateRoles,
   storePermissionCatalogVersion,
   storeRoleProvisioningPlanDigest,
@@ -123,9 +124,8 @@ export async function openSyntheticStoreRoles(admin, input) {
  * Owner's Membership must exist.
  */
 export async function openSyntheticBrandRoles(admin, input) {
-  const { tenant, brand, operator, approver, at, next, owner } = input;
-  const environment = next(),
-    keyReference = next();
+  const { tenant, brand, operator, at, next, owner } = input;
+  const environment = next();
   const plan = buildBrandRoleProvisioningPlan({
     environmentReference: environment,
     operationReference: next(),
@@ -140,6 +140,13 @@ export async function openSyntheticBrandRoles(admin, input) {
     templates: ["brand-owner", "recipe-developer", "recipe-reviewer"],
     nextReference: next,
   });
+  return applySignedBrandPlan(admin, input, environment, plan);
+}
+
+/** Signs a Brand plan with a test key pair and applies it as the release tool's principal does. */
+async function applySignedBrandPlan(admin, input, environment, plan) {
+  const { brand, operator, approver, at, next } = input;
+  const keyReference = next();
   const keys = generateKeyPairSync("ed25519");
   const unsigned = {
     profile: "BrandRoleProvisioningApprovalV1",
@@ -192,6 +199,59 @@ export async function openSyntheticBrandRoles(admin, input) {
     await admin.query("ROLLBACK");
     throw error;
   }
+}
+
+/**
+ * Test-only (WP-2423 item 19): upgrades an opened synthetic Brand's template roles through the real
+ * signed provisioning path, as if they had been opened at catalog version 1 (the isolated
+ * database's provisioning record is rewound; its append-only trigger is suspended solely for
+ * that). Runs as the owner client, as the release tool's principal does; returns the result.
+ */
+export async function upgradeSyntheticBrandRoles(admin, input) {
+  const { tenant, brand, operator, approver, at, next } = input;
+  await admin.query(
+    "INSERT INTO bop_permission.permission_catalog_revision VALUES(1,$1,$2,$3,$4,$5,$6,1,0,$7,'ConfigurationMetadata') ON CONFLICT DO NOTHING",
+    ["sha256:" + "0".repeat(64), next(), operator, approver, next(), next(), at],
+  );
+  await admin.query(
+    "ALTER TABLE bop_permission.brand_role_provisioning DISABLE TRIGGER brand_role_provisioning_append_only",
+  );
+  await admin.query(
+    "UPDATE bop_permission.brand_role_provisioning SET catalog_version=1 WHERE brand_id=$1",
+    [brand],
+  );
+  await admin.query(
+    "ALTER TABLE bop_permission.brand_role_provisioning ENABLE TRIGGER brand_role_provisioning_append_only",
+  );
+  await admin.query("BEGIN");
+  let current;
+  try {
+    current = await readBrandTemplateRoles(admin, {
+      tenantReference: tenant,
+      brandReference: brand,
+    });
+    await admin.query("COMMIT");
+  } catch (error) {
+    await admin.query("ROLLBACK");
+    throw error;
+  }
+  const environment = next();
+  const plan = buildBrandRoleProvisioningPlan({
+    environmentReference: environment,
+    operationReference: next(),
+    operatorReference: operator,
+    tenantReference: tenant,
+    brandReference: brand,
+    catalogVersion: storePermissionCatalogVersion,
+    catalogDigest: permissionCatalogDigest(),
+    previousCatalogVersion: 1,
+    existingRoles: current.roles,
+    effectiveFrom: at,
+    reasonCode: "BRAND_ROLE_TEMPLATE_UPGRADE",
+    templates: ["brand-owner", "recipe-developer", "recipe-reviewer"],
+    nextReference: next,
+  });
+  return (await applySignedBrandPlan(admin, input, environment, plan)).result;
 }
 
 /**

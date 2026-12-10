@@ -1,6 +1,5 @@
 import { appendAuditRecordInTransaction, appendPlatformAuditRecordInTransaction } from "@bop/audit";
 import {
-  storePermissionCatalog,
   storePermissionCatalogVersion,
   brandRoleTemplateCodes,
   brandRoleTemplateProfiles,
@@ -12,13 +11,16 @@ import {
   brandRoleProvisioningPlanDigest,
   verifyBrandRoleProvisioningApproval,
   type BrandRoleProvisioningApproval,
-  type BrandRoleProvisioningRole,
 } from "../../contracts/brand-role-provisioning.js";
 import type {
   StoreRoleProvisioningResult,
   StoreRoleProvisioningTransaction,
 } from "./store-role-provisioning-store.js";
 import { permissionCatalogDigest } from "./permission-catalog-synchronizer.js";
+import {
+  templateRolesSql as brandTemplateRolesSql,
+  writeTemplateRoles,
+} from "./template-role-upgrade.js";
 
 export interface BrandRoleProvisioningOptions {
   readonly clock: { now(): string };
@@ -45,27 +47,9 @@ export interface BrandRoleProvisioningOptions {
 const conflict = (): never => {
   throw new StoreRoleProvisioningError("STORE_ROLE_PROVISIONING_CONFLICT");
 };
-const groupCode = (action: string): string =>
-  (
-    storePermissionCatalog().find((entry) => entry.code === action)?.module ??
-    action.split(".")[0] ??
-    action
-  )
-    .replaceAll("-", "_")
-    .toLowerCase();
-const highRisk = new Set(
-  storePermissionCatalog()
-    .filter((entry) => entry.risk === "High")
-    .map((entry) => entry.code),
-);
 const scopeSql =
   "SELECT set_config('bop.tenant_id',$1,true),set_config('bop.brand_id',$2,true),set_config('bop.store_id','',true)";
-const templateRolesSql = `SELECT r.role_id::text role_reference,r.role_code,v.administration_reference::text administration_reference,
-   v.version::int version,v.role_type,v.lifecycle
- FROM bop_permission.role r
- JOIN LATERAL (SELECT * FROM bop_permission.role_administration_version x WHERE x.brand_id=r.brand_id AND x.role_id=r.role_id
-   ORDER BY x.version DESC LIMIT 1) v ON true
- WHERE r.brand_id=$1 AND r.store_id IS NULL AND r.role_code=ANY($2::text[])`;
+const templateRolesSql = brandTemplateRolesSql("Brand");
 
 /** Owner-repository read for the release tool: latest provisioned version and existing Brand roles. */
 export async function readBrandTemplateRoles(
@@ -90,6 +74,7 @@ export async function readBrandTemplateRoles(
   const rows = (
     await tx.query(templateRolesSql, [
       scope.brandReference,
+      null,
       brandRoleTemplateCodes.map((template) => brandRoleTemplateProfiles[template].roleCode),
     ])
   ).rows;
@@ -201,6 +186,7 @@ export async function provisionBrandRoles(
     (
       await tx.query(templateRolesSql, [
         plan.brandReference,
+        null,
         plan.roles.map((role) => role.roleCode),
       ])
     ).rows.map((row) => [String(row.role_code), row]),
@@ -213,8 +199,9 @@ export async function provisionBrandRoles(
       (plan.previousCatalogVersion === null ||
         row.role_reference !== role.roleReference ||
         row.administration_reference !== role.administrationReference ||
-        row.role_type !== "System" ||
-        !["Active", "Deactivated"].includes(String(row.lifecycle)))
+        // WP-2423 item 19: the Brand may hold its own version of a preset, or have a change
+        // waiting on one (writeTemplateRoles keeps the one and sends the other back).
+        !["Active", "Deactivated"].includes(String(row.effective_lifecycle)))
     )
       return conflict();
   }
@@ -241,117 +228,27 @@ export async function provisionBrandRoles(
     if (updated.rows.length !== 1) return conflict();
   }
 
-  const insertGrants = (role: BrandRoleProvisioningRole, granted: readonly string[]) =>
-    granted.length === 0
-      ? Promise.resolve()
-      : tx.query(
-          `INSERT INTO bop_permission.permission_grant(grant_id,role_id,permission_id,brand_id,store_id,lifecycle,effective_from,effective_until,version,created_at,updated_at)
-           SELECT g,$1,p,$2,NULL,'Active',$3,NULL,1,$4,$4 FROM unnest($5::uuid[],$6::uuid[]) AS t(g,p)`,
-          [
-            role.roleReference,
-            plan.brandReference,
-            plan.effectiveFrom > at ? plan.effectiveFrom : at,
-            at,
-            granted.map(() => options.nextReference()),
-            granted.map((action) => permissions.get(action)),
-          ],
-        );
-  let grantCount = 0,
-    addedCount = 0,
-    revokedCount = 0;
-  for (const role of plan.roles) {
-    const row = existing.get(role.roleCode);
-    const version = row === undefined ? 1 : Number(row.version) + 1,
-      lifecycle = row === undefined ? "Active" : String(row.lifecycle);
-    if (row === undefined) {
-      await tx.query(
-        "INSERT INTO bop_permission.role(role_id,brand_id,store_id,role_code,lifecycle,effective_from,effective_until,version,created_at,updated_at) VALUES($1,$2,NULL,$3,'Active',$4,NULL,1,$5,$5)",
-        [role.roleReference, plan.brandReference, role.roleCode, plan.effectiveFrom, at],
-      );
-      await insertGrants(role, role.actions);
-      addedCount += role.actions.length;
-    } else {
-      const held = (
-        await tx.query(
-          `SELECT g.grant_id::text grant_id,d.action_code FROM bop_permission.permission_grant g
-           JOIN bop_permission.permission_definition d ON d.permission_id=g.permission_id
-           WHERE g.role_id=$1 AND g.brand_id=$2 AND g.lifecycle='Active'`,
-          [role.roleReference, plan.brandReference],
-        )
-      ).rows;
-      const heldActions = new Set(held.map((item) => String(item.action_code)));
-      const added = role.actions.filter((action) => !heldActions.has(action)),
-        removed = held.filter((item) => !role.actions.includes(String(item.action_code)));
-      await insertGrants(role, added);
-      if (removed.length > 0)
-        await tx.query(
-          "UPDATE bop_permission.permission_grant SET lifecycle='Revoked',version=version+1,updated_at=$2 WHERE grant_id=ANY($1::uuid[]) AND lifecycle='Active'",
-          [removed.map((item) => item.grant_id), at],
-        );
-      addedCount += added.length;
-      revokedCount += removed.length;
-    }
-    grantCount += role.actions.length;
-    await tx.query(
-      `INSERT INTO bop_permission.role_administration_version(administration_reference,role_id,version,brand_id,store_id,role_code,display_name,description,
-         role_type,lifecycle,source_policy_version,authored_by_reference,submitted_by_reference,approved_by_reference,decision_evidence_reference,reason_code,changed_at,data_classification)
-       VALUES($1,$2,$3,$4,NULL,$5,$6,$7,'System',$8,$9,$10,$10,$11,$12,$13,$14,'ConfigurationMetadata')`,
-      [
-        role.administrationReference,
-        role.roleReference,
-        version,
-        plan.brandReference,
-        role.roleCode,
-        role.displayName,
-        role.description,
-        lifecycle,
-        policyVersion,
-        plan.operatorReference,
-        approval.approvedByReference,
-        approval.approvalEvidenceReference,
-        plan.reasonCode,
-        at,
-      ],
-    );
-    await tx.query(
-      `INSERT INTO bop_permission.role_administration_permission(selection_reference,brand_id,store_id,administration_reference,administration_version,
-         permission_id,action_code,group_code,high_risk,dependency_actions,data_classification)
-       SELECT s,$1,NULL,$2,$3,p,a,g,h,'[]'::jsonb,'ConfigurationMetadata'
-       FROM unnest($4::uuid[],$5::uuid[],$6::text[],$7::text[],$8::boolean[]) AS t(s,p,a,g,h)`,
-      [
-        plan.brandReference,
-        role.administrationReference,
-        version,
-        role.actions.map(() => options.nextReference()),
-        role.actions.map((action) => permissions.get(action)),
-        role.actions,
-        role.actions.map(groupCode),
-        role.actions.map((action) => highRisk.has(action)),
-      ],
-    );
-    const decisions: (readonly [string, string])[] = [
-      ["Submitted", plan.operatorReference],
-      ["Approved", approval.approvedByReference],
-    ];
-    if (lifecycle === "Active") decisions.push(["Activated", plan.operatorReference]);
-    for (const [decision, actor] of decisions)
-      await tx.query(
-        `INSERT INTO bop_permission.role_administration_decision(decision_reference,brand_id,store_id,administration_reference,administration_version,
-           decision,actor_reference,reason_code,evidence_reference,occurred_at,data_classification)
-         VALUES($1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,'ConfigurationMetadata')`,
-        [
-          options.nextReference(),
-          plan.brandReference,
-          role.administrationReference,
-          version,
-          decision,
-          actor,
-          plan.reasonCode,
-          approval.approvalEvidenceReference,
-          at,
-        ],
-      );
-  }
+  const {
+    grantCount,
+    addedCount,
+    revokedCount,
+    customizedRoleCount,
+    rebasedRoleCount,
+    retiredFromCustomCount,
+  } = await writeTemplateRoles(tx, {
+    brandReference: plan.brandReference,
+    storeReference: null,
+    roles: plan.roles,
+    existing,
+    permissions,
+    policyVersion,
+    at,
+    effectiveFrom: plan.effectiveFrom,
+    operatorReference: plan.operatorReference,
+    reasonCode: plan.reasonCode,
+    approval,
+    nextReference: options.nextReference,
+  });
   if (plan.ownerAssignment !== null) {
     const owner = plan.roles.find((role) => role.template === "brand-owner");
     if (!owner) return conflict();
@@ -395,6 +292,9 @@ export async function provisionBrandRoles(
       grantCount,
       addedCount,
       revokedCount,
+      customizedRoleCount,
+      rebasedRoleCount,
+      retiredFromCustomCount,
       ownerAssigned: plan.ownerAssignment !== null,
       approvedBy: approval.approvedByReference,
       approvalEvidence: approval.approvalEvidenceReference,
@@ -461,5 +361,8 @@ export async function provisionBrandRoles(
     addedCount,
     revokedCount,
     policyVersion,
+    customizedRoleCount,
+    rebasedRoleCount,
+    retiredFromCustomCount,
   });
 }
