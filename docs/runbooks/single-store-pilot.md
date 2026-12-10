@@ -2604,9 +2604,11 @@ Paths are as the container sees them (`.local/...` is `.local/pilot-runtime/...`
    `--runtime-environment InternalTest`, the merchant's tenant, Brand and Store, the operator and
    approver of step 3, and a fresh `--operation` and `--approval-evidence`, issued within 15 minutes.
    Rerunning is safe: see "What a rerun does" in [Workflows](#6-workflows-workflow-release-install).
-6. **Restart** in a planned update window (`maintenance start`, `up -d --force-recreate pilot ops`,
-   wait for `/ready`, `maintenance end`). It starts serving; check `supervisor.health.json` shows
-   `stores/<name>:…` running.
+6. **No restart** (batch 79, [DEC-STORE-HOT-RELOAD](../spec/design/store-hot-reload.md)): the
+   running services picked up `stores.json` when step 4 listed it, and the other merchants were
+   not interrupted. Until step 5 is done its workers may report not running and are tried again;
+   within about a minute after step 5, `supervisor.health.json` shows `stores/<name>:…` running.
+   See [Opening or retiring a Store while running](#opening-or-retiring-a-store-while-running).
 7. **In the product, as the Owner** (`/internal-test/staff`, `owner-<name>`), Store setup
    (`/app/organization/stores/<store>/setup`): one page, "Open your store" (DEC-STORE-FIRST-OPENING).
    - **Fill the page:** name, address, phone, business name and GST/HST number, order types, opening
@@ -2717,8 +2719,11 @@ reference> --name demo-2`. It reads the Store's own default stock site as the se
    recorded; untracked dishes sell. A Store directory that cannot be loaded never stops the
    others: the services log `PILOT_HTTPS_STORE_UNAVAILABLE`, `PILOT_CUSTOMER_STORE_UNAVAILABLE`
    or `PILOT_API_STORE_UNAVAILABLE` with its code and `stores/<name>`, and serve the other
-   Stores; the supervisor shows attention for that Store's workers only. To redo it: set
-   `stores.json` aside, delete `stores/<name>/`, rerun the directory command, restart. The
+   Stores; the supervisor shows attention for that Store's workers only. Each service tries it
+   again every minute, so once its directory is fixed it starts without a restart. To redo it from
+   the start: set `stores.json` aside, delete `stores/<name>/`, rerun the directory command, then
+   restart in a planned update window (an entry taken out of the list is applied only at a
+   restart). The
    directory command also creates the Store's TEST payment simulator through its own initialiser
    (its tables, no records); running it again on an existing Store is refused and leaves the
    Store's files as they are. A Store directory written before that (an empty
@@ -2726,7 +2731,11 @@ reference> --name demo-2`. It reads the Store's own default stock site as the se
 /app/.local/pilot-v15/stores/<name>` (no other flags; it adds missing tables and never removes a
    record).
 
-5. **Restart** in a planned update window. Only the Owner (Store Owner or Brand Owner) adds
+5. **No restart** (batch 79): the running services start serving it within about 10 seconds of
+   step 4 listing it, without a window for the other Stores; check `supervisor.health.json` shows
+   `stores/<name>:…` running (see
+   [Opening or retiring a Store while running](#opening-or-retiring-a-store-while-running)). Only
+   the Owner (Store Owner or Brand Owner) adds
    someone from another Store to this one (Staff, "Your staff at other stores"): moving staff
    between Stores changes who can act there. A Store Manager or Area Manager who needs someone
    asks the Owner. Staff assigned to the new Store see it on the Stores page and switch to it;
@@ -2991,6 +3000,64 @@ number is deleted at once. The ledger keeps an anonymous account so the report s
 have no way to see or recover a whole phone number. A guest who asks staff to remove them without their
 phone: _Owner input needed; there is no staff path in this version, because staff can't identify them
 by more than four digits._
+
+## Opening or retiring a Store while running
+
+Batch 79, [DEC-STORE-HOT-RELOAD](../spec/design/store-hot-reload.md) (coordinator decision, Owner
+may overrule). The API entry, the HTTPS entry, the shared Store workers (`store-workers`) and the
+supervisor read `stores.json` every 5 seconds. No restart and no update window is needed to open
+or retire a Store; the other Stores are never restarted.
+
+**What normal looks like.** Each of those services' logs has, once per change,
+`PILOT_STORES_RELOAD_ACCEPTED` with the served Stores and the retired ones, then
+`PILOT_STORE_STARTED` (or `PILOT_STORE_STOPPED`) with `stores/<name>`. The supervisor (log and
+`supervisor.health.json`) lists `stores/<name>:<service>` as `starting`, then `running`, within a
+minute. The operations monitor gives the Store its own board on its next cycle. The first Store
+beyond the installation's own also has the supervisor start `store-workers`.
+
+**Open a Store:** write its directory and list it (the directory command of
+[Opening a TEST merchant](#opening-a-test-merchant-on-the-internal-test-installation) or
+[a TEST second Store](#opening-a-test-second-store-on-the-internal-test-installation) does both,
+directory first). A Store is only ever added at the end of `"stores"`. Edit the file only by writing
+a copy and renaming it over the old one, never in place:
+
+```bash
+cp .local/pilot-runtime/pilot-v15/stores.json .local/pilot-runtime/pilot-v15/stores.json.next
+```
+
+Edit `stores.json.next`, then:
+
+```bash
+mv .local/pilot-runtime/pilot-v15/stores.json.next .local/pilot-runtime/pilot-v15/stores.json
+```
+
+**Retire a Store** (it stops being served; nothing of it is deleted): first pause the merchant or
+close the Store in the product so no new guest arrives, let its open tables and orders finish, then
+add it to `"retired"`, keeping it in `"stores"` where it is:
+
+```json
+{ "schemaVersion": 1, "stores": ["stores/demo-2", "stores/tea"], "retired": ["stores/demo-2"] }
+```
+
+Its API, staff side and workers stop; requests already on their way get 60 seconds. Its table and
+pickup codes then answer as a Store not served here (`CUSTOMER_STORE_NOT_FOUND`), never another
+merchant. Its staff are told the Store is not served here and sign in again to another Store they
+work at. Its directory, orders, payments, refunds, settlements, tax and audit records stay as they
+are for the retention period; exporting or deleting a merchant's personal data is a separate step.
+Taking it out of `"retired"` serves it again in the same place.
+
+**What waits for a restart:** removing an entry from `"stores"` or changing the order (the Stores
+after it would change port). Running services refuse that file and keep what they run; at the next
+planned update window the restart reads it as usual. Connection pools also keep the size they had at
+start: a Store opened while running shares them, within the role's limit, until that restart.
+
+| Log line or supervisor entry                                                                                            | What it means                                                                                                                                   | What to do                                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `PILOT_STORES_RELOAD_REFUSED` `file-invalid`; supervisor `stores.json` `attention_required` (root board only)           | The file is not valid as a whole (half written, not JSON, unknown key, a name not `stores/<name>`). Every running Store keeps running as before | Fix the file (copy and rename as above); it is taken on the next read and the entry clears                           |
+| `PILOT_STORES_RELOAD_REFUSED` `file-unreadable`                                                                         | The file cannot be read (permissions, owner)                                                                                                    | Give it back mode `0600` and the services' owner                                                                     |
+| `PILOT_STORES_RELOAD_REFUSED` `restart-required`                                                                        | An entry was removed or moved                                                                                                                   | Put the entry back and use `"retired"`, or leave it for the next planned update window                               |
+| `PILOT_HTTPS_STORE_UNAVAILABLE`, `PILOT_CUSTOMER_STORE_UNAVAILABLE`, `PILOT_API_STORE_UNAVAILABLE` with `stores/<name>` | That Store could not start (its code says why); it is tried again every minute                                                                  | Fix its directory or configuration; it starts by itself                                                              |
+| `PILOT_CONNECTION_BUDGET_EXCEEDED`; supervisor `stores/<name>` `attention_required`                                     | It does not fit the api role's connections and is not started                                                                                   | See [When the budget is exceeded](#restart-time-database-connections-and-memory-per-store); raise the limit, restart |
 
 ## Restart time, database connections and memory per Store
 
