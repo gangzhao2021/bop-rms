@@ -5,6 +5,8 @@
  * nothing here may be that composition's own Store.
  */
 export function createPilotWorkspaceListing({ served, optionSets = () => false, tableQr = false }) {
+  // Batch 79 (store-hot-reload): a function is read per listing (Stores opened while running).
+  const current = typeof served === "function" ? served : () => served;
   return function listed({ context }) {
     // The Store the session is bound to, never the composition's own (v15 2026-10-31: a switch is
     // answered by the Store left, whose workspace then named that Store and was refused).
@@ -18,7 +20,7 @@ export function createPilotWorkspaceListing({ served, optionSets = () => false, 
         timeZone: context.store.timeZone,
       },
       // Candidates only: the BFF lists those the person may use, with each Store's own name.
-      authorizedStores: served.map((store) => ({
+      authorizedStores: current().map((store) => ({
         brandLabel: context.brand.displayName,
         storeLabel: context.store.displayName,
         storeReference: store.storeReference,

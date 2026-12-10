@@ -400,3 +400,108 @@ it("v15 2026-10-31: a broken Store directory is logged and skipped; the other St
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it("batch 79: the entry follows stores.json while running: opens, retires, refuses a bad file", async () => {
+  const { mkdtemp, writeFile, rename, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = await mkdtemp(join(tmpdir(), "https-reload-"));
+  const write = async (value) => {
+    await writeFile(join(directory, "stores.json.next"), JSON.stringify(value));
+    await rename(join(directory, "stores.json.next"), join(directory, "stores.json"));
+  };
+  const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    await write({ schemaVersion: 1, stores: ["stores/demo-2"] });
+    const scopeOf = (name) => ({ ...scope, storeReference: "store-" + name });
+    const storeInstallation = (name) => ({
+      ...installation,
+      loadCustomerRuntime: async () => ({ scope: scopeOf(name), diningTableFiles: [] }),
+      loadMerchantRuntime: async () => ({ ...merchantConfig, scope: scopeOf(name) }),
+      loadProfile: async () => ({ binding: { publicStoreReference: "public-" + name } }),
+    });
+    const broken = new Set(["stores/broken"]);
+    const loadInstallation = async (dir) => {
+      const name = dir.match(/stores\/([^/]+)$/u)?.[1];
+      if (name === undefined) return installation;
+      if (broken.has("stores/" + name)) throw Error("PILOT_INSTALLATION_UNAVAILABLE");
+      return storeInstallation(name);
+    };
+    const calls = [];
+    const served = new Set();
+    const control = {
+      served: () => [...served],
+      openStore: async (store) => {
+        calls.push(["open", store.storeReference, store.apiPort]);
+        served.add(store.storeReference);
+        return true;
+      },
+      retireStore: async (reference) => {
+        calls.push(["retire", reference]);
+        served.delete(reference);
+        return true;
+      },
+      configure: async (value) => calls.push(["configure", value]),
+    };
+    let reconciler = null,
+      options = null;
+    const server = await startConfiguredPilotHttps(directory, {
+      ...setup(),
+      loadInstallation,
+      createResources: async () => ({ publicProfile: { binding: scope } }),
+      loadHosting: async () => ({}),
+      admit: async (_dir, relatives) => relatives,
+      startServer: async (given) => {
+        options = given;
+        for (const store of given.additionalStores) served.add(store.storeReference);
+        given.onStoresControl(control);
+        return { once: () => undefined };
+      },
+      watch: (value) => {
+        reconciler = value;
+        return () => undefined;
+      },
+    });
+    expect(server).toBeTruthy();
+    expect(options.additionalStores.map((store) => store.apiPort)).toEqual([4301]);
+    expect(options.retiredPublicStores).toEqual([]);
+    // A new merchant's Store listed after it (and one whose directory is broken): the new one is
+    // opened on the port of its place; the broken one is logged and not opened.
+    await write({
+      schemaVersion: 1,
+      stores: ["stores/demo-2", "stores/broken", "stores/tea"],
+    });
+    await reconciler.reconcile();
+    expect(calls).toEqual([
+      ["configure", { configuredStores: 3, multiStore: true, retiredPublicStores: [] }],
+      ["open", "store-tea", 4303],
+    ]);
+    expect(logged.mock.calls.map(([line]) => String(line)).join("\n")).toContain(
+      "PILOT_HTTPS_STORE_UNAVAILABLE",
+    );
+    // demo-2 retired: it alone leaves, and its codes become a refusal.
+    calls.length = 0;
+    await write({
+      schemaVersion: 1,
+      stores: ["stores/demo-2", "stores/broken", "stores/tea"],
+      retired: ["stores/demo-2"],
+    });
+    await reconciler.reconcile();
+    expect(calls).toEqual([
+      [
+        "configure",
+        { configuredStores: 2, multiStore: true, retiredPublicStores: ["public-demo-2"] },
+      ],
+      ["retire", "store-demo-2"],
+    ]);
+    // A bad file: nothing opened or retired.
+    calls.length = 0;
+    await writeFile(join(directory, "stores.json"), '{"schemaVersion":1,');
+    await reconciler.reconcile();
+    expect(calls).toEqual([]);
+    expect([...served]).toEqual(["store-tea"]);
+  } finally {
+    logged.mockRestore();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

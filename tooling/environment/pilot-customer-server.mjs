@@ -246,6 +246,13 @@ export async function startInternalCustomerServer({
   // Batch 34: how many other Stores stores.json names (served or not), so a provider callback or
   // order link no served Store claims waits for one that is down instead of being dropped.
   configuredAdditionalStores = additionalStores.length,
+  // Batch 79 (store-hot-reload): the public references of Stores retired in stores.json (their
+  // codes are refused as a Store not served here, never a "try again" outage), and a function
+  // given the control that opens and retires Stores while this server runs.
+  retiredPublicStores = [],
+  onStoresControl,
+  // How long a retired Store's resources stay open for requests already on their way.
+  retiredStoreDrainMs = 60_000,
   // Batch 34: this Store's Stripe webhook claim (null in simulation mode).
   createPaymentWebhookClaim = async () => null,
   // Batch 34: the SNS signature verifier for SES feedback (tests pass a local one).
@@ -350,7 +357,7 @@ export async function startInternalCustomerServer({
     // One Store: its bare-origin posters keep working.
     const qr =
       keys.length === 0
-        ? multiStore
+        ? multiStoreNow
           ? undefined
           : pickupQr
         : pickupByStore.get(String(req.query.store));
@@ -360,8 +367,14 @@ export async function startInternalCustomerServer({
   app.get("/bff/customer/pickup-entry", pickupEntry);
   if (internalTest) app.get("/bff/internal-test/pickup-entry", pickupEntry);
   let resources, simulator;
-  const additionalResources = [],
-    additionalSimulators = [];
+  // Batch 79: what stores.json says now (updated while running by the Stores control).
+  let multiStoreNow = multiStore,
+    configuredNow = configuredAdditionalStores,
+    retiredNow = new Set(retiredPublicStores);
+  // Each other Store served now: { store, resources, simulator }; and those retired, still
+  // draining the requests already on their way.
+  const served = [],
+    draining = new Set();
   // One Store: every guest request goes to the local customer API as before.
   let customerStore = null,
     callbackStore = null;
@@ -421,7 +434,7 @@ export async function startInternalCustomerServer({
     });
     const claimFor = async (create, storeResources, provider) => {
       // One Store: its API takes every Stripe event itself, as before.
-      if (!multiStore) return null;
+      if (!multiStoreNow) return null;
       try {
         return (await create?.(storeResources, provider)) ?? null;
       } catch (error) {
@@ -434,14 +447,31 @@ export async function startInternalCustomerServer({
     // composition (its own Store facts); every one may select the others. One Store: as before.
     // v15 2026-10-31: a Store whose resources or staff composition fail to start is logged and not
     // served (nor offered to switch to); the installation's own Store and the others keep serving.
-    const served = [];
-    for (const store of additionalStores) {
-      let storeResources = null;
+    // Batch 79 (store-hot-reload): the same for a Store opened while running (`openStore`), and a
+    // Store retired while running (`retireStore`) leaves every map below at once; the others never
+    // restart. Each composition reads the served Stores when it uses them, so a Store opened or
+    // retired is offered (or not) to staff at once.
+    const routers = new Map(),
+      ports = new Map();
+    const servedScopes = () =>
+      served.length === 0
+        ? []
+        : [resources, ...served.map((entry) => entry.resources)].map(servedScopeOf);
+    const othersThan = (storeReference) => () =>
+      servedScopes().filter((scope) => scope.storeReference !== storeReference);
+    async function openStore(store) {
+      if (
+        store.storeReference === resources.scope.storeReference ||
+        served.some((entry) => entry.store.storeReference === store.storeReference)
+      )
+        return false;
+      let storeResources = null,
+        storeSimulator = null;
       try {
         storeResources = await store.createInternalTestResources();
+        let payments;
         if (store.customer !== undefined) {
-          const storeSimulator = await store.customer.createInternalSimulatedProvider();
-          additionalSimulators.push(storeSimulator);
+          storeSimulator = await store.customer.createInternalSimulatedProvider();
           stripeClaims.set(
             storeResources,
             await claimFor(
@@ -451,62 +481,48 @@ export async function startInternalCustomerServer({
             ),
           );
           const stack = await paymentStack(store.customer, storeResources, storeSimulator);
-          storePayments.set(
-            store.storeReference,
-            paymentRoutes({
-              resources: storeResources,
-              ...stack,
-              simulator: storeSimulator,
-              origin,
-              registerTablePayment: store.customer.registerInternalDiningTablePayment,
-              clientAddress: entryAddress,
-            }),
-          );
+          payments = paymentRoutes({
+            resources: storeResources,
+            ...stack,
+            simulator: storeSimulator,
+            origin,
+            registerTablePayment: store.customer.registerInternalDiningTablePayment,
+            clientAddress: entryAddress,
+          });
         }
-        if (store.loadPickupQr !== undefined) {
-          const own = await store.loadPickupQr();
-          pickupByStore.set(own.publicStoreReference, own.qr);
-        }
-        served.push({ store, resources: storeResources });
+        const pickup = store.loadPickupQr === undefined ? null : await store.loadPickupQr();
+        const storeMerchant = await store.createInternalMerchant({
+          ...storeResources,
+          servedStores: othersThan(store.storeReference),
+        });
+        // Composed in full: only now does it become reachable.
+        if (payments !== undefined) storePayments.set(store.storeReference, payments);
+        if (pickup !== null) pickupByStore.set(pickup.publicStoreReference, pickup.qr);
+        routers.set(store.storeReference, createMerchantBffRouter(storeMerchant.bff));
+        ports.set(store.storeReference, store.apiPort);
+        served.push({
+          store,
+          resources: storeResources,
+          simulator: storeSimulator,
+          publicStoreReference:
+            storeResources.publicProfile?.binding?.publicStoreReference ??
+            pickup?.publicStoreReference ??
+            null,
+        });
+        return true;
       } catch (error) {
+        stripeClaims.delete(storeResources);
+        storeSimulator?.close();
         await storeResources?.close().catch(() => undefined);
         reportUnexpected("PILOT_CUSTOMER_STORE_UNAVAILABLE", error);
+        return false;
       }
     }
-    const routers = new Map(),
-      ports = new Map();
-    const servedScopes = () =>
-      served.length === 0
-        ? []
-        : [resources, ...served.map((entry) => entry.resources)].map(servedScopeOf);
-    for (const entry of [...served]) {
-      const others = servedScopes().filter(
-        (scope) => scope.storeReference !== entry.store.storeReference,
-      );
-      try {
-        const storeMerchant = await entry.store.createInternalMerchant({
-          ...entry.resources,
-          servedStores: others,
-        });
-        routers.set(entry.store.storeReference, createMerchantBffRouter(storeMerchant.bff));
-        additionalResources.push(entry.resources);
-        ports.set(entry.store.storeReference, entry.store.apiPort);
-      } catch (error) {
-        served.splice(served.indexOf(entry), 1);
-        await entry.resources.close().catch(() => undefined);
-        reportUnexpected("PILOT_CUSTOMER_STORE_UNAVAILABLE", error);
-      }
-    }
-    const merchant = await createInternalMerchant(
-      served.length === 0
-        ? resources
-        : {
-            ...resources,
-            servedStores: servedScopes().filter(
-              (scope) => scope.storeReference !== resources.scope.storeReference,
-            ),
-          },
-    );
+    for (const store of additionalStores) await openStore(store);
+    const merchant = await createInternalMerchant({
+      ...resources,
+      servedStores: othersThan(resources.scope?.storeReference),
+    });
     const merchantRouter = createMerchantBffRouter(merchant.bff);
     let staffRoutes = merchantRouter;
     const routedStore = (storeResources) => ({
@@ -528,41 +544,120 @@ export async function startInternalCustomerServer({
     const callbackRouting = (stores) =>
       createCustomerCallbackRouting({
         stores,
-        everyStoreServed: served.length === configuredAdditionalStores,
+        everyStoreServed: served.length === configuredNow,
         snsSignatures,
         orderLinkOrigin: origin,
       });
-    // M02 (v15 07b7a1b7): every other Store in stores.json failed to start, so only this one is
-    // served; a scan of one of the others is still a retryable outage, never this Store's refusal.
-    if (served.length === 0 && multiStore) {
-      customerStore = createStoreRouting({ stores: [routedStore(resources)], multiStore });
-      callbackStore = callbackRouting([routedStore(resources)]);
-    }
-    if (served.length > 0) {
+    const reportRouting = createMerchantRequestReporter({
+      event: "PILOT_MERCHANT_STORE_ROUTING_UNAVAILABLE",
+    });
+    // Made once, when a second Store is first served (a single Store never needs it).
+    let resolveSessionStore = null;
+    const retiredRouting = () => (retiredNow.size === 0 ? {} : { retiredPublicStores: retiredNow });
+    /** Every routing from the Stores served now; requests already routed keep what they had. */
+    const route = () => {
+      // M02 (v15 07b7a1b7): every other Store in stores.json failed to start, so only this one is
+      // served; a scan of one of the others is still a retryable outage, never this Store's refusal.
+      if (served.length === 0) {
+        staffRoutes = merchantRouter;
+        routers.clear();
+        ports.clear();
+        customerStore = multiStoreNow
+          ? createStoreRouting({
+              stores: [routedStore(resources)],
+              multiStore: multiStoreNow,
+              ...retiredRouting(),
+            })
+          : null;
+        callbackStore = multiStoreNow ? callbackRouting([routedStore(resources)]) : null;
+        return;
+      }
       routers.set(resources.scope.storeReference, merchantRouter);
       ports.set(resources.scope.storeReference, apiPort);
+      const all = [resources, ...served.map((entry) => entry.resources)].map(routedStore);
       // DEC-BRAND-MULTI-STORE-ONE-INSTALLATION segment 4: guest requests go to their Store's
-      // customer API (the next local ports, in stores.json order).
+      // customer API (its own local port, by its place in stores.json).
       customerStore = createStoreRouting({
-        stores: [resources, ...additionalResources].map(routedStore),
-        multiStore,
+        stores: all,
+        multiStore: multiStoreNow,
+        ...retiredRouting(),
       });
-      callbackStore = callbackRouting([resources, ...additionalResources].map(routedStore));
+      callbackStore = callbackRouting(all);
       // A request goes to the composition of the Store its Session is bound to (server-side).
-      const reportRouting = createMerchantRequestReporter({
-        event: "PILOT_MERCHANT_STORE_ROUTING_UNAVAILABLE",
-      });
       staffRoutes = createMerchantStoreRouting({
         primaryStoreReference: resources.scope.storeReference,
         routers,
-        resolve: createMerchantSessionStoreResolver(merchant.persistence),
+        resolve: (resolveSessionStore ??= createMerchantSessionStoreResolver(merchant.persistence)),
         ...(merchant.bff.staffPin === undefined
           ? {}
           : { resolveDevice: merchant.bff.staffPin.storeOfDevice }),
         // Every request asks this first, so a broken read is one line a minute, not one per poll.
         onUnexpected: (error) => reportRouting("/store-routing", error),
       });
+    };
+    route();
+    /** Batch 79: a Store no longer served leaves every routing now; its own work drains first. */
+    async function retireStore(storeReference, { retired = true } = {}) {
+      const index = served.findIndex((entry) => entry.store.storeReference === storeReference);
+      if (index === -1) return false;
+      const [entry] = served.splice(index, 1);
+      routers.delete(storeReference);
+      ports.delete(storeReference);
+      storePayments.delete(storeReference);
+      if (entry.publicStoreReference !== null) {
+        pickupByStore.delete(entry.publicStoreReference);
+        if (retired) retiredNow.add(entry.publicStoreReference);
+      }
+      route();
+      stripeClaims.delete(entry.resources);
+      const drained = new Promise((resolve) => {
+        const timer = globalThis.setTimeout(resolve, retiredStoreDrainMs);
+        timer.unref?.();
+      }).then(async () => {
+        entry.simulator?.close();
+        await entry.resources.close().catch(() => undefined);
+        draining.delete(entry);
+      });
+      draining.add(entry);
+      entry.drained = drained;
+      return true;
     }
+    // Batch 79: what the HTTPS entry uses when stores.json changes while running.
+    await onStoresControl?.(
+      Object.freeze({
+        served: () => Object.freeze(served.map((entry) => entry.store.storeReference)),
+        openStore: async (store) => {
+          const opened = await openStore(store);
+          if (opened) {
+            const code = served.at(-1).publicStoreReference;
+            if (code !== null) retiredNow.delete(code);
+            route();
+          }
+          return opened;
+        },
+        retireStore,
+        /** What stores.json lists now: how many other Stores, and the retired ones' codes. */
+        configure: async ({
+          configuredStores,
+          // stores.json lists other Stores, retired ones included: a retired merchant's codes are
+          // never handed to this Store as if it were the only one.
+          multiStore: listed = configuredStores > 0,
+          retiredPublicStores: retiredCodes = [],
+        }) => {
+          const wasMulti = multiStoreNow;
+          configuredNow = configuredStores;
+          multiStoreNow = listed;
+          retiredNow = new Set(retiredCodes);
+          // The installation's own Stripe claim exists only while it shares the entry.
+          if (wasMulti !== multiStoreNow)
+            stripeClaims.set(
+              resources,
+              await claimFor(createPaymentWebhookClaim, resources, simulator),
+            );
+          route();
+        },
+      }),
+    );
     // WP-2423 DEC-COGNITO-STORE-STAFF: the TEST-ONLY staff sign-in page is not served when staff
     // sign in with their own Cognito account.
     if (merchant.staffSignInMode !== "cognito") installInternalStaffLogin(app, merchant);
@@ -571,7 +666,8 @@ export async function startInternalCustomerServer({
       "/merchant",
       createStaffRequestCompletionLog({ answeredBusyEvent: readAnsweredBusy }),
       staffContentLocaleMiddleware(),
-      staffRoutes,
+      // Batch 79: the routing of the Stores served now (it changes when a Store opens or retires).
+      (req, res, next) => staffRoutes(req, res, next),
     );
 
     // v15 batch 39 (b40): these answers never reached api.log; each now writes its own line.
@@ -774,8 +870,10 @@ export async function startInternalCustomerServer({
         server.close(async () => {
           try {
             simulator.close();
-            for (const storeSimulator of additionalSimulators) storeSimulator.close();
-            for (const storeResources of additionalResources) await storeResources.close();
+            for (const entry of [...served, ...draining]) {
+              entry.simulator?.close();
+              await entry.resources.close().catch(() => undefined);
+            }
             await resources.close();
           } finally {
             process.exit(0);
@@ -786,8 +884,10 @@ export async function startInternalCustomerServer({
   } catch (error) {
     try {
       simulator?.close();
-      for (const storeSimulator of additionalSimulators) storeSimulator.close();
-      for (const storeResources of additionalResources) await storeResources.close();
+      for (const entry of [...served, ...draining]) {
+        entry.simulator?.close();
+        await entry.resources.close().catch(() => undefined);
+      }
     } finally {
       await resources?.close();
     }

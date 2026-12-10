@@ -207,8 +207,13 @@ test("v15 2026-10-31: a served Store that cannot start is logged and skipped; th
       createInternalChannelPayment: async () => ({}),
       createInternalPaymentTerminal: () => ({}),
       createInternalMerchant: async (served) => {
-        // The installation's own staff side is offered no Store it does not serve.
-        expect(served.servedStores).toBeUndefined();
+        // The installation's own staff side is offered no Store it does not serve (batch 79: read
+        // when used, so a Store opened later is offered then).
+        expect(
+          typeof served.servedStores === "function"
+            ? served.servedStores()
+            : (served.servedStores ?? []),
+        ).toEqual([]);
         return {
           staffSignInMode: "cognito",
           bff: {

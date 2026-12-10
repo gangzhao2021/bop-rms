@@ -260,7 +260,10 @@ export async function createInternalMerchant(
   };
   // DEC-BRAND-MULTI-STORE-ONE-INSTALLATION: a staff member may select any Store this installation
   // serves where they are associated; this composition's own Store comes first.
-  const served = servedStoresOf(resources);
+  // Batch 79 (store-hot-reload): read on every use, so a Store opened or retired while running is
+  // offered (or no longer offered) without a restart; validated as at start on every read.
+  servedStoresOf(resources);
+  const served = () => servedStoresOf(resources);
   const targetScope = createServedStoreTarget({
     served,
     validateAssociation: session.validateAssociation,
@@ -1841,7 +1844,7 @@ export async function createInternalMerchant(
       storeSupport: createMerchantStoreSupport({
         persistence,
         authentication: service,
-        stores: () => served,
+        stores: served,
         nextReference: () => resources.credentials.reference(),
         locale: "en",
       }),

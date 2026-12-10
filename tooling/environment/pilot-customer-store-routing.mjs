@@ -158,6 +158,9 @@ export function createCustomerStoreRouting({
   multiStore = Array.isArray(stores) && stores.length > 1,
   cacheLimit = 10_000,
   createSessions = createPostgresGuestSessionEntryStore,
+  // Batch 79 (store-hot-reload): public references of Stores retired in stores.json. Their codes
+  // are a Store not served here (a refusal), never "unavailable, try again".
+  retiredPublicStores = [],
 }) {
   if (!Array.isArray(stores) || stores.length < 1)
     throw new Error("CUSTOMER_STORE_ROUTING_INVALID");
@@ -169,6 +172,7 @@ export function createCustomerStoreRouting({
     sessionStores.set(selector, store);
   };
   const byPublic = new Map(stores.map((store) => [store.publicStoreReference, store]));
+  const retired = new Set(retiredPublicStores);
   const owners = stores.map((store) => ({
     store,
     sessions: createSessions(store.transactions, {
@@ -186,17 +190,23 @@ export function createCustomerStoreRouting({
     if (store === undefined && multiStore) throw new Error("CUSTOMER_STORE_UNAVAILABLE");
     return store ?? null;
   };
+  /** A retired Store's reference: no Store answers it (a refusal, never another merchant). */
+  const isRetired = (reference) =>
+    reference !== null && retired.has(reference) && !byPublic.has(reference);
   return async function storeOf({ method, url, cookie, body }) {
     const entry = isBodyRouted(method, url) && body !== undefined;
-    if (entry && multiStore)
-      return (
-        scannedStore(isResume(body) ? scanCookiePublicStore(cookie) : qrTokenPublicStore(body)) ??
-        unowned
-      );
+    if (entry && multiStore) {
+      const scanned = isResume(body) ? scanCookiePublicStore(cookie) : qrTokenPublicStore(body);
+      if (isRetired(scanned)) return null;
+      return scannedStore(scanned) ?? unowned;
+    }
     if (stores.length === 1) return primary;
     const nobody = typeof url === "string" && BEFORE_ANY_STORE.test(url) ? primary : unowned;
     const menu = typeof url === "string" ? MENU.exec(url) : null;
-    if (menu) return byPublic.get(decodeURIComponent(menu[1])) ?? unowned;
+    if (menu) {
+      const reference = decodeURIComponent(menu[1]);
+      return byPublic.get(reference) ?? (isRetired(reference) ? null : unowned);
+    }
     if (entry) return scannedStore(qrTokenPublicStore(body)) ?? unowned;
     const credential = guestCookie(cookie);
     if (credential === null) return nobody;

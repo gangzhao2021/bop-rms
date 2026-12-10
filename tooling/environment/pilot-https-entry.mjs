@@ -12,12 +12,14 @@ import { parsePilotRuntimeDirectory } from "./pilot-service.mjs";
 import { loadPilotHosting } from "./pilot-hosting.mjs";
 import { isPilotRuntime } from "./pilot-environment.mjs";
 export { loadServedStoreDirectories } from "./pilot-served-stores.mjs";
-import { loadAdmittedServedStores } from "./pilot-admitted-stores.mjs";
+import { admitStoresIn } from "./pilot-admitted-stores.mjs";
 import {
   gatherStorePhotos,
   installationMediaDirectory,
-  loadServedStoreDirectories as configuredStoreDirectories,
+  readServedStoresFile,
+  servedStoreApiPort,
 } from "./pilot-served-stores.mjs";
+import { createServedStoresReconciler, watchServedStores } from "./pilot-served-stores-reload.mjs";
 import { reportUnexpected } from "./pilot-merchant-pickup.mjs";
 export function parsePilotHttpsArguments(args) {
   if (!Array.isArray(args) || args.length !== 1 || typeof args[0] !== "string")
@@ -34,6 +36,9 @@ export async function startConfiguredPilotHttps(
     createQr = createInternalQrLoaders,
     startServer = startInternalCustomerServer,
     loadHosting = loadPilotHosting,
+    readStores = readServedStoresFile,
+    admit = admitStoresIn,
+    watch = watchServedStores,
   } = {},
 ) {
   const installation = await loadInstallation(directory),
@@ -76,73 +81,104 @@ export async function startConfiguredPilotHttps(
   // complete Store runtime directory of the same database (absent: one Store).
   // DEC-MULTI-MERCHANT-ONE-INSTALLATION: each of its own Tenant and Brand.
   // v15 2026-10-31: one Store that cannot be loaded never stops the others; it is logged (its
-  // code) and not served until it is fixed and the service restarts.
-  const additionalStores = [];
-  const admitted = await loadAdmittedServedStores(directory);
-  for (const [index, relative] of admitted.entries()) {
-    try {
-      const storeDirectory = path.join(directory, relative);
-      const storeInstallation = await loadInstallation(storeDirectory),
-        storeCustomerConfig = await storeInstallation.loadCustomerRuntime(),
-        storeMerchantConfig = await storeInstallation.loadMerchantRuntime();
-      if (
-        storeInstallation.database !== installation.database ||
-        storeCustomerConfig.scope.storeReference === customerConfig.scope.storeReference ||
-        Object.entries(storeCustomerConfig.scope).some(
-          ([key, value]) => storeMerchantConfig.scope[key] !== value,
-        )
+  // code) and not served. Batch 79 (store-hot-reload): it is tried again while running, and a
+  // Store opened or retired in stores.json is served or no longer served without a restart.
+  const describeStore = async ({ relative, slot }) => {
+    const storeDirectory = path.join(directory, relative);
+    const storeInstallation = await loadInstallation(storeDirectory),
+      storeCustomerConfig = await storeInstallation.loadCustomerRuntime(),
+      storeMerchantConfig = await storeInstallation.loadMerchantRuntime();
+    if (
+      storeInstallation.database !== installation.database ||
+      storeCustomerConfig.scope.storeReference === customerConfig.scope.storeReference ||
+      Object.entries(storeCustomerConfig.scope).some(
+        ([key, value]) => storeMerchantConfig.scope[key] !== value,
       )
-        throw Error("PILOT_HTTPS_SCOPE_CHANGED");
-      const storeCustomer = composeCustomer(
+    )
+      throw Error("PILOT_HTTPS_SCOPE_CHANGED");
+    const storeCustomer = composeCustomer(
+      storeDirectory,
+      storeInstallation,
+      storeCustomerConfig,
+      await loadHosting(directory),
+    );
+    // 2026-11-01: its own pickup link (`/#pickup=<public Store reference>`), signed with its
+    // own copy of the TEST-ONLY QR key for its own public Store reference.
+    const storeQr = createQr({
+      file: path.join(storeDirectory, "internal-test-qr-key.pem"),
+      loadProfile: storeInstallation.loadProfile,
+      expectedDatabaseName: installation.database,
+    });
+    return {
+      storeReference: storeCustomerConfig.scope.storeReference,
+      // 2026-11-01: its own guest payment stack (its simulator, checkout and terminal).
+      customer: storeCustomer,
+      loadPickupQr: async () => {
+        const storeProfile = await storeInstallation.loadProfile();
+        return {
+          publicStoreReference: storeProfile.binding.publicStoreReference,
+          qr: await storeQr.loadInternalPickupQr(storeProfile),
+        };
+      },
+      // Its customer API's local port, by its place in stores.json (pilot-api-entry).
+      apiPort: servedStoreApiPort(slot),
+      createInternalMerchant: composeMerchant(
         storeDirectory,
         storeInstallation,
+        storeMerchantConfig,
         storeCustomerConfig,
-        await loadHosting(directory),
-      );
-      // 2026-11-01: its own pickup link (`/#pickup=<public Store reference>`), signed with its
-      // own copy of the TEST-ONLY QR key for its own public Store reference.
-      const storeQr = createQr({
-        file: path.join(storeDirectory, "internal-test-qr-key.pem"),
-        loadProfile: storeInstallation.loadProfile,
-        expectedDatabaseName: installation.database,
-      });
-      additionalStores.push({
-        storeReference: storeCustomerConfig.scope.storeReference,
-        // 2026-11-01: its own guest payment stack (its simulator, checkout and terminal).
-        customer: storeCustomer,
-        loadPickupQr: async () => {
-          const storeProfile = await storeInstallation.loadProfile();
-          return {
-            publicStoreReference: storeProfile.binding.publicStoreReference,
-            qr: await storeQr.loadInternalPickupQr(storeProfile),
-          };
-        },
-        // Its customer API's local port, by its place in stores.json (pilot-api-entry).
-        apiPort: 4301 + index,
-        createInternalMerchant: composeMerchant(
-          storeDirectory,
-          storeInstallation,
-          storeMerchantConfig,
-          storeCustomerConfig,
-          storeCustomer,
-        ),
-        createInternalTestResources: async () => {
-          const r = await createResources(storeDirectory);
-          if (
-            Object.entries(storeCustomerConfig.scope).some(
-              ([key, value]) => r.publicProfile.binding[key] !== value,
-            )
-          ) {
-            await r.close();
-            throw Error("PILOT_HTTPS_SCOPE_CHANGED");
-          }
-          return r;
-        },
-      });
+        storeCustomer,
+      ),
+      createInternalTestResources: async () => {
+        const r = await createResources(storeDirectory);
+        if (
+          Object.entries(storeCustomerConfig.scope).some(
+            ([key, value]) => r.publicProfile.binding[key] !== value,
+          )
+        ) {
+          await r.close();
+          throw Error("PILOT_HTTPS_SCOPE_CHANGED");
+        }
+        return r;
+      },
+    };
+  };
+  const file = await readStores(directory);
+  const admitted = await admit(
+    directory,
+    file.active.map((entry) => entry.relative),
+  );
+  const additionalStores = [],
+    described = new Map();
+  const failed = [];
+  for (const entry of file.active) {
+    if (!admitted.includes(entry.relative)) continue;
+    try {
+      const store = await describeStore(entry);
+      additionalStores.push(store);
+      described.set(entry.relative, store.storeReference);
     } catch (error) {
-      reportUnexpected("PILOT_HTTPS_STORE_UNAVAILABLE", error, { store: relative });
+      reportUnexpected("PILOT_HTTPS_STORE_UNAVAILABLE", error, { store: entry.relative });
+      failed.push(entry.relative);
     }
   }
+  // A retired Store's public reference, from its own directory (unreadable: not known, so its
+  // codes are answered as a Store not served now).
+  const retiredCodes = async (retired) => {
+    const codes = [];
+    for (const relative of retired)
+      try {
+        const profile = await (
+          await loadInstallation(path.join(directory, relative))
+        ).loadProfile();
+        if (typeof profile?.binding?.publicStoreReference === "string")
+          codes.push(profile.binding.publicStoreReference);
+      } catch {
+        // Not known: treated as any Store not served now.
+      }
+    return codes;
+  };
+  let control = null;
   // WP-2423 M73: photos an added Store kept in its own directory are served from the shared one.
   // Counts only; a copy that fails leaves the photo where it is and never stops the service.
   await gatherStorePhotos(directory).then(
@@ -154,13 +190,19 @@ export async function startConfiguredPilotHttps(
     },
     (error) => console.warn("pilot photos: not gathered (" + (error?.code ?? "error") + ")"),
   );
-  return startServer({
+  const server = await startServer({
     ...customer,
     additionalStores,
-    // M02: several Stores in stores.json, even when one of them was refused or could not load.
-    multiStore: (await configuredStoreDirectories(directory)).length > 0,
+    // M02: several Stores in stores.json, even when one of them was refused or could not load
+    // (batch 79: or retired, so its codes are refused rather than taken by this Store).
+    multiStore: file.stores.length > 0,
     // Batch 34: every other Store stores.json names, served or not.
-    configuredAdditionalStores: (await configuredStoreDirectories(directory)).length,
+    configuredAdditionalStores: file.active.length,
+    // Batch 79: retired Stores' codes are refused, never "try again".
+    retiredPublicStores: await retiredCodes(file.retired),
+    onStoresControl: (value) => {
+      control = value;
+    },
     createInternalMerchant: merchant,
     loadInternalPickupQr: qr.loadInternalPickupQr,
     diningEntries,
@@ -182,6 +224,50 @@ export async function startConfiguredPilotHttps(
       return r;
     },
   });
+  if (control !== null) {
+    // Batch 79 (store-hot-reload): from here on the entry follows stores.json.
+    const servedNow = new Set(control.served());
+    const started = [...described].filter(([, store]) => servedNow.has(store)).map(([r]) => r);
+    const reconciler = createServedStoresReconciler({
+      directory,
+      service: "https",
+      read: () => readStores(directory),
+      admit: (relatives) => admit(directory, relatives),
+      onAccepted: async (next) =>
+        control.configure({
+          configuredStores: next.active.length,
+          multiStore: next.stores.length > 0,
+          retiredPublicStores: await retiredCodes(next.retired),
+        }),
+      attach: async (entry) => {
+        let store;
+        try {
+          store = await describeStore(entry);
+        } catch (error) {
+          reportUnexpected("PILOT_HTTPS_STORE_UNAVAILABLE", error, { store: entry.relative });
+          return false;
+        }
+        if (!(await control.openStore(store))) return false;
+        described.set(entry.relative, store.storeReference);
+        return true;
+      },
+      detach: async ({ relative }) => {
+        const storeReference = described.get(relative);
+        described.delete(relative);
+        if (storeReference !== undefined) await control.retireStore(storeReference);
+      },
+    });
+    reconciler.seed({
+      file,
+      admitted,
+      started,
+      failed: admitted.filter((relative) => !started.includes(relative)),
+    });
+    const following = new globalThis.AbortController();
+    server.once?.("close", () => following.abort());
+    watch(reconciler, { signal: following.signal });
+  }
+  return server;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
