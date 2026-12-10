@@ -43,9 +43,15 @@ export function stripePaymentConfiguration(
   }
 }
 
-/** Deployment payment mode served by the customer host; held in memory only, never persisted. */
+/**
+ * Deployment payment mode served by the customer host; held in memory only, never persisted.
+ * Batch 79 (DEC-PER-STORE-PAYMENT-KEY): each merchant takes payment into its own Stripe account,
+ * so the form is the Store's the guest is in. `payment` null: an installation of several Stores
+ * said the Store the guest enters chooses it and no Store's answer is read (yet): no card form
+ * (the page says to ask staff), never another Store's key.
+ */
 export interface RuntimePaymentConfiguration {
-  readonly payment: PaymentConfiguration;
+  readonly payment: PaymentConfiguration | null;
   readonly internalTestEntry: boolean;
 }
 
@@ -57,6 +63,8 @@ interface RuntimeLocation {
 export const paymentConfigurationPath = "/bff/customer/payment-configuration";
 
 let loaded: RuntimePaymentConfiguration | undefined;
+/** The latest read: an earlier, slower one never replaces its answer. */
+let generation = 0;
 
 export function runtimePaymentConfiguration(): RuntimePaymentConfiguration | undefined {
   return loaded;
@@ -65,6 +73,7 @@ export function runtimePaymentConfiguration(): RuntimePaymentConfiguration | und
 /** Test seam: forget the configuration loaded by a previous test. */
 export function resetRuntimePaymentConfiguration(): void {
   loaded = undefined;
+  generation += 1;
 }
 
 function hasExactKeys(value: object, keys: readonly string[]): boolean {
@@ -88,6 +97,15 @@ export function parseRuntimePaymentConfiguration(
       return undefined;
     return { payment: { mode: "simulation" }, internalTestEntry: true };
   }
+  // Batch 79: several Stores, and this browser is in none of them yet.
+  if (record.mode === "byStore") {
+    if (
+      !hasExactKeys(record, ["schemaVersion", "mode", "internalTestEntry"]) ||
+      typeof record.internalTestEntry !== "boolean"
+    )
+      return undefined;
+    return { payment: null, internalTestEntry: record.internalTestEntry };
+  }
   if (record.mode === "stripe") {
     // `wallets` is optional for hosts that predate wallet support; absent means card only.
     const keys = ["schemaVersion", "mode", "publishableKey", "returnUrl", "internalTestEntry"];
@@ -108,20 +126,17 @@ export function parseRuntimePaymentConfiguration(
   return undefined;
 }
 
-/**
- * Loads the deployment payment mode once at startup. Any failure leaves no runtime configuration,
- * so the build-time configuration applies.
- */
-export async function loadRuntimePaymentConfiguration({
-  location,
-  fetcher,
-  timeoutMilliseconds = 5000,
-}: {
+interface RuntimeRead {
   readonly location: RuntimeLocation;
   readonly fetcher: typeof fetch;
   readonly timeoutMilliseconds?: number;
-}): Promise<RuntimePaymentConfiguration | undefined> {
-  loaded = undefined;
+}
+
+async function readRuntimePaymentConfiguration({
+  location,
+  fetcher,
+  timeoutMilliseconds = 5000,
+}: RuntimeRead): Promise<RuntimePaymentConfiguration | undefined> {
   try {
     const response = await fetcher(paymentConfigurationPath, {
       method: "GET",
@@ -133,9 +148,64 @@ export async function loadRuntimePaymentConfiguration({
     if (response.status !== 200) return undefined;
     const text = await response.text();
     if (text.length > 4096) return undefined;
-    loaded = parseRuntimePaymentConfiguration(JSON.parse(text), location);
+    return parseRuntimePaymentConfiguration(JSON.parse(text), location);
   } catch {
-    /* Network failure, timeout or malformed body: the build-time configuration applies. */
+    /* Network failure, timeout or malformed body. */
+    return undefined;
   }
+}
+
+/**
+ * Loads the deployment payment mode once at startup. Any failure leaves no runtime configuration,
+ * so the build-time configuration applies.
+ */
+export async function loadRuntimePaymentConfiguration(
+  read: RuntimeRead,
+): Promise<RuntimePaymentConfiguration | undefined> {
+  loaded = undefined;
+  const mine = ++generation;
+  const answer = await readRuntimePaymentConfiguration(read);
+  if (mine === generation) loaded = answer;
   return loaded;
+}
+
+/** How long to wait before asking the entered Store again (it was busy or out of reach). */
+export const storePaymentConfigurationWaitsMs: readonly number[] = Object.freeze([
+  1000, 3000, 9000,
+]);
+
+/**
+ * Batch 79 (DEC-PER-STORE-PAYMENT-KEY): the guest has just entered a Store (a scan, a pickup
+ * link, a visit going on), possibly another merchant's than the one this page loaded with. The
+ * form is read again from the entered Store (the request carries its new visit); until it answers,
+ * and if it never does, there is no card form, never the earlier Store's. A page that never had a
+ * runtime answer (a development or test build) keeps its build-time form when no answer comes.
+ */
+export async function reloadStorePaymentConfiguration({
+  waitsMilliseconds = storePaymentConfigurationWaitsMs,
+  wait = (milliseconds: number) =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, milliseconds);
+    }),
+  ...read
+}: RuntimeRead & {
+  readonly waitsMilliseconds?: readonly number[];
+  readonly wait?: (milliseconds: number) => Promise<void>;
+}): Promise<RuntimePaymentConfiguration | undefined> {
+  const mine = ++generation;
+  if (loaded !== undefined) loaded = { payment: null, internalTestEntry: loaded.internalTestEntry };
+  for (let attempt = 0; ; attempt += 1) {
+    const answer = await readRuntimePaymentConfiguration(read);
+    if (mine !== generation) return loaded;
+    // The Store's own answer; "chosen by the Store you enter" means the visit isn't found yet.
+    if (answer !== undefined && answer.payment !== null) {
+      loaded = answer;
+      return loaded;
+    }
+    if (answer !== undefined) loaded = answer;
+    const milliseconds = waitsMilliseconds[attempt];
+    if (milliseconds === undefined) return loaded;
+    await wait(milliseconds);
+    if (mine !== generation) return loaded;
+  }
 }

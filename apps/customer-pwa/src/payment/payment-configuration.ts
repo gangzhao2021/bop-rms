@@ -25,5 +25,7 @@ function buildTimePaymentConfiguration(): PaymentConfiguration | null {
  * runtime configuration loaded at startup wins; otherwise the build-time configuration applies.
  */
 export function paymentConfiguration(): PaymentConfiguration | null {
-  return runtimePaymentConfiguration()?.payment ?? buildTimePaymentConfiguration();
+  const runtime = runtimePaymentConfiguration();
+  // Batch 79: a runtime answer without a form (the entered Store's isn't read) is no card form.
+  return runtime !== undefined ? runtime.payment : buildTimePaymentConfiguration();
 }

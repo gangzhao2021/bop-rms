@@ -7,7 +7,10 @@ import {
 import { reloadOnEntryCodeChange } from "./entry/entry-code-change.js";
 import { isEntryLinkAddress } from "./entry/entry-address.js";
 import type { CustomerEntryResumedContext } from "./entry/types.js";
-import { loadRuntimePaymentConfiguration } from "./payment/payment-runtime-configuration.js";
+import {
+  loadRuntimePaymentConfiguration,
+  reloadStorePaymentConfiguration,
+} from "./payment/payment-runtime-configuration.js";
 import type { MenuJourneyContext } from "./menu/types.js";
 import { v7 as uuidv7 } from "uuid";
 import { createDiningAdmissionJourney } from "./dining/dining-admission-journey.js";
@@ -218,6 +221,10 @@ async function start() {
     // The address was cleaned above; nothing to replace again.
     replaceState: () => undefined,
     online: () => window.navigator.onLine,
+    // Batch 79: the Store just entered (maybe another merchant's) gives its own payment form.
+    onEntered: () => {
+      void reloadStorePaymentConfiguration({ location: window.location, fetcher });
+    },
   };
   // Batch 43 (v15 b42 verify): a reload of Your table or Cart (or a tab the phone discarded) while
   // staff haven't opened the table yet still waits there, with the Store's header, and asks this

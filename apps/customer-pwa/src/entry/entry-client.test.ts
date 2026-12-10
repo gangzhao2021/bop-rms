@@ -89,6 +89,53 @@ describe("customer entry browser boundary", () => {
     expect(getPaymentOperationReference()).toBeNull();
   });
 
+  // Batch 79 (DEC-PER-STORE-PAYMENT-KEY): the Store just entered gives its own payment form.
+  it("says the phone entered a Store after a new visit, never after a refusal or a failure", async () => {
+    const onEntered = vi.fn();
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(response(201, established))
+      .mockResolvedValueOnce(
+        response(422, {
+          schemaVersion: 1,
+          code: "entry_unavailable",
+          messageKey: "customer.entry.unavailable",
+          recovery: { action: "RescanOrAskStaff", storeSelection: "Hidden" },
+        }),
+      )
+      .mockRejectedValueOnce(new TypeError("offline"));
+    const start = () =>
+      createCustomerEntryClient({
+        fetch,
+        hash: "#qr=aaa.bbb.ccc",
+        pathname: "/",
+        search: "",
+        replaceState: vi.fn(),
+        online: () => true,
+        onEntered,
+      }).start();
+    await expect(start()).resolves.toMatchObject({ kind: "Established" });
+    expect(onEntered).toHaveBeenCalledTimes(1);
+    await expect(start()).resolves.toEqual({ kind: "EntryUnavailable" });
+    await expect(start()).resolves.toEqual({ kind: "CommandFailed" });
+    expect(onEntered).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failing payment-form read never changes the entry", async () => {
+    const client = createCustomerEntryClient({
+      fetch: vi.fn(async () => response(201, established)),
+      hash: "#qr=aaa.bbb.ccc",
+      pathname: "/",
+      search: "",
+      replaceState: vi.fn(),
+      online: () => true,
+      onEntered: () => {
+        throw new Error("payment form");
+      },
+    });
+    await expect(client.start()).resolves.toMatchObject({ kind: "Established" });
+  });
+
   it("maps closed error contracts without exposing an oracle", async () => {
     const fetch = vi.fn(async () =>
       response(422, {

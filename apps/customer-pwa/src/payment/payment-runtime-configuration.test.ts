@@ -3,6 +3,7 @@ import { paymentConfiguration } from "./payment-configuration.js";
 import {
   loadRuntimePaymentConfiguration,
   paymentConfigurationPath,
+  reloadStorePaymentConfiguration,
   resetRuntimePaymentConfiguration,
   runtimePaymentConfiguration,
 } from "./payment-runtime-configuration.js";
@@ -198,5 +199,151 @@ describe("runtime payment configuration", () => {
     expect(runtimePaymentConfiguration()).toBeDefined();
     await loadRuntimePaymentConfiguration({ location: local, fetcher: jsonFetcher({}, 500) });
     expect(runtimePaymentConfiguration()).toBeUndefined();
+  });
+});
+
+// Batch 79 (DEC-PER-STORE-PAYMENT-KEY): two merchants, each with its own Stripe account.
+describe("the payment form of the Store the guest entered", () => {
+  const storeA = { ...stripe, publishableKey: "pk_test_MerchantA", internalTestEntry: true };
+  const storeB = { ...stripe, publishableKey: "pk_test_MerchantB", internalTestEntry: true };
+  const byStore = { schemaVersion: 1, mode: "byStore", internalTestEntry: true };
+  const noWait = { waitsMilliseconds: [1, 1, 1], wait: async () => undefined };
+  const answers = (...bodies: unknown[]) => {
+    const fetcher = vi.fn<typeof fetch>();
+    for (const body of bodies)
+      fetcher.mockImplementationOnce(async () =>
+        body instanceof Error
+          ? Promise.reject(body)
+          : new Response(JSON.stringify(body), {
+              status: body === null ? 503 : 200,
+              headers: { "content-type": "application/json", "cache-control": "no-store" },
+            }),
+      );
+    return fetcher;
+  };
+
+  it("an installation of several Stores gives no card form before the phone is in one", async () => {
+    vi.stubEnv("VITE_BOP_STRIPE_PUBLISHABLE_KEY", "pk_test_Build1");
+    vi.stubEnv("VITE_BOP_PAYMENT_RETURN_URL", returnUrl);
+    vi.stubGlobal("window", { location: hosted });
+    expect(
+      await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(byStore) }),
+    ).toEqual({
+      payment: null,
+      internalTestEntry: true,
+    });
+    // Neither a merchant's key nor the build's.
+    expect(paymentConfiguration()).toBeNull();
+  });
+
+  it.each([
+    ["no Store yet", byStore],
+    ["the first merchant's Store", storeA],
+  ])(
+    "after entering merchant B's Store (loaded at %s), its key, never A's",
+    async (_name, first) => {
+      vi.stubGlobal("window", { location: hosted });
+      await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(first) });
+      const fetcher = answers(storeB);
+      await reloadStorePaymentConfiguration({ location: hosted, fetcher, ...noWait });
+      expect(fetcher).toHaveBeenCalledWith(
+        paymentConfigurationPath,
+        expect.objectContaining({ credentials: "same-origin", cache: "no-store" }),
+      );
+      expect(paymentConfiguration()).toEqual({
+        mode: "stripe",
+        publishableKey: "pk_test_MerchantB",
+        returnUrl,
+        wallets: false,
+      });
+    },
+  );
+
+  it("while the entered Store is read, and when it never answers, no card form: never the earlier Store's", async () => {
+    vi.stubGlobal("window", { location: hosted });
+    await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(storeA) });
+    let release: () => void = () => undefined;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetcher = answers(null, new TypeError("offline"), byStore, null);
+    const reload = reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher,
+      waitsMilliseconds: [1, 1, 1],
+      wait: () => waiting,
+    });
+    expect(paymentConfiguration()).toBeNull();
+    release();
+    await reload;
+    // Asked four times (busy, offline, visit not found yet, busy), then gave up.
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(paymentConfiguration()).toBeNull();
+  });
+
+  it("asks again when the Store was busy, and takes its answer", async () => {
+    vi.stubGlobal("window", { location: hosted });
+    await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(storeA) });
+    const waits: number[] = [];
+    const fetcher = answers(null, storeB);
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher,
+      waitsMilliseconds: [1000, 3000],
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+    });
+    expect(waits).toEqual([1000]);
+    expect(paymentConfiguration()).toMatchObject({ publishableKey: "pk_test_MerchantB" });
+  });
+
+  it("a later entry's answer wins over an earlier, slower one", async () => {
+    vi.stubGlobal("window", { location: hosted });
+    await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(byStore) });
+    let answerA: (response: Response) => void = () => undefined;
+    const slowA = vi.fn<typeof fetch>(
+      async () =>
+        new Promise<Response>((resolve) => {
+          answerA = resolve;
+        }),
+    );
+    const first = reloadStorePaymentConfiguration({ location: hosted, fetcher: slowA, ...noWait });
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: answers(storeB),
+      ...noWait,
+    });
+    answerA(
+      new Response(JSON.stringify(storeA), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await first;
+    expect(paymentConfiguration()).toMatchObject({ publishableKey: "pk_test_MerchantB" });
+  });
+
+  it("a build without any runtime answer keeps its own form when the Store doesn't answer", async () => {
+    vi.stubEnv("VITE_BOP_STRIPE_PUBLISHABLE_KEY", "pk_test_Build1");
+    vi.stubEnv("VITE_BOP_PAYMENT_RETURN_URL", returnUrl);
+    vi.stubGlobal("window", { location: hosted });
+    await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(null) });
+    await reloadStorePaymentConfiguration({
+      location: hosted,
+      fetcher: answers(null, null, null, null),
+      ...noWait,
+    });
+    expect(paymentConfiguration()).toMatchObject({ publishableKey: "pk_test_Build1" });
+  });
+
+  it.each([
+    { schemaVersion: 1, mode: "byStore" },
+    { schemaVersion: 1, mode: "byStore", internalTestEntry: "yes" },
+    { ...byStore, publishableKey: "pk_test_MerchantA" },
+  ])("refuses a malformed answer %j", async (body) => {
+    expect(
+      await loadRuntimePaymentConfiguration({ location: hosted, fetcher: answers(body) }),
+    ).toBeUndefined();
   });
 });

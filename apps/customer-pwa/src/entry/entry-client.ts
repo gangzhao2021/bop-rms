@@ -46,6 +46,11 @@ export interface CustomerEntryBrowserBoundary {
   readonly search: string;
   readonly replaceState: (data: unknown, unused: string, url?: string | URL | null) => void;
   readonly online: () => boolean;
+  /**
+   * Batch 79 (DEC-PER-STORE-PAYMENT-KEY): the phone is now in this Store's visit (a new one, or one
+   * going on), possibly another merchant's: its payment form is read again from it.
+   */
+  readonly onEntered?: () => void;
 }
 
 function exact(value: unknown, fields: readonly string[]): Readonly<Record<string, unknown>> {
@@ -607,6 +612,13 @@ export function createCustomerEntryClient(
   // M116: the last answer was "not taking orders now", which is worth asking again on return.
   let closedAnswer = false;
   const fetcher = boundary.fetch;
+  const entered = () => {
+    try {
+      boundary.onEntered?.();
+    } catch {
+      /* Reading the Store's payment form never changes the entry. */
+    }
+  };
   const online = () => {
     try {
       return boundary.online() === true;
@@ -752,6 +764,7 @@ export function createCustomerEntryClient(
           }).catch(() => false);
           if (!online()) throw new Error("entry unavailable");
           if (!read) setCustomerCsrfCredential(context.csrfToken);
+          entered();
           return Object.freeze({
             kind: "Established",
             context,
@@ -759,6 +772,7 @@ export function createCustomerEntryClient(
           });
         }
         setCustomerCsrfCredential(context.csrfToken);
+        entered();
         return Object.freeze({ kind: "Established", context });
       }
       const already = status === 200 ? alreadyAtTableOrNull(body) : null;
@@ -773,6 +787,7 @@ export function createCustomerEntryClient(
         const token = (body as { continuityToken?: unknown } | null)?.continuityToken;
         if (token !== undefined) rememberContinuityToken(token);
         else if (readContinuityToken() === null) void refreshContinuityToken(fetcher);
+        entered();
         return Object.freeze({ kind: "Resumed", context });
       }
       const error = parseError(status, body, retryAfter, replay);
