@@ -26,7 +26,7 @@ import { createPostgresGuestSessionEntryStore } from "../../packages/bop/identit
  *   that isn't its own: null, and the entry refuses it without reaching any Store.
  *
  * Batch 33 audit of the guest paths that carry no Session and name no Store in the path: the CSRF
- * token and payment configuration (BEFORE_ANY_STORE), the menu, the entry and its waiting check are
+ * token (BEFORE_ANY_STORE), the payment configuration (batch 79: the guest's own Store's only), the menu, the entry and its waiting check are
  * routed above; the pickup poster's code is answered by this server itself. Batch 34: the one-time
  * order link (`/api/v1/customer/order-recovery`; its token names no Store) and the providers' own
  * callbacks (SES feedback, the Stripe webhook) are routed by pilot-customer-callback-routing.mjs.
@@ -43,12 +43,19 @@ const ENTRY = /^\/bff\/customer\/entry(?:[?].*)?$/u;
  * CUSTOMER_STORE_NOT_FOUND) and the page fell back to full entries on the entry's budget.
  */
 const TABLE_WAIT = /^\/bff\/customer\/entry\/table-wait(?:[?].*)?$/u;
+/** What a fresh browser reads before it belongs to any Store: its CSRF token (no merchant's data). */
+const BEFORE_ANY_STORE = /^\/api\/v1\/customer\/session\/csrf(?:[?].*)?$/u;
 /**
- * What a fresh browser reads before it belongs to any Store: its CSRF token and how the app takes
- * payment (the public mode and publishable key). They name no merchant's data.
+ * Batch 79 (DEC-PER-STORE-PAYMENT-KEY): how the app takes payment (the mode and the Stripe
+ * publishable key) is the guest's own Store's: each merchant keeps its own Stripe account. At an
+ * installation whose stores.json names several Stores it is never the first Store's for a browser
+ * that is in no Store yet (or whose Store isn't served now): `storeOf` answers null, and the
+ * installation answers that the payment form is chosen by the Store the guest enters (the app asks
+ * again once it is in one).
  */
-const BEFORE_ANY_STORE =
-  /^\/(?:api\/v1\/customer\/session\/csrf|bff\/customer\/payment-configuration)(?:[?].*)?$/u;
+const PAYMENT_CONFIGURATION = /^\/bff\/customer\/payment-configuration(?:[?].*)?$/u;
+export const isPaymentConfiguration = (method, url) =>
+  method === "GET" && typeof url === "string" && PAYMENT_CONFIGURATION.test(url);
 /** Requests whose Store is in their body (read before forwarding, at most this many bytes). */
 export const bodyRoutedLimit = 16 * 1024;
 export const isBodyRouted = (method, url) =>
@@ -200,8 +207,16 @@ export function createCustomerStoreRouting({
       if (isRetired(scanned)) return null;
       return scannedStore(scanned) ?? unowned;
     }
-    if (stores.length === 1) return primary;
-    const nobody = typeof url === "string" && BEFORE_ANY_STORE.test(url) ? primary : unowned;
+    // Batch 79: at several Stores the payment form is only ever the guest's own Store's (its
+    // Session, looked up even when only one Store is served now), never a default Store's.
+    const ownPaymentForm = multiStore && isPaymentConfiguration(method, url);
+    if (stores.length === 1 && !ownPaymentForm) return primary;
+    const nobody = ownPaymentForm
+      ? null
+      : typeof url === "string" && BEFORE_ANY_STORE.test(url)
+        ? primary
+        : unowned;
+
     const menu = typeof url === "string" ? MENU.exec(url) : null;
     if (menu) {
       const reference = decodeURIComponent(menu[1]);

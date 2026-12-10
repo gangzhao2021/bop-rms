@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:https";
@@ -33,18 +34,25 @@ const id = (n) => "01909a3e-0000-7000-8000-" + n.toString(16).padStart(12, "0");
  * (Capture, decline, retry and reconciliation themselves are the same Store-scoped payment code
  * each Store runs; their persistence has its own acceptances.)
  */
-it("each guest payment reaches the payment stack of the Store that owns the guest's Session", async () => {
+/**
+ * The real HTTPS customer server with two Stores and a seeded guest Session at each; `providers`
+ * gives each Store's configured Provider (default: its simulator), `tenants` each Store's Tenant.
+ */
+async function withTwoStores(
+  caseId,
+  { providers = {}, tenants = [id(6), id(6)], brands = [id(2), id(2)] },
+  run,
+) {
   vi.stubEnv("NODE_ENV", "production");
   vi.stubEnv("BOP_PILOT_ENVIRONMENT", "Pilot");
-  await withIsolatedDatabase({ caseId: "wp2423_store_pay" }, async (context) => {
+  await withIsolatedDatabase({ caseId }, async (context) => {
     const admin = new Client(context.clientConfig);
     await admin.connect();
     const directory = await mkdtemp(join(tmpdir(), "bop-store-pay-"));
     let server;
     try {
       const api = await createPilotApiRole(admin, context, "wp2423_spy");
-      const brand = id(2),
-        storeOne = id(3),
+      const storeOne = id(3),
         storeTwo = id(4),
         publicOne = id(13),
         publicTwo = id(14);
@@ -52,7 +60,7 @@ it("each guest payment reaches the payment stack of the Store that owns the gues
       const createdAt = (
         await admin.query("SELECT date_trunc('milliseconds',now()) at")
       ).rows[0].at.toISOString();
-      const seed = async (n, store, publicStore) => {
+      const seed = async (n, brand, store, publicStore) => {
         const credential = credentials.generateCredential("Session");
         await admin.query(
           "INSERT INTO bop_identity.guest_session (guest_session_id,session_selector_hash,csrf_selector_hash,operation_id,operation_intent_hash,brand_id,store_id,public_store_id,public_table_id,channel,locale,qr_id,qr_revocation_version,dining_state,status,created_at,last_seen_at,idle_expires_at,absolute_expires_at,version) VALUES ($1,decode($2,'hex'),decode($3,'hex'),$4,decode($5,'hex'),$6,$7,$8,NULL,'Pickup','en-CA',$9,1,'ContextOnly','Active',$10,$10,$10::timestamptz + interval '4 hours',$10::timestamptz + interval '24 hours',1)",
@@ -71,8 +79,8 @@ it("each guest payment reaches the payment stack of the Store that owns the gues
         );
         return credential;
       };
-      const guestOne = await seed(1, storeOne, publicOne),
-        guestTwo = await seed(2, storeTwo, publicTwo);
+      const guestOne = await seed(1, brands[0], storeOne, publicOne),
+        guestTwo = await seed(2, brands[1], storeTwo, publicTwo);
       // Each Store's own transactions as the pilot API role.
       const transactions = {
         async run(work) {
@@ -94,9 +102,10 @@ it("each guest payment reaches the payment stack of the Store that owns the gues
           }
         },
       };
-      const resourcesOf = (storeReference, publicStoreReference) => ({
-        scope: { brandReference: brand, storeReference },
-        publicProfile: { binding: { publicStoreReference } },
+      const resourcesOf = (n, storeReference, publicStoreReference) => ({
+        scope: { brandReference: brands[n], storeReference },
+        publicProfile: { binding: { publicStoreReference, tenantReference: tenants[n] } },
+        now: () => new Date().toISOString(),
         transactions,
         credentials: { sessions: { hashCredential: (k, v) => credentials.hashCredential(k, v) } },
         close: async () => undefined,
@@ -112,11 +121,12 @@ it("each guest payment reaches the payment stack of the Store that owns the gues
         createInternalChannelPayment: async () => ({
           create: async () => reached.push([name, "create"]),
         }),
-        createInternalSimulatedProvider: async () => ({
-          simulation: true,
-          close: () => undefined,
-          name,
-        }),
+        createInternalSimulatedProvider: async () =>
+          providers[name] ?? {
+            simulation: true,
+            close: () => undefined,
+            name,
+          },
         createInternalPaymentTerminal: (_r, _c, _i, simulator) => ({
           confirm: async (_input, confirmation, mode = {}) => {
             reached.push([
@@ -157,7 +167,7 @@ it("each guest payment reaches the payment stack of the Store that owns the gues
           binding: { publicStoreReference: publicOne },
         }),
         loadInternalPickupQr: async () => ({ token: () => "synthetic.pickup.token" }),
-        createInternalTestResources: async () => resourcesOf(storeOne, publicOne),
+        createInternalTestResources: async () => resourcesOf(0, storeOne, publicOne),
         ...one,
         createInternalMerchant: async () => ({
           staffSignInMode: "cognito",
@@ -172,7 +182,7 @@ it("each guest payment reaches the payment stack of the Store that owns the gues
             storeReference: storeTwo,
             apiPort: 2,
             customer: two,
-            createInternalTestResources: async () => resourcesOf(storeTwo, publicTwo),
+            createInternalTestResources: async () => resourcesOf(1, storeTwo, publicTwo),
             createInternalMerchant: async () => ({
               staffSignInMode: "cognito",
               persistence: merchantPersistence,
@@ -209,13 +219,34 @@ it("each guest payment reaches the payment stack of the Store that owns the gues
               },
             },
             (response) => {
-              response.resume();
-              response.on("end", () => resolve(response.statusCode));
+              const chunks = [];
+              response.on("data", (chunk) => chunks.push(chunk));
+              response.on("end", () => {
+                const text = Buffer.concat(chunks).toString("utf8");
+                resolve({
+                  status: response.statusCode,
+                  body: text === "" ? null : JSON.parse(text),
+                });
+              });
             },
           );
           call.on("error", reject);
           call.end(bytes ?? undefined);
         });
+      await run({ send, guestOne, guestTwo, credentials, reached });
+    } finally {
+      server?.close();
+      await rm(directory, { recursive: true, force: true });
+      await admin.end();
+    }
+  });
+}
+
+it("each guest payment reaches the payment stack of the Store that owns the guest's Session", async () => {
+  await withTwoStores(
+    "wp2423_store_pay",
+    {},
+    async ({ send, guestOne, guestTwo, credentials, reached }) => {
       const checkoutPath = "/api/v1/checkout-sessions/" + id(500);
       const paymentsOf = async (guest) => {
         reached.length = 0;
@@ -287,10 +318,68 @@ it("each guest payment reaches the payment stack of the Store that owns the gues
       const unknown = await paymentsOf(credentials.generateCredential("Session"));
       assert.ok(unknown.length > 0);
       assert.ok(unknown.every(([name]) => name === "store 1"));
-    } finally {
-      server?.close();
-      await rm(directory, { recursive: true, force: true });
-      await admin.end();
-    }
+    },
+  );
+}, 240_000);
+
+/**
+ * Batch 79 (DEC-PER-STORE-PAYMENT-KEY): two merchants, each with its own Stripe account (synthetic
+ * publishable keys, no real key). Before, a browser in no Store yet read the first merchant's key
+ * and kept it after entering the second merchant's Store, whose payment then could not open. Each
+ * guest now reads only their own Store's key, found by their Session as the restricted pilot API
+ * role; a browser in no Store (or with a Session no Store holds) is told the Store it enters
+ * chooses the form, never given a merchant's key.
+ */
+it("each merchant's guest gets only their own Store's Stripe publishable key", async () => {
+  const stripe = (name, publishableKey) => ({
+    simulation: false,
+    providerKind: "Stripe",
+    environment: "Live",
+    publishableKey,
+    returnUrl: "https://synthetic-return.invalid/" + name.replace(" ", "-"),
+    walletDomain: null,
+    handoff: {},
+    close: () => undefined,
+    name,
   });
+  await withTwoStores(
+    "wp2423_store_pay_key",
+    {
+      providers: {
+        "store 1": stripe("store 1", "pk_live_SyntheticMerchantOneOnly"),
+        "store 2": stripe("store 2", "pk_live_SyntheticMerchantTwoOnly"),
+      },
+      tenants: [id(6), id(7)],
+      brands: [id(2), id(5)],
+    },
+    async ({ send, guestOne, guestTwo, credentials }) => {
+      const form = (guest) => send("GET", "/bff/customer/payment-configuration", guest);
+      const keyOf = (answer) => [answer.status, answer.body?.mode, answer.body?.publishableKey];
+      assert.deepEqual(keyOf(await form(guestTwo)), [
+        200,
+        "stripe",
+        "pk_live_SyntheticMerchantTwoOnly",
+      ]);
+      assert.deepEqual(keyOf(await form(guestOne)), [
+        200,
+        "stripe",
+        "pk_live_SyntheticMerchantOneOnly",
+      ]);
+      // In no Store yet, or a Session no Store holds: no merchant's key.
+      for (const guest of [null, credentials.generateCredential("Session")])
+        assert.deepEqual(await form(guest), {
+          status: 200,
+          body: { schemaVersion: 1, mode: "byStore", internalTestEntry: true },
+        });
+      // Still only this app's own pages may ask.
+      assert.equal(
+        (
+          await send("GET", "/bff/customer/payment-configuration", null, undefined, {
+            "sec-fetch-site": "cross-site",
+          })
+        ).status,
+        400,
+      );
+    },
+  );
 }, 240_000);

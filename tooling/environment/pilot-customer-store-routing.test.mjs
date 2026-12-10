@@ -58,7 +58,6 @@ it("a fresh browser's CSRF token comes from the first Store: it names no merchan
   const first = store(1, 1);
   const storeOf = routing([first, store(2, 2)]);
   expect(await storeOf({ method: "GET", url: "/api/v1/customer/session/csrf" })).toBe(first);
-  expect(await storeOf({ method: "GET", url: "/bff/customer/payment-configuration" })).toBe(first);
   // A guest of a Store gets it from their own Store.
   const second = store(2, 2, ["2:" + credential]);
   expect(
@@ -68,6 +67,52 @@ it("a fresh browser's CSRF token comes from the first Store: it names no merchan
       cookie: cookieOf(credential),
     }),
   ).toBe(second);
+});
+
+const paymentForm = { method: "GET", url: "/bff/customer/payment-configuration" };
+// Batch 79 (DEC-PER-STORE-PAYMENT-KEY): each merchant's Stripe account has its own publishable key.
+it("the payment form is the guest's own Store's, and before a Store never the first Store's", async () => {
+  const first = store(1, 1, ["1:" + "b".repeat(43)]),
+    second = store(2, 2, ["2:" + credential]);
+  const storeOf = routing([first, second]);
+  // A fresh browser, or one whose cookie no Store holds: no merchant's key.
+  expect(await storeOf(paymentForm)).toBeNull();
+  expect(await storeOf({ ...paymentForm, cookie: cookieOf("c".repeat(43)) })).toBeNull();
+  // Each guest gets their own Store's.
+  expect(await storeOf({ ...paymentForm, cookie: cookieOf(credential) })).toBe(second);
+  expect(await storeOf({ ...paymentForm, cookie: cookieOf("b".repeat(43)) })).toBe(first);
+  // Stores of one Tenant may still take payment into different accounts: never a default Store.
+  expect(await routing([store(1, 1), store(2, 1)])(paymentForm)).toBeNull();
+  // A Store whose records can't be read now is an outage, never another Store's key.
+  const unreadable = createCustomerStoreRouting({
+    stores: [first, second],
+    createSessions: () => ({
+      resolve: async () => {
+        throw new Error("down");
+      },
+    }),
+  });
+  await expect(unreadable({ ...paymentForm, cookie: cookieOf(credential) })).rejects.toThrow(
+    "CUSTOMER_STORE_UNAVAILABLE",
+  );
+});
+
+it("with several Stores configured and only the first served, its key only for its own guests", async () => {
+  const first = store(1, 1, ["1:" + credential]);
+  const storeOf = createCustomerStoreRouting({
+    stores: [first],
+    multiStore: true,
+    createSessions: (transactions) => ({
+      resolve: async (selector) => (transactions.sessions.includes(selector) ? {} : null),
+    }),
+  });
+  expect(await storeOf(paymentForm)).toBeNull();
+  expect(await storeOf({ ...paymentForm, cookie: cookieOf("d".repeat(43)) })).toBeNull();
+  expect(await storeOf({ ...paymentForm, cookie: cookieOf(credential) })).toBe(first);
+  // A single-Store installation is unchanged.
+  expect(await routing([store(1, 1)])(paymentForm)).toEqual(
+    expect.objectContaining({ storeReference: ref(1) }),
+  );
 });
 
 it("order messages go to the guest's own Store, and without a cookie to no Store", async () => {

@@ -15,6 +15,7 @@ import {
   bodyRoutedLimit,
   createCustomerStoreRouting,
   isBodyRouted,
+  isPaymentConfiguration,
   routingFailureAnswer,
 } from "./pilot-customer-store-routing.mjs";
 import {
@@ -89,6 +90,24 @@ export const storePaymentRouteTemplate = (method, path) =>
       )
     : null;
 
+/** Only this app's own pages read how it takes payment (same origin, nothing in the query). */
+const paymentConfigurationAsked = (req, origin) =>
+  req.headers["sec-fetch-site"] === "same-origin" &&
+  (req.headers.origin === undefined || req.headers.origin === origin) &&
+  Object.keys(req.query).length === 0;
+/**
+ * Batch 79 (DEC-PER-STORE-PAYMENT-KEY): at an installation of several Stores, a browser in no
+ * Store yet is told that the payment form is chosen by the Store it enters, never given a
+ * merchant's publishable key; the app asks again once it is in a Store. The pickup link and table
+ * codes work before any Store (wire name kept for installed apps).
+ */
+function paymentConfigurationByStore(req, res, origin) {
+  res.setHeader("Cache-Control", "no-store");
+  if (!paymentConfigurationAsked(req, origin))
+    return res.status(400).json({ code: "PAYMENT_CONFIGURATION_UNAVAILABLE" });
+  res.json({ schemaVersion: 1, mode: "byStore", internalTestEntry: true });
+}
+
 /** One Store's guest payment stack: its own checkout, orders, payment intents and terminal. */
 async function paymentStack(f, resources, simulator) {
   const entry = await f.createInternalCustomerEntry(resources),
@@ -141,11 +160,7 @@ function paymentRoutes({
   // installation's runtime configuration (payment.json), not from the build.
   router.get("/bff/customer/payment-configuration", (req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    if (
-      req.headers["sec-fetch-site"] !== "same-origin" ||
-      (req.headers.origin !== undefined && req.headers.origin !== origin) ||
-      Object.keys(req.query).length !== 0
-    )
+    if (!paymentConfigurationAsked(req, origin))
       return res.status(400).json({ code: "PAYMENT_CONFIGURATION_UNAVAILABLE" });
     res.json(
       isStripeProvider(simulator)
@@ -673,8 +688,13 @@ export async function startInternalCustomerServer({
     // v15 batch 39 (b40): these answers never reached api.log; each now writes its own line.
     app.use(createGuestPaymentRequestCompletionLog({ template: storePaymentRouteTemplate }));
     app.use(async (req, res, next) => {
+      // Batch 79: at several Stores (even with only this one served now) the payment form is the
+      // guest's own Store's, found by its Session like its payments.
+      const ownPaymentForm =
+        customerStore !== null && multiStore && isPaymentConfiguration(req.method, req.url);
       // One Store served (alone, or the others failed to start): its payments, as before.
-      if (customerStore === null || served.length === 0) return primaryPayments(req, res, next);
+      if (!ownPaymentForm && (customerStore === null || served.length === 0))
+        return primaryPayments(req, res, next);
       if (!isStorePaymentRoute(req.method, req.path)) return next();
       let store;
       try {
@@ -689,6 +709,8 @@ export async function startInternalCustomerServer({
           .set("Cache-Control", "no-store")
           .json({ code: "INTERNAL_API_UNAVAILABLE" });
       }
+      // Batch 79: in no Store yet: the Store the guest enters chooses the payment form.
+      if (store === null && ownPaymentForm) return paymentConfigurationByStore(req, res, origin);
       // DEC-MULTI-MERCHANT-ONE-INSTALLATION: no merchant's Store owns this request.
       if (store === null) return storeNotFound(res);
       if (store.storeReference === resources.scope.storeReference)
