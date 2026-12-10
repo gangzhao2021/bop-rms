@@ -125,6 +125,86 @@ for (const language of ["en", "zh-Hans"] as const)
       });
     });
 
+    // Batch 80 (v15 b78 live, DEMO Store 2 Dec 9): the Cash note sat under Online, above the
+    // Card machine heading; each method's note now sits in its own block.
+    test(`@production b80: each Reports note sits in its own payment method's block on Settlement (${language}, ${width})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height });
+      await reports(page, language, [3, "4239"]);
+      const cad = (count: number, amountMinor: string) => ({
+        count,
+        amountMinor,
+        currencyCode: "CAD",
+      });
+      await page.route("**/merchant/settlement*", (route) =>
+        route.fulfill({
+          headers,
+          json: {
+            ...settlementViewFixture(),
+            cardMachine: {
+              taken: cad(4, "6019"),
+              tipMinor: "0",
+              recordedAfterOutageCount: 0,
+              refunded: cad(1, "1200"),
+            },
+            cash: {
+              received: cad(2, "1550"),
+              tipMinor: "0",
+              roundingMinor: "0",
+              refunded: cad(2, "1550"),
+              netMinor: "0",
+              recordedAfterOutageCount: 0,
+            },
+            reportsLeftOut: [
+              { channel: "Online", orderCount: 3, amountMinor: "4239", currencyCode: "CAD" },
+              { channel: "CardMachine", orderCount: 1, amountMinor: "1200", currencyCode: "CAD" },
+              {
+                channel: "Cash",
+                orderCount: 1,
+                amountMinor: "775",
+                cashRoundingMinor: "0",
+                currencyCode: "CAD",
+              },
+            ],
+          },
+        }),
+      );
+      await page.goto("/app/operations/payment-reconciliation");
+      const cashNote = page.locator(".settlement__cash .settlement__reports-gap");
+      await expect(cashNote).toHaveText(
+        zh
+          ? "报表把当天收款又全部退回的 1 笔订单（$7.75）单独列为一行，所以报表的现金实收和退款都比这里少 $7.75。净实收相同。"
+          : "Reports lists 1 order ($7.75) taken and given back the same day on a separate line, so its Cash taken and refunded each read $7.75 less than here. Net taken is the same.",
+      );
+      await expect(
+        page.locator(".settlement__card-machine .settlement__reports-gap"),
+      ).toContainText("$12.00");
+      await expect(page.locator(".settlement__reports-gap")).toHaveCount(3);
+      const box = async (selector: string) => {
+        const found = await page.locator(selector).first().boundingBox();
+        if (found === null) throw new Error(selector + " not shown");
+        return found;
+      };
+      const onlineNote = await box('.settlement__reports-gap[data-channel="Online"]');
+      const cardHeading = await box("#settlement-card-machine");
+      const cashHeading = await box("#settlement-cash");
+      const cashBlock = await box(".settlement__cash");
+      const cash = await box(".settlement__cash .settlement__reports-gap");
+      // Online's note above the Card machine heading; Cash's under the Cash heading, in its block.
+      expect(onlineNote.y + onlineNote.height).toBeLessThanOrEqual(cardHeading.y);
+      expect(cash.y).toBeGreaterThanOrEqual(cashHeading.y + cashHeading.height);
+      expect(cash.y + cash.height).toBeLessThanOrEqual(cashBlock.y + cashBlock.height + 0.5);
+      expect(Math.abs(cash.x - cashHeading.x)).toBeLessThanOrEqual(1);
+      await inside(cashNote);
+      await noSideways(page);
+      await cashNote.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: `test-results/b80-settlement-notes-by-method-${language}-${width}.png`,
+        fullPage: true,
+      });
+    });
+
     test(`@production b66: on a day nothing is left out, Reports says only Net taken matches and Settlement says nothing about Reports (${language}, ${width})`, async ({
       page,
     }) => {

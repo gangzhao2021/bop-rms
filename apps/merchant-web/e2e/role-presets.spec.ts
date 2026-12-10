@@ -436,6 +436,63 @@ test("@production a Store Manager finds a role change on Approvals and in its ba
   await checkScreen(page, "manager-approvals-zh");
 });
 
+// Batch 80 (v15 b79 live, owner-tea, shot 12): a description-only change to a Brand role read
+// "adds 0, removes 0" with no word that it applies at every Store, and the link opening it read
+// 未解决 ("unresolved") in Chinese.
+test("@production b80: Approvals says a Brand role change rewrites the description, and opens it with View", async ({
+  page,
+}) => {
+  await session(page, true);
+  await page.route("**/merchant/payments/refunds/approvals", (route) =>
+    route.fulfill({ status: 403, headers, json: { error: "forbidden" } }),
+  );
+  await page.route("**/merchant/organization/roles/waiting", (route) =>
+    route.fulfill({
+      headers,
+      json: {
+        screenId: "APPROVAL-INBOX",
+        sourceAsOf: now(),
+        changes: [
+          {
+            roleReference: foh,
+            name: "Tasting Panel",
+            scope: "Brand",
+            added: 0,
+            removed: 0,
+            nameChanged: false,
+            descriptionChanged: true,
+            by: "Ana",
+            at: now(),
+            action: "Approve",
+          },
+        ],
+      },
+    }),
+  );
+  for (const language of ["en", "zh-Hans"] as const) {
+    if (language === "zh-Hans")
+      await page.addInitScript(() => localStorage.setItem("bop.merchant.language", "zh-Hans"));
+    await page.goto("/app/approvals");
+    const row = page.locator("section.role-approvals li").first();
+    await expect(row).toContainText(
+      language === "en"
+        ? "Tasting Panel (all Stores of the Brand) · description changed · sent by Ana"
+        : "Tasting Panel（品牌下所有门店） · 描述已更改 ·",
+    );
+    await expect(row).not.toContainText(language === "en" ? "adds 0" : "增加 0");
+    const open = row.getByRole("link", { name: language === "en" ? "View" : "查看" });
+    await expect(open).toHaveAttribute("href", "/app/organization/roles/" + foh);
+    await expect(row).not.toContainText("未解决");
+    for (const width of [1440, 1024, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+        .toBe(true);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+});
+
 test("@production BOP updated a preset this store made its own: the owner keeps theirs, or adds it through approval, in English and Chinese", async ({
   page,
 }) => {
