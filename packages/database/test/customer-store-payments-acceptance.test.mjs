@@ -324,7 +324,7 @@ it("each guest payment reaches the payment stack of the Store that owns the gues
 
 /**
  * Batch 79 (DEC-PER-STORE-PAYMENT-KEY): two merchants, each with its own Stripe account (synthetic
- * publishable keys, no real key). Before, a browser in no Store yet read the first merchant's key
+ * test-mode publishable keys, no real key). Before, a browser in no Store yet read the first merchant's key
  * and kept it after entering the second merchant's Store, whose payment then could not open. Each
  * guest now reads only their own Store's key, found by their Session as the restricted pilot API
  * role; a browser in no Store (or with a Session no Store holds) is told the Store it enters
@@ -334,6 +334,8 @@ it("each merchant's guest gets only their own Store's Stripe publishable key", a
   const stripe = (name, publishableKey) => ({
     simulation: false,
     providerKind: "Stripe",
+    // A Pilot Store's provider (Live); the keys are synthetic test-mode ones (batch 81), so
+    // nothing here reads as a real merchant's live key.
     environment: "Live",
     publishableKey,
     returnUrl: "https://synthetic-return.invalid/" + name.replace(" ", "-"),
@@ -346,8 +348,8 @@ it("each merchant's guest gets only their own Store's Stripe publishable key", a
     "wp2423_store_pay_key",
     {
       providers: {
-        "store 1": stripe("store 1", "pk_live_SyntheticMerchantOneOnly"),
-        "store 2": stripe("store 2", "pk_live_SyntheticMerchantTwoOnly"),
+        "store 1": stripe("store 1", "pk_test_SyntheticMerchantOneOnly"),
+        "store 2": stripe("store 2", "pk_test_SyntheticMerchantTwoOnly"),
       },
       tenants: [id(6), id(7)],
       brands: [id(2), id(5)],
@@ -358,12 +360,12 @@ it("each merchant's guest gets only their own Store's Stripe publishable key", a
       assert.deepEqual(keyOf(await form(guestTwo)), [
         200,
         "stripe",
-        "pk_live_SyntheticMerchantTwoOnly",
+        "pk_test_SyntheticMerchantTwoOnly",
       ]);
       assert.deepEqual(keyOf(await form(guestOne)), [
         200,
         "stripe",
-        "pk_live_SyntheticMerchantOneOnly",
+        "pk_test_SyntheticMerchantOneOnly",
       ]);
       // In no Store yet, or a Session no Store holds: no merchant's key.
       for (const guest of [null, credentials.generateCredential("Session")])

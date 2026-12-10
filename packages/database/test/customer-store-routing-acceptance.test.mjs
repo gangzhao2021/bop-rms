@@ -11,7 +11,7 @@ import { createCustomerStoreRouting } from "../../../tooling/environment/pilot-c
 import { withIsolatedDatabase } from "../test-support/isolated-database.mjs";
 import { createPilotApiRole } from "../test-support/sole-operator-brand-gate.mjs";
 
-const { Client } = pg;
+const { Client, Pool } = pg;
 const id = (n) => "01909a2e-0000-7000-8000-" + n.toString(16).padStart(12, "0");
 
 /**
@@ -25,6 +25,7 @@ it("guest requests reach their own Store's customer API from server-side records
   await withIsolatedDatabase({ caseId: "wp2423_cust_route" }, async (context) => {
     const admin = new Client(context.clientConfig);
     await admin.connect();
+    const pool = new Pool({ ...context.clientConfig, max: 4 });
     try {
       const api = await createPilotApiRole(admin, context, "wp2423_crt");
       const brand = id(2),
@@ -57,22 +58,29 @@ it("guest requests reach their own Store's customer API from server-side records
       };
       const guestOne = await seed(1, storeOne, publicOne),
         guestTwo = await seed(2, storeTwo, publicTwo);
-      // Each Store's transactions as the pilot API role (the Store owner sets its own scope).
+      // Each Store's transactions as the pilot API role (the Store owner sets its own scope), each
+      // on its own connection as at a real installation: batch 81 reads every Store at once.
       let reads = 0;
       const transactions = {
         async run(work) {
           reads += 1;
-          await admin.query("BEGIN");
+          const connection = await pool.connect();
           try {
-            await admin.query("SET LOCAL ROLE " + api);
-            const value = await work({
-              query: (sql, values) => admin.query(sql, values === undefined ? [] : [...values]),
-            });
-            await admin.query("COMMIT");
-            return value;
-          } catch (error) {
-            await admin.query("ROLLBACK");
-            throw error;
+            await connection.query("BEGIN");
+            try {
+              await connection.query("SET LOCAL ROLE " + api);
+              const value = await work({
+                query: (sql, values) =>
+                  connection.query(sql, values === undefined ? [] : [...values]),
+              });
+              await connection.query("COMMIT");
+              return value;
+            } catch (error) {
+              await connection.query("ROLLBACK");
+              throw error;
+            }
+          } finally {
+            connection.release();
           }
         },
       };
@@ -305,6 +313,7 @@ it("guest requests reach their own Store's customer API from server-side records
       );
       assert.equal(reads, quiet);
     } finally {
+      await pool.end();
       await admin.end();
     }
   });
