@@ -173,8 +173,8 @@ async function start() {
     },
   });
   const runtimePayment = await runtimePaymentLoad;
-  // Batch 81: the start-up form is this visit's Store's (read with the same Session), or with no
-  // visit the only Store's; entering that Store again keeps it while the Store is asked.
+  // Batch 81: the start-up form is the Store's it names (or, from an older host, this visit's
+  // Store's); entering that Store again keeps it while the Store is asked.
   rememberStartupPaymentStore(initialMenuContext?.publicStoreReference ?? null);
   const pickupEnabled =
     runtimePayment?.internalTestEntry ??

@@ -162,6 +162,10 @@ function paymentRoutes({
     res.setHeader("Cache-Control", "no-store");
     if (!paymentConfigurationAsked(req, origin))
       return res.status(400).json({ code: "PAYMENT_CONFIGURATION_UNAVAILABLE" });
+    // Batch 81 (DEC-KEEP-OWN-STORE-PAYMENT-FORM): the Store whose form this is, so the app keeps
+    // it only for that Store. A header: installed apps check the answer's fields exactly.
+    const publicStore = resources.publicProfile?.binding?.publicStoreReference;
+    if (typeof publicStore === "string") res.setHeader("X-Bop-Payment-Store", publicStore);
     res.json(
       isStripeProvider(simulator)
         ? {

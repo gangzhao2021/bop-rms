@@ -223,9 +223,12 @@ async function withTwoStores(
               response.on("data", (chunk) => chunks.push(chunk));
               response.on("end", () => {
                 const text = Buffer.concat(chunks).toString("utf8");
+                const paymentStore = response.headers["x-bop-payment-store"];
                 resolve({
                   status: response.statusCode,
                   body: text === "" ? null : JSON.parse(text),
+                  // Batch 81: the Store a payment form names, only when one does.
+                  ...(paymentStore === undefined ? {} : { paymentStore }),
                 });
               });
             },
@@ -233,7 +236,7 @@ async function withTwoStores(
           call.on("error", reject);
           call.end(bytes ?? undefined);
         });
-      await run({ send, guestOne, guestTwo, credentials, reached });
+      await run({ send, guestOne, guestTwo, credentials, reached, publicOne, publicTwo });
     } finally {
       server?.close();
       await rm(directory, { recursive: true, force: true });
@@ -354,18 +357,26 @@ it("each merchant's guest gets only their own Store's Stripe publishable key", a
       tenants: [id(6), id(7)],
       brands: [id(2), id(5)],
     },
-    async ({ send, guestOne, guestTwo, credentials }) => {
+    async ({ send, guestOne, guestTwo, credentials, publicOne, publicTwo }) => {
       const form = (guest) => send("GET", "/bff/customer/payment-configuration", guest);
-      const keyOf = (answer) => [answer.status, answer.body?.mode, answer.body?.publishableKey];
+      // Batch 81: each form names its own Store, so the app keeps it only for that Store.
+      const keyOf = (answer) => [
+        answer.status,
+        answer.body?.mode,
+        answer.body?.publishableKey,
+        answer.paymentStore,
+      ];
       assert.deepEqual(keyOf(await form(guestTwo)), [
         200,
         "stripe",
         "pk_test_SyntheticMerchantTwoOnly",
+        publicTwo,
       ]);
       assert.deepEqual(keyOf(await form(guestOne)), [
         200,
         "stripe",
         "pk_test_SyntheticMerchantOneOnly",
+        publicOne,
       ]);
       // In no Store yet, or a Session no Store holds: no merchant's key.
       for (const guest of [null, credentials.generateCredential("Session")])
