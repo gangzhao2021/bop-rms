@@ -914,6 +914,21 @@ export function createMemberPointsStore(options: {
       );
     },
 
+    /**
+     * WP-2423 item 13 ② (DEC-MERCHANT-DATA-EXPORT-RETIRE): a merchant leaving BOP. Sign-up and
+     * sign-in codes still waiting (only a keyed hash of a phone each) are deleted; members leave
+     * one by one through `leave`. Returns how many codes were deleted.
+     */
+    async forgetWaitingCodes(tx: MemberPointsTransaction): Promise<number> {
+      await scoped(tx);
+      return (
+        await tx.query(
+          "DELETE FROM rms_loyalty.loyalty_phone_challenge WHERE brand_id=$1 RETURNING challenge_id",
+          [brand],
+        )
+      ).rows.length;
+    },
+
     /** What a member sees of themselves. */
     async memberHome(tx: MemberPointsTransaction, account: string) {
       await scoped(tx);

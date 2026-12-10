@@ -697,3 +697,101 @@ export async function addInternalTestStoreMember(
   });
   return "Added";
 }
+
+/** The fixed text a removed staff name becomes (2001_010). */
+export const erasedMemberDisplayName = "已删除的员工";
+const RETIRE_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+
+/**
+ * WP-2423 item 13 ② (DEC-MERCHANT-DATA-EXPORT-RETIRE): a merchant leaving BOP. In the caller's
+ * transaction and in this Brand's scope only: every Membership and Store assignment that has not
+ * ended ends at `at` (history kept, versioned), and every display name its staff were shown by
+ * becomes `erasedMemberDisplayName`, each with its append-only evidence row that never holds the
+ * name. A rerun changes nothing and counts nothing. The caller records the audit.
+ */
+export async function retireMerchantMembers(
+  tx: MemberDirectoryTransaction,
+  input: {
+    readonly brandReference: string;
+    /** Every Store of the Brand. */
+    readonly storeReferences: readonly string[];
+    readonly at: string;
+    /** The BOP operator action that retires the merchant. */
+    readonly actorReference: string;
+    nextReference(): string;
+  },
+): Promise<{
+  readonly membershipsEnded: number;
+  readonly assignmentsEnded: number;
+  readonly namesRemoved: number;
+}> {
+  const brand = String(parseMembershipReference(input.brandReference));
+  const actor = String(parseMembershipReference(input.actorReference));
+  if (typeof input.at !== "string" || !RETIRE_INSTANT.test(input.at))
+    throw new MemberDirectoryError("MEMBER_DIRECTORY_INPUT_INVALID");
+  await tx.query(scopeSql, [brand, ""]);
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+    "MembershipFence:" + brand,
+  ]);
+  // Store assignments are read and written in each Store's own scope.
+  let assignmentsEnded = 0;
+  for (const store of input.storeReferences) {
+    await tx.query(scopeSql, [brand, String(parseMembershipReference(store))]);
+    assignmentsEnded += (
+      await tx.query(
+        `UPDATE bop_membership.store_assignment SET lifecycle='Ended',
+           effective_until=GREATEST($3::timestamptz,effective_from+interval '1 millisecond'),
+           version=version+1,updated_at=GREATEST(updated_at,$3::timestamptz)
+         WHERE brand_id=$1 AND store_id=$2 AND lifecycle<>'Ended' RETURNING assignment_id`,
+        [brand, store, input.at],
+      )
+    ).rows.length;
+  }
+  await tx.query(scopeSql, [brand, ""]);
+  const memberships = await tx.query(
+    `UPDATE bop_membership.membership SET lifecycle='Ended',
+       effective_until=GREATEST($2::timestamptz,effective_from+interval '1 millisecond'),
+       version=version+1,updated_at=GREATEST(updated_at,$2::timestamptz)
+     WHERE brand_id=$1 AND lifecycle<>'Ended' RETURNING membership_id`,
+    [brand, input.at],
+  );
+  const named = (
+    await tx.query(
+      `SELECT p.membership_id::text membership,p.version::int version FROM bop_membership.member_profile_version p
+       WHERE p.brand_id=$1 AND p.display_name<>$2 AND NOT EXISTS (SELECT 1 FROM bop_membership.member_profile_erasure e
+         WHERE e.membership_id=p.membership_id AND e.version=p.version)
+       ORDER BY p.membership_id,p.version FOR UPDATE OF p`,
+      [brand, erasedMemberDisplayName],
+    )
+  ).rows;
+  for (const row of named) {
+    const membership = String(parseMembershipReference(row.membership));
+    const version = row.version;
+    if (!Number.isSafeInteger(version) || (version as number) < 1)
+      throw new MemberDirectoryError("MEMBER_DIRECTORY_INPUT_INVALID");
+    await tx.query(
+      `INSERT INTO bop_membership.member_profile_erasure(brand_id,membership_id,version,erasure_id,policy_code,erased_by_actor_id,erased_at)
+       VALUES ($1,$2,$3,$4,'MERCHANT_RETIRED',$5,$6::timestamptz)`,
+      [
+        brand,
+        membership,
+        version,
+        String(parseMembershipReference(input.nextReference())),
+        actor,
+        input.at,
+      ],
+    );
+    const erased = await tx.query(
+      `UPDATE bop_membership.member_profile_version SET display_name=$3
+       WHERE membership_id=$1 AND version=$2 RETURNING version`,
+      [membership, version, erasedMemberDisplayName],
+    );
+    if (erased.rows.length !== 1)
+      throw new MemberDirectoryError("MEMBER_DIRECTORY_VERSION_CONFLICT");
+  }
+  return Object.freeze({
+    membershipsEnded: memberships.rows.length,
+    assignmentsEnded,
+    namesRemoved: named.length,
+  });
+}

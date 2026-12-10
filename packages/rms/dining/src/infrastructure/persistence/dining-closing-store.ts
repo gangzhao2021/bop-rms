@@ -351,3 +351,26 @@ export async function readDiningCheckoutLastStartOrCancel(
     return unavailable();
   }
 }
+
+/**
+ * WP-2423 item 13 ② (DEC-MERCHANT-DATA-EXPORT-RETIRE): how many tables of this Store still have
+ * a party seated or closing, in the caller's transaction and this Store's scope. A merchant does
+ * not leave BOP while a table is open.
+ */
+export async function countOpenDiningTables(
+  tx: { query(sql: string, values: readonly unknown[]): Promise<unknown> },
+  scope: { readonly brandReference: string; readonly storeReference: string },
+): Promise<number> {
+  const brand = parseDiningReference(scope.brandReference),
+    store = parseDiningReference(scope.storeReference);
+  await tx.query("SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)", [
+    brand,
+    store,
+  ]);
+  const result = (await tx.query(
+    "SELECT count(*)::int AS open FROM rms_dining.dining_session WHERE brand_id=$1 AND store_id=$2 AND phase IN ('Active','Closing')",
+    [brand, store],
+  )) as { readonly rows?: readonly { readonly open?: unknown }[] } | null;
+  const open = result?.rows?.[0]?.open;
+  return typeof open === "number" && Number.isSafeInteger(open) && open >= 0 ? open : unavailable();
+}

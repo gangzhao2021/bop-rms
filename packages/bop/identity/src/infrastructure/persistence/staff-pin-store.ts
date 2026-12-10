@@ -952,3 +952,70 @@ export async function readStaffPinSession(
         : new Date(Date.parse(at(latest)) + minutes(staffPinPolicy.elevationMinutes)).toISOString(),
   });
 }
+
+// ---------------------------------------------------------------- A merchant leaving BOP
+
+/**
+ * WP-2423 item 13 ② (DEC-MERCHANT-DATA-EXPORT-RETIRE): a merchant leaving BOP, one of its Stores,
+ * in the caller's transaction and in this Store's scope only. Every registered tablet is revoked,
+ * every staff PIN is cleared (hash, salt and parameters erased, as a manager's reset), every
+ * invitation still waiting is withdrawn, and every session the Store's tablets issued and every
+ * guest session still active ends. Nothing is deleted: the history of each stays. `actorReference`
+ * is the BOP operator action. A rerun changes nothing and counts nothing. The caller audits.
+ */
+export async function endRetiredStoreAccess(
+  tx: Transaction,
+  scope: Scope,
+  input: { readonly actorReference: string; readonly observedAt: string },
+): Promise<{
+  readonly devicesRevoked: number;
+  readonly pinsCleared: number;
+  readonly invitationsWithdrawn: number;
+  readonly staffSessionsEnded: number;
+  readonly guestSessionsEnded: number;
+}> {
+  const brand = ref(scope.brandReference),
+    store = ref(scope.storeReference),
+    actor = ref(input.actorReference),
+    observedAt = instant(input.observedAt);
+  await tx.query("SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)", [
+    brand,
+    store,
+  ]);
+  const staffSessions = await revoke(
+    tx,
+    "UPDATE bop_identity.authentication_session s SET status='Revoked',revocation_reason='Administrative',revoked_at=$3,version=s.version+1 FROM bop_identity.staff_pin_session p WHERE p.brand_id=$1 AND p.store_id=$2 AND s.session_id=p.session_id AND s.status='Active' AND s.created_at<=$3 RETURNING s.session_id",
+    [brand, store, observedAt],
+  );
+  const devices = rows(
+    await tx.query(
+      "UPDATE bop_identity.store_sign_in_device SET status='Revoked',version=version+1,revoked_by_actor_id=$3,revoked_at=GREATEST($4::timestamptz,registered_at) WHERE brand_id=$1 AND store_id=$2 AND status='Active' RETURNING device_id",
+      [brand, store, actor, observedAt],
+    ),
+  );
+  const pins = rows(
+    await tx.query(
+      "UPDATE bop_identity.staff_pin_credential SET credential_version=credential_version+1,status='Reset',kdf_algorithm=NULL,kdf_memory_kib=NULL,kdf_passes=NULL,kdf_parallelism=NULL,pepper_version=NULL,pin_salt=NULL,pin_hash=NULL,changed_by_actor_id=$3,changed_at=GREATEST($4::timestamptz,changed_at) WHERE brand_id=$1 AND store_id=$2 AND status='Active' RETURNING actor_id",
+      [brand, store, actor, observedAt],
+    ),
+  );
+  const invitations = rows(
+    await tx.query(
+      "UPDATE bop_identity.store_staff_invitation SET status='Revoked',revoked_at=GREATEST($4::timestamptz,updated_at),revoked_by_actor_id=$3,version=version+1,updated_at=GREATEST($4::timestamptz,updated_at) WHERE brand_id=$1 AND store_id=$2 AND status='Pending' RETURNING invitation_id",
+      [brand, store, actor, observedAt],
+    ),
+  );
+  const guests = rows(
+    await tx.query(
+      "UPDATE bop_identity.guest_session SET status='Revoked',revocation_reason='StoreUnavailable',revoked_at=GREATEST($3::timestamptz,created_at),version=version+1 WHERE brand_id=$1 AND store_id=$2 AND status='Active' RETURNING guest_session_id",
+      [brand, store, observedAt],
+    ),
+  );
+  return Object.freeze({
+    devicesRevoked: devices.length,
+    pinsCleared: pins.length,
+    invitationsWithdrawn: invitations.length,
+    staffSessionsEnded: staffSessions.length,
+    guestSessionsEnded: guests.length,
+  });
+}

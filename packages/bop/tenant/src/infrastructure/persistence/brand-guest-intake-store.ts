@@ -154,3 +154,104 @@ export async function recordBrandGuestIntake(
     return Object.freeze({ version: current.version + 1, state: input.state, since: at, reason });
   });
 }
+
+/**
+ * WP-2423 item 13 ② (DEC-MERCHANT-DATA-EXPORT-RETIRE): a merchant leaving BOP. Its Stores, as this
+ * Brand's own reference projection lists them, and whether it already left (an Archived Brand is
+ * terminal: the database refuses any later change).
+ */
+export async function readMerchantOrganizationForRetirement(
+  tx: BrandGuestIntakeTransaction,
+  brandReference: string,
+): Promise<{
+  readonly code: string;
+  readonly displayName: string;
+  readonly lifecycle: string;
+  readonly stores: readonly {
+    readonly storeReference: string;
+    readonly code: string;
+    readonly displayName: string;
+    readonly lifecycle: string;
+  }[];
+} | null> {
+  const brand = reference(brandReference);
+  return inBrand(tx, brand, async () => {
+    const prior = rowsOf(
+      await tx.query("SELECT current_setting('bop.store_id',true) store", []),
+    )[0] as { store: string | null } | undefined;
+    await tx.query("SELECT set_config('bop.store_id','',true)", []);
+    try {
+      const found = rowsOf(
+        await tx.query(
+          "SELECT code,display_name,lifecycle FROM bop_tenant.brand WHERE brand_id=$1",
+          [brand],
+        ),
+      )[0];
+      if (found === undefined) return null;
+      const stores = rowsOf(
+        await tx.query(
+          "SELECT store_id::text AS store,code,display_name,lifecycle FROM bop_tenant.store_reference_projection WHERE brand_id=$1 ORDER BY code,store_id",
+          [brand],
+        ),
+      );
+      return Object.freeze({
+        code: String(found.code),
+        displayName: String(found.display_name),
+        lifecycle: String(found.lifecycle),
+        stores: Object.freeze(
+          stores.map((row) =>
+            Object.freeze({
+              storeReference: reference(row.store),
+              code: String(row.code),
+              displayName: String(row.display_name),
+              lifecycle: String(row.lifecycle),
+            }),
+          ),
+        ),
+      });
+    } finally {
+      await tx.query("SELECT set_config('bop.store_id',$1,true)", [prior?.store ?? ""]);
+    }
+  });
+}
+
+/**
+ * Archives every Store of the Brand and then the Brand (versioned; Archived is terminal), so no
+ * guest enters and no staff member works there again. Nothing else changes: orders, payments,
+ * receipts and audit stay as recorded. A Store or Brand already Archived is left as it is.
+ */
+export async function archiveRetiredMerchantOrganization(
+  tx: BrandGuestIntakeTransaction,
+  input: {
+    readonly brandReference: string;
+    readonly storeReferences: readonly string[];
+    readonly at: string;
+  },
+): Promise<{ readonly storesArchived: number; readonly brandArchived: boolean }> {
+  const brand = reference(input.brandReference);
+  const at = instant(input.at);
+  let storesArchived = 0;
+  for (const value of input.storeReferences) {
+    const store = reference(value);
+    await tx.query("SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id',$2,true)", [
+      brand,
+      store,
+    ]);
+    storesArchived += rowsOf(
+      await tx.query(
+        "UPDATE bop_tenant.store SET lifecycle='Archived',version=version+1,updated_at=GREATEST(updated_at,$3::timestamptz) WHERE brand_id=$1 AND store_id=$2 AND lifecycle<>'Archived' RETURNING store_id",
+        [brand, store, at],
+      ),
+    ).length;
+  }
+  await tx.query("SELECT set_config('bop.brand_id',$1,true),set_config('bop.store_id','',true)", [
+    brand,
+  ]);
+  const archived = rowsOf(
+    await tx.query(
+      "UPDATE bop_tenant.brand SET lifecycle='Archived',version=version+1,updated_at=GREATEST(updated_at,$2::timestamptz) WHERE brand_id=$1 AND lifecycle<>'Archived' RETURNING brand_id",
+      [brand, at],
+    ),
+  );
+  return Object.freeze({ storesArchived, brandArchived: archived.length === 1 });
+}
